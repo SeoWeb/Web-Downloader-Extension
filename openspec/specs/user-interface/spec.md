@@ -1,7 +1,35 @@
 ## MODIFIED Requirements
 
 ### Requirement: Download Status Display
-The system SHALL display download progress including server upload progress and assembly status when server mode is active. Each side panel instance SHALL only display status for its own tab's download, filtering out messages from other tabs.
+The system SHALL display download progress including server upload progress and assembly status when server mode is active. Each side panel instance SHALL only display status for its own tab's download, filtering out messages from other tabs. When the download is complete (`action === DOWNLOAD_DONE`), the DownloadStatus component SHALL hide regardless of the current `serverModeState.phase`.
+
+#### Scenario: DOWNLOAD_DONE hides uploading UI
+- **GIVEN** server mode is active and `serverModeState.phase` is `uploading`
+- **WHEN** `DOWNLOAD_COMPLETE` sets `action` to `DOWNLOAD_DONE`
+- **THEN** the DownloadStatus component returns null (hides)
+- **AND** no "Uploading resources..." UI is shown
+
+#### Scenario: DOWNLOAD_DONE hides assembling UI
+- **GIVEN** server mode is active and `serverModeState.phase` is `assembling`
+- **WHEN** `DOWNLOAD_COMPLETE` sets `action` to `DOWNLOAD_DONE`
+- **THEN** the DownloadStatus component returns null (hides)
+
+#### Scenario: serverModeState reset on DOWNLOAD_COMPLETE
+- **GIVEN** server mode is active and `serverModeState.phase` is `uploading`
+- **WHEN** the `DOWNLOAD_COMPLETE` handler fires
+- **THEN** `serverModeState.phase` is set to `ready`
+
+#### Scenario: serverModeState reset on storage completion
+- **GIVEN** server mode is active and `serverModeState.phase` is `uploading`
+- **WHEN** the chrome.storage change handler detects download completion for the current tab
+- **THEN** `serverModeState.phase` is set to `ready`
+
+#### Scenario: No duplicate completion messages from storage handler
+- **GIVEN** the `DOWNLOAD_COMPLETE` message handler has already set `action` to `DOWNLOAD_DONE`
+- **WHEN** the chrome.storage change handler fires for the same download
+- **THEN** no additional messages are pushed to the messages array
+- **AND** no duplicate state updates occur
+- **AND** the `downloadComplete` storage entry is cleaned up
 
 #### Scenario: Connected status
 - **GIVEN** the extension has connected to the page
