@@ -44,6 +44,24 @@ The system SHALL prevent concurrent downloads with a mode-aware guard. In server
 - **AND** clears the checkpoint from `chrome.storage.session`
 - **AND** per-tab Maps are empty (rebuilt from scratch after restart)
 
+### Requirement: getResources HTML Input Validation
+The `getResources` function SHALL validate its HTML input before passing it to `cheerio.load()`. When the input is not a valid string, the function SHALL return empty resource collections instead of throwing.
+
+#### Scenario: Non-string HTML input returns empty collections
+- **GIVEN** `getResources` is called with `undefined`, `null`, or a non-string value
+- **WHEN** the function executes
+- **THEN** it returns `{ css: [], js: [], documents: [], images: [], links: [], text: '' }` without calling `cheerio.load()`
+
+#### Scenario: Empty string returns empty collections
+- **GIVEN** `getResources` is called with an empty string
+- **WHEN** the function executes
+- **THEN** it returns `{ css: [], js: [], documents: [], images: [], links: [], text: '' }` without calling `cheerio.load()`
+
+#### Scenario: Valid HTML string is processed normally
+- **GIVEN** `getResources` is called with a valid HTML string
+- **WHEN** the function executes
+- **THEN** it parses the HTML with `cheerio.load()` and extracts resources as before
+
 ### Requirement: Download State Tracking
 The system SHALL track active downloads using per-tab state management. Each tab SHALL have its own abort controller, keepalive port, and scraper instance stored in Maps keyed by `tabId`.
 
@@ -74,3 +92,25 @@ The system SHALL track active downloads using per-tab state management. Each tab
 - **THEN** a cancellation message is sent to the side panel with the tab's ID
 - **AND** blob URLs are revoked
 - **AND** the download is removed from tracking
+
+## ADDED Requirements
+
+### Requirement: Save As parameter propagation in download pipeline
+The system SHALL propagate the `alwaysAskWhereToSave` option from `FilterOptions` through the download pipeline to all `chrome.downloads.download()` calls. The `initiateDownload()` function SHALL accept a `saveAs` parameter. Server-mode download functions (`triggerServerDownload`, `waitForDownload`, `downloadWithFallback`) SHALL accept and propagate a `saveAs` parameter.
+
+#### Scenario: Local mode respects saveAs preference
+- **GIVEN** `alwaysAskWhereToSave` is `false`
+- **WHEN** a local-mode download completes ZIP generation
+- **THEN** `initiateDownload()` passes `saveAs: false` to `downloadViaPanel()`
+- **AND** the side panel triggers `chrome.downloads.download` with `saveAs: false`
+
+#### Scenario: Server mode respects saveAs preference
+- **GIVEN** `alwaysAskWhereToSave` is `false`
+- **WHEN** a server-mode download completes assembly
+- **THEN** `downloadWithFallback()` passes `saveAs: false` to `triggerServerDownload()`
+- **AND** `chrome.downloads.download` is called with `saveAs: false`
+
+#### Scenario: Manual server download button respects preference
+- **GIVEN** `alwaysAskWhereToSave` is `false`
+- **WHEN** the user clicks "Download from server" button in the side panel
+- **THEN** the setting is read from storage and `chrome.downloads.download` is called with `saveAs: false`
