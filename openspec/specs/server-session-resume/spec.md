@@ -7,7 +7,7 @@ Enables resuming an interrupted server-mode download by reconnecting to the exis
 ## Requirements
 
 ### Requirement: Server session resume from checkpoint
-The system SHALL provide a `resumeServerDownload()` function that reconnects to an existing server session after service worker restart, using the checkpoint's `serverSessionId` and `resourceUrls` to resume uploads without re-scraping the page.
+The system SHALL provide a `resumeServerDownload()` function that reconnects to an existing server session after service worker restart, using the checkpoint's `serverSessionId` and `resourceUrls` to resume uploads without re-scraping the page. When the checkpoint has no `resourceUrls`, the system SHALL query the server's `resources_received` count to determine if resources are already present and recoverable.
 
 #### Scenario: Resume session in UPLOADING status
 - **WHEN** `resumeServerDownload()` is called and the server session is in `uploading` status
@@ -17,11 +17,26 @@ The system SHALL provide a `resumeServerDownload()` function that reconnects to 
 - **AND** calls `finalizeSession()` (idempotent — no-op if already in progress)
 - **AND** polls for assembly completion
 
-#### Scenario: Resume session in SCRAPING status
-- **WHEN** `resumeServerDownload()` is called and the server session is still in `scraping` status
+#### Scenario: Resume session in SCRAPING status with resourceUrls
+- **WHEN** `resumeServerDownload()` is called and the server session is in `scraping` status with `resourceUrls` in the checkpoint
 - **THEN** the system calls `scrapeComplete()` to transition the session
 - **AND** re-extracts and uploads resources from the checkpoint's `resourceUrls`
 - **AND** calls `finalizeSession()` and polls for completion
+
+#### Scenario: Resume session in SCRAPING status without resourceUrls but server has resources
+- **WHEN** `resumeServerDownload()` is called and the server session is in `scraping` status
+- **AND** the checkpoint has no `resourceUrls` (or the array is empty)
+- **AND** the server's `resources_received` count is greater than 0
+- **THEN** the system sends `scrapeComplete()` with the server's `resources_received` count
+- **AND** skips resource re-upload entirely
+- **AND** calls `finalizeSession()` and polls for assembly completion
+
+#### Scenario: Resume session in SCRAPING status without resourceUrls and server has no resources
+- **WHEN** `resumeServerDownload()` is called and the server session is in `scraping` status
+- **AND** the checkpoint has no `resourceUrls` (or the array is empty)
+- **AND** the server's `resources_received` count is 0
+- **THEN** the system throws an error indicating a full restart is required
+- **AND** the error message includes both the checkpoint and server state for diagnostics
 
 #### Scenario: Resume session already in ASSEMBLING status
 - **WHEN** `resumeServerDownload()` is called and the server session is in `assembling` status
@@ -35,10 +50,6 @@ The system SHALL provide a `resumeServerDownload()` function that reconnects to 
 #### Scenario: Resume session FAILED or expired
 - **WHEN** `resumeServerDownload()` is called and the server session is in `failed` status or does not exist
 - **THEN** the system falls back to a full restart (re-scrape and new session)
-
-#### Scenario: Resume with no resourceUrls in checkpoint
-- **WHEN** `resumeServerDownload()` is called but the checkpoint has no `resourceUrls` (old-format checkpoint)
-- **THEN** the system falls back to a full restart
 
 ### Requirement: Resume message action
 The system SHALL provide a `RESUME_SERVER_DOWNLOAD` message action that reads the checkpoint, validates the server session status, and calls `resumeServerDownload()`.
