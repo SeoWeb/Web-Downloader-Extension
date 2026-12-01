@@ -262,3 +262,44 @@ describe("download-checkpoint per-download keying (D4)", () => {
     expect(await readAllCheckpoints()).toHaveLength(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Correctness round: per-key write serialization — an un-awaited phase
+// update issued BEFORE clearCheckpoint must never resurrect the checkpoint.
+// ---------------------------------------------------------------------------
+
+describe("checkpoint writes are serialized per key", () => {
+  beforeEach(() => {
+    store = new Map();
+    installFakeChromeStorage();
+  });
+
+  it("clear issued after an un-awaited phase update always lands last", async () => {
+    await writeCheckpoint({ phase: "scraping", serverSessionId: "sess-s" });
+    // Slow down reads so an unserialized update would read the checkpoint,
+    // then write it back AFTER the clear removed it.
+    const session = (globalThis as any).chrome.storage.session;
+    const originalGet = session.get;
+    session.get = async (keys: any) => {
+      const result = await originalGet(keys);
+      await new Promise((r) => setTimeout(r, 5));
+      return result;
+    };
+
+    void updateCheckpointPhase("uploading", "sess-s");
+    void updateCheckpointPhase("assembling", "sess-s");
+    await clearCheckpoint("sess-s");
+    await new Promise((r) => setTimeout(r, 30));
+
+    session.get = originalGet;
+    expect(await readCheckpoint("sess-s")).toBeNull();
+  });
+
+  it("serialized updates apply in call order", async () => {
+    await writeCheckpoint({ phase: "scraping", serverSessionId: "sess-o" });
+    const p1 = updateCheckpointPhase("uploading", "sess-o");
+    const p2 = updateCheckpointPhase("assembling", "sess-o");
+    await Promise.all([p1, p2]);
+    expect((await readCheckpoint("sess-o"))?.phase).toBe("assembling");
+  });
+});

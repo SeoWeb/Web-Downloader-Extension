@@ -34,6 +34,201 @@ const MAX_SCHEDULE_DELAY_MS = 30_000;
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+// ---------------------------------------------------------------------------
+// Fetch security policy (credentialed cross-origin / intranet exfiltration)
+//
+// Resource URLs are chosen by the archived page. With <all_urls> host
+// permissions every response is readable by the extension, and the archive is
+// uploaded — so a hostile page could otherwise pull the user's logged-in
+// responses from other sites, or intranet/router pages, into its archive.
+//   (a) only http/https is ever fetched;
+//   (b) loopback / private / link-local / CGNAT / unique-local IP literals and
+//       localhost / *.local / *.internal / single-label hosts are refused
+//       unless the archived document is itself on such a host;
+//   (c) cookies are only sent to the archived document's own origin / site.
+// When the request carries no `documentUrl` the safe behaviour applies
+// (credentials omitted, private hosts refused).
+// Limitation: a public hostname that DNS-resolves to a private address
+// cannot be detected from an extension (no resolver API).
+// ---------------------------------------------------------------------------
+
+/** Hostname suffixes that only resolve inside a local network. */
+const INTERNAL_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".internal",
+  ".intranet",
+  ".lan",
+  ".home.arpa",
+] as const;
+
+function parseIPv4(host: string): number[] | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return null;
+  const octets = match.slice(1).map(Number);
+  return octets.every((o) => o <= 255) ? octets : null;
+}
+
+function isPrivateIPv4([a, b]: number[]): boolean {
+  return (
+    a === 0 || // "this network"
+    a === 10 || // RFC 1918
+    a === 127 || // loopback
+    (a === 100 && b >= 64 && b <= 127) || // CGNAT (RFC 6598)
+    (a === 169 && b === 254) || // link-local
+    (a === 172 && b >= 16 && b <= 31) || // RFC 1918
+    (a === 192 && b === 168) || // RFC 1918
+    (a === 192 && b === 0) || // IETF protocol assignments (192.0.0/24 + 192.0.2/24)
+    (a === 198 && (b === 18 || b === 19)) || // benchmarking
+    a >= 224 // multicast + reserved + broadcast
+  );
+}
+
+/** Expand an IPv6 literal (no brackets) into 8 hextets, or null. */
+function parseIPv6(host: string): number[] | null {
+  let text = host;
+  const tail: number[] = [];
+  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
+  if (v4) {
+    const octets = parseIPv4(v4[1]);
+    if (!octets) return null;
+    tail.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+    text = text.slice(0, -v4[1].length);
+    if (text.endsWith(":") && !text.endsWith("::")) text = text.slice(0, -1);
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const toHextets = (part: string): number[] | null => {
+    if (!part) return [];
+    const out: number[] = [];
+    for (const piece of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/i.test(piece)) return null;
+      out.push(parseInt(piece, 16));
+    }
+    return out;
+  };
+  const head = toHextets(halves[0]);
+  const rest = halves.length === 2 ? toHextets(halves[1]) : [];
+  if (!head || !rest) return null;
+  const explicit = head.length + rest.length + tail.length;
+  if (halves.length === 1) {
+    return explicit === 8 ? [...head, ...tail] : null;
+  }
+  if (explicit > 7) return null;
+  return [...head, ...new Array(8 - explicit).fill(0), ...rest, ...tail];
+}
+
+function isPrivateIPv6(h: number[]): boolean {
+  const allZeroPrefix = (n: number) => h.slice(0, n).every((x) => x === 0);
+  if (allZeroPrefix(8)) return true; // ::
+  if (allZeroPrefix(7) && h[7] === 1) return true; // ::1
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+  if ((h[0] & 0xff00) === 0xff00) return true; // multicast
+  const embedded = [h[6] >> 8, h[6] & 0xff, h[7] >> 8, h[7] & 0xff];
+  // IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96)
+  if (allZeroPrefix(5) && (h[5] === 0xffff || h[5] === 0)) {
+    return isPrivateIPv4(embedded);
+  }
+  if (h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) {
+    return isPrivateIPv4(embedded);
+  }
+  return false;
+}
+
+/** Whether a host is an IP literal (as normalized by the URL parser). */
+function isIpLiteral(hostname: string): boolean {
+  return hostname.startsWith("[") || parseIPv4(hostname) !== null;
+}
+
+/**
+ * Whether a URL hostname (as normalized by `new URL()`: lower-case, IPv4
+ * shorthand/hex canonicalized, IPv6 bracketed) is loopback, private,
+ * link-local, CGNAT, unique-local, or an intranet-only name.
+ */
+export function isPrivateOrInternalHost(rawHostname: string): boolean {
+  const hostname = rawHostname.toLowerCase().replace(/\.+$/, "");
+  if (!hostname) return true;
+  if (hostname.startsWith("[")) {
+    const hextets = parseIPv6(hostname.slice(1, -1));
+    return hextets === null ? true : isPrivateIPv6(hextets);
+  }
+  const ipv4 = parseIPv4(hostname);
+  if (ipv4) return isPrivateIPv4(ipv4);
+  if (hostname === "localhost") return true;
+  if (INTERNAL_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) {
+    return true;
+  }
+  // Single-label names ("router", "intranet") resolve via local search domains.
+  return !hostname.includes(".");
+}
+
+function parseHttpUrl(url: string | undefined): URL | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Policy check for a resource URL chosen by an archived page. Returns a
+ * human-readable refusal reason, or null when the fetch is allowed.
+ */
+export function getFetchPolicyViolation(
+  resourceUrl: string,
+  documentUrl?: string,
+): string | null {
+  const resource = parseHttpUrl(resourceUrl);
+  if (!resource) {
+    return "only http(s) resource URLs may be fetched";
+  }
+  if (!isPrivateOrInternalHost(resource.hostname)) return null;
+  const document = parseHttpUrl(documentUrl);
+  if (
+    document &&
+    (document.hostname === resource.hostname ||
+      isPrivateOrInternalHost(document.hostname))
+  ) {
+    // The user is deliberately archiving a page on this local network.
+    return null;
+  }
+  return `private/intranet host ${resource.hostname} is not fetched for a public page`;
+}
+
+/**
+ * Whether cookies may be sent with a resource fetch: only when the resource
+ * is same-origin with the archived document, or same-site in the narrow
+ * sense of being the document's host (minus a leading `www.`) or one of its
+ * subdomains — never to a third-party origin chosen by the page, and never
+ * downgraded from https to http. Without a document URL: never.
+ */
+export function shouldSendCredentials(
+  resourceUrl: string,
+  documentUrl?: string,
+): boolean {
+  const resource = parseHttpUrl(resourceUrl);
+  const document = parseHttpUrl(documentUrl);
+  if (!resource || !document) return false;
+  if (resource.origin === document.origin) return true;
+  if (document.protocol === "https:" && resource.protocol !== "https:") {
+    return false;
+  }
+  if (isIpLiteral(resource.hostname) || isIpLiteral(document.hostname)) {
+    return false; // IP literals: exact origin match only
+  }
+  const docHost = document.hostname.replace(/\.$/, "");
+  const resHost = resource.hostname.replace(/\.$/, "");
+  const base = docHost.startsWith("www.") ? docHost.slice(4) : docHost;
+  if (!base.includes(".")) return false;
+  return resHost === base || resHost.endsWith("." + base);
+}
+
 /** Composite abort handle: the download's own signal OR the per-request timeout. */
 interface CompositeAbort {
   signal: AbortSignal;
@@ -144,6 +339,12 @@ export class RequestQueue {
   private isRequeueingDeferred: boolean = false;
   private requestCounter: number = 0;
   /**
+   * Results whose body was fetched WITH cookies. They are never put in the
+   * URL-keyed dedup cache, so a credentialed response for one archived site
+   * can never be served to another download that merely names the same URL.
+   */
+  private credentialedResults: WeakSet<RequestResult> = new WeakSet();
+  /**
    * Pending detached retries (requestId → timer + request). Tracked so a
    * scoped (`clearDownload`) or full (`clear`) teardown can cancel retry
    * bookkeeping that would otherwise re-enqueue a request after its download
@@ -180,6 +381,22 @@ export class RequestQueue {
   ): Promise<string> {
     // Generate unique ID
     const id = this.generateRequestId();
+
+    // Fetch security policy: refuse non-http(s) schemes and private/intranet
+    // hosts for public pages before any domain limiter (robots.txt probe) or
+    // dedup-cache lookup touches the URL.
+    const violation = getFetchPolicyViolation(request.url, request.documentUrl);
+    if (violation) {
+      const error = new RequestQueueError(
+        `Blocked ${request.url}: ${violation}`,
+        "blocked",
+      );
+      if (request.onError) {
+        request.onError(error);
+        return id;
+      }
+      throw error;
+    }
 
     // Extract domain
     const domain = extractDomain(request.url);
@@ -480,8 +697,11 @@ export class RequestQueue {
       },
 
       onComplete: (result) => {
-        // Cache successful results (large bodies are skipped by the manager)
-        this.throttlingManager.cacheRequestResult(result.url, result);
+        // Cache successful results (large bodies are skipped by the manager).
+        // Credentialed bodies are never shared through the URL-keyed cache.
+        if (!this.credentialedResults.has(result)) {
+          this.throttlingManager.cacheRequestResult(result.url, result);
+        }
 
         if (originalListeners.onComplete) {
           originalListeners.onComplete(result);
@@ -771,8 +991,13 @@ export class RequestQueue {
    * Execute a request with fallback strategies for CORS-blocked resources.
    *
    * - Enforces `requestTimeout` via a composite abort (external signal + timeout).
-   * - Primary fetch sends `credentials: "include"`; a 4xx response is retried
-   *   once with `credentials: "omit"`.
+   * - Credentials (cookies) are sent only when the resource is same-origin /
+   *   same-site with the archived document (`request.documentUrl`); otherwise
+   *   and when no document URL is known, `credentials: "omit"`. A credentialed
+   *   4xx is retried once cookieless; a credentialed redirect is not followed
+   *   with cookies but re-requested cookieless.
+   * - A response whose final (redirected) URL violates the fetch policy
+   *   (non-http(s) / private host for a public page) is refused unread.
    * - Opaque (`no-cors`) responses are flagged on the result, never read.
    * - The no-cors fallback is kept only for images (cacheable/usable); the
    *   spec-illegal navigate-mode fallback has been removed.
@@ -818,11 +1043,9 @@ export class RequestQueue {
     const buildInit = (
       credentials: RequestCredentials,
       mode: RequestMode,
+      redirect: RequestRedirect = "follow",
     ): RequestInit => ({
       method: "GET",
-      mode,
-      redirect: "follow",
-      credentials,
       headers: {
         "User-Agent": DEFAULT_USER_AGENT,
         Accept: this.getAcceptHeader(request.resourceType),
@@ -832,25 +1055,69 @@ export class RequestQueue {
         ...userHeaders,
       },
       ...requestFetchOptions,
-      // The composite signal always wins — timeout and cancellation cannot
-      // be bypassed by caller fetch options.
+      // Security-relevant init always wins over caller fetch options: the
+      // credentials policy, mode/redirect handling, and the composite signal
+      // (timeout and cancellation cannot be bypassed).
+      mode,
+      redirect,
+      credentials,
       signal: composite.signal,
     });
 
+    // Cookies only for the archived document's own origin/site (security
+    // policy (c)); third-party and document-less requests go cookieless.
+    const credentialed = shouldSendCredentials(
+      request.url,
+      request.documentUrl,
+    );
+
+    /** Refuse a response whose final (post-redirect) URL violates policy. */
+    const assertFinalUrlAllowed = (res: Response): void => {
+      const finalUrl = res.url;
+      if (!finalUrl || finalUrl === request.url) return;
+      const violation = getFetchPolicyViolation(finalUrl, request.documentUrl);
+      if (violation) {
+        throw new RequestQueueError(
+          `Blocked redirect ${request.url} -> ${finalUrl}: ${violation}`,
+          "blocked",
+        );
+      }
+    };
+
     let response: Response | undefined;
     let opaque = false;
+    /** Whether the response finally used carries cookie-authenticated data. */
+    let usedCredentials = false;
 
     try {
       try {
-        // Primary: credentialed fetch so session cookies reach
-        // logged-in/private-CDN assets (host permissions cover <all_urls>).
-        response = await fetch(request.url, buildInit("include", "cors"));
-
-        if (!response.ok && response.status >= 400 && response.status < 500) {
-          // One cookieless retry — some servers reject requests that carry
-          // cookies they do not recognize.
+        if (credentialed) {
+          usedCredentials = true;
+          // Credentialed fetch so session cookies reach the archived site's
+          // own logged-in/private assets. Redirects are NOT followed with
+          // cookies attached (a same-site open redirect must not carry them
+          // to another site): a redirect is re-requested cookieless below.
+          response = await fetch(
+            request.url,
+            buildInit("include", "cors", "manual"),
+          );
+          if (response.type === "opaqueredirect") {
+            usedCredentials = false;
+            response = await fetch(request.url, buildInit("omit", "cors"));
+          } else if (
+            !response.ok &&
+            response.status >= 400 &&
+            response.status < 500
+          ) {
+            // One cookieless retry — some servers reject requests that
+            // carry cookies they do not recognize.
+            usedCredentials = false;
+            response = await fetch(request.url, buildInit("omit", "cors"));
+          }
+        } else {
           response = await fetch(request.url, buildInit("omit", "cors"));
         }
+        assertFinalUrlAllowed(response);
 
         if (!response.ok) {
           throw new RequestQueueError(
@@ -873,7 +1140,10 @@ export class RequestQueue {
         // terminal: the no-cors fallback exists for network/CORS-type
         // failures only, and re-requesting a 404/410/5xx would just add
         // fetches the spec forbids ("one cookieless retry on 4xx").
-        if (error instanceof RequestQueueError && error.category === "http") {
+        if (
+          error instanceof RequestQueueError &&
+          (error.category === "http" || error.category === "blocked")
+        ) {
           throw error;
         }
 
@@ -884,8 +1154,10 @@ export class RequestQueue {
         }
 
         try {
+          usedCredentials = false;
           response = await fetch(request.url, buildInit("omit", "no-cors"));
           opaque = response.type === "opaque";
+          if (!opaque) assertFinalUrlAllowed(response);
           if (!opaque && !response.ok) {
             throw new RequestQueueError(
               `HTTP ${response.status}: ${response.statusText}`,
@@ -939,6 +1211,10 @@ export class RequestQueue {
           return snapshotToResponse(snapshot);
         },
       };
+
+      if (usedCredentials) {
+        this.credentialedResults.add(result);
+      }
 
       return result;
     } finally {
@@ -1042,6 +1318,9 @@ export class RequestQueue {
       switch (error.category) {
         case "cancelled":
           // The download was stopped on purpose — never retry.
+          return false;
+        case "blocked":
+          // Refused by the fetch security policy — permanent.
           return false;
         case "timeout":
           // A full requestTimeout already elapsed on the attempt and the

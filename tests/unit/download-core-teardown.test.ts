@@ -13,7 +13,8 @@
  * These tests exercise that seam: with a simulated peer download still
  * active, teardown must be SCOPED (`clearDownload`, no full clear, no
  * memory forceCleanup); when the finishing download is the last one, the
- * full global teardown must run so memory accounting returns to baseline.
+ * global memory cleanup must run so memory accounting returns to baseline
+ * (the request-queue purge stays scoped to the download's own requests).
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -219,8 +220,15 @@ describe("downloadResources teardown gate (concurrent downloads)", () => {
     expect(cleanupMock).toHaveBeenCalledWith(
       expect.stringMatching(/^download-/),
     );
-    expect(clearSpy).toHaveBeenCalledTimes(1);
-    expect(clearDownloadSpy).not.toHaveBeenCalled();
+    // Every handler fetch is tagged with its downloadId, so even the last
+    // download purges only its OWN requests (scoped) — the full clear is
+    // left to the memory-cleanup callback, which gates it on "no download
+    // active at all" (download.ts).
+    expect(clearDownloadSpy).toHaveBeenCalledTimes(1);
+    expect(clearDownloadSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/^download-/),
+    );
+    expect(clearSpy).not.toHaveBeenCalled();
   });
 
   it("scopes teardown after a memory-classified error with a peer active", async () => {

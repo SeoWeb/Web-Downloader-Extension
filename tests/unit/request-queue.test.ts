@@ -64,6 +64,7 @@ describe("RequestQueue", () => {
     url: string,
     resourceType: ResourceType = ResourceType.IMAGE,
     downloadId?: string,
+    documentUrl?: string,
   ): {
     result: Promise<RequestResult>;
     failure: Promise<Error>;
@@ -87,6 +88,7 @@ describe("RequestQueue", () => {
       retryCount: 0,
       estimatedSize: 0,
       downloadId,
+      documentUrl,
       onComplete: (completed) => resolveResult(completed),
       onError: (error) => resolveFailure(error),
     });
@@ -284,7 +286,13 @@ describe("RequestQueue", () => {
     });
 
     const queue = createQueue();
-    const { result } = enqueueAsset(queue, "https://private.test/asset.png");
+    const { result } = enqueueAsset(
+      queue,
+      "https://private.test/asset.png",
+      ResourceType.IMAGE,
+      undefined,
+      "https://private.test/page.html",
+    );
     await vi.advanceTimersByTimeAsync(50);
     const completed = await result;
 
@@ -307,7 +315,13 @@ describe("RequestQueue", () => {
     });
 
     const queue = createQueue();
-    const { result } = enqueueAsset(queue, "https://ok.test/asset.png");
+    const { result } = enqueueAsset(
+      queue,
+      "https://ok.test/asset.png",
+      ResourceType.IMAGE,
+      undefined,
+      "https://ok.test/page.html",
+    );
     await vi.advanceTimersByTimeAsync(50);
     await result;
 
@@ -706,8 +720,20 @@ describe("RequestQueue", () => {
     });
 
     const queue = createQueue({ maxRetries: 0 });
-    const notFound = enqueueAsset(queue, "https://missing.test/img404.png");
-    const gone = enqueueAsset(queue, "https://missing.test/img410.png");
+    const notFound = enqueueAsset(
+      queue,
+      "https://missing.test/img404.png",
+      ResourceType.IMAGE,
+      undefined,
+      "https://missing.test/page.html",
+    );
+    const gone = enqueueAsset(
+      queue,
+      "https://missing.test/img410.png",
+      ResourceType.IMAGE,
+      undefined,
+      "https://missing.test/page.html",
+    );
     await vi.advanceTimersByTimeAsync(50);
 
     const err404 = await notFound.failure;

@@ -20,6 +20,11 @@ import {
   PAGEPOCKET_AUTH_STORAGE_KEY,
   PAGEPOCKET_CLOUD_BINDING_KEY,
 } from "../../src/types/authTypes";
+import {
+  __setTokenVaultKeyProviderForTests,
+  decryptSecret,
+  isEncryptedSecret,
+} from "../../src/background/token-vault";
 
 const AUTH_KEY = PAGEPOCKET_AUTH_STORAGE_KEY;
 const PERSISTED_KEY = PAGEPOCKET_AUTH_PERSISTED_KEY;
@@ -88,6 +93,24 @@ function authPayload(overrides: Record<string, unknown> = {}) {
     user: { id: "user-1", email: "user@example.com" },
     ...overrides,
   };
+}
+
+// Token vault: node has WebCrypto but no IndexedDB — use an in-memory
+// non-extractable key (the production provider keeps it in IndexedDB).
+const vaultKeyPromise = crypto.subtle.generateKey(
+  { name: "AES-GCM", length: 256 },
+  false,
+  ["encrypt", "decrypt"],
+);
+__setTokenVaultKeyProviderForTests(() => vaultKeyPromise);
+
+/** Decrypt the refresh token persisted in chrome.storage.local. */
+async function persistedRefreshToken(): Promise<string | null> {
+  const record = localStore()[PERSISTED_KEY] as
+    | { refreshTokenEnc?: unknown }
+    | undefined;
+  if (!record || !isEncryptedSecret(record.refreshTokenEnc)) return null;
+  return decryptSecret(record.refreshTokenEnc);
 }
 
 function localStore(): Record<string, unknown> {
@@ -328,9 +351,13 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     // Only the refresh token + user land on disk — never the access token
     const persisted = localStore()[PERSISTED_KEY] as Record<string, unknown>;
     expect(persisted).toEqual({
-      refreshToken: "refresh-1",
+      refreshTokenEnc: expect.objectContaining({ v: 1 }),
       user: { id: "user-1", email: "user@example.com" },
     });
+    // The refresh token is on disk only as ciphertext (content scripts can
+    // read storage.local) — never in plaintext.
+    expect(JSON.stringify(localStore())).not.toContain("refresh-1");
+    expect(await persistedRefreshToken()).toBe("refresh-1");
     expect(JSON.stringify(localStore())).not.toContain("access-1");
     expect(localStore()[AUTH_KEY]).toBeUndefined();
   });
@@ -380,9 +407,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
       accessToken: "access-2",
       refreshToken: "refresh-2",
     });
-    expect(localStore()[PERSISTED_KEY]).toMatchObject({
-      refreshToken: "refresh-2",
-    });
+    expect(await persistedRefreshToken()).toBe("refresh-2");
     expect(JSON.stringify(localStore())).not.toContain("access-2");
   });
 
@@ -466,9 +491,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     expect(state!.accessToken).toBe("restored-access");
     expect(state!.user).toEqual({ id: "user-1", email: "user@example.com" });
     // Rotation re-persists the new refresh token on disk
-    expect(localStore()[PERSISTED_KEY]).toMatchObject({
-      refreshToken: "rotated-refresh",
-    });
+    expect(await persistedRefreshToken()).toBe("rotated-refresh");
     expect(sessionStore[AUTH_KEY]).toMatchObject({
       accessToken: "restored-access",
     });
@@ -606,18 +629,14 @@ describe("PagePocketClient refresh race + rotation persistence", () => {
     expect(b).not.toBeNull();
     expect(a!.accessToken).toBe("access-1");
     expect(b!.accessToken).toBe("access-1");
-    expect(localStore()[PERSISTED_KEY]).toMatchObject({
-      refreshToken: "rotated-1",
-    });
+    expect(await persistedRefreshToken()).toBe("rotated-1");
 
     // A LATER restore runs its own refresh carrying the ROTATED token —
     // reusing "persisted-refresh" would trip reuse detection again.
     const c = await client.restorePersistedSession();
     expect(refreshTokens).toEqual(["persisted-refresh", "rotated-1"]);
     expect(c!.accessToken).toBe("access-2");
-    expect(localStore()[PERSISTED_KEY]).toMatchObject({
-      refreshToken: "rotated-2",
-    });
+    expect(await persistedRefreshToken()).toBe("rotated-2");
   });
 
   it("refreshToken with authState null hydrates from the persisted slice and persists the rotation", async () => {
@@ -656,9 +675,7 @@ describe("PagePocketClient refresh race + rotation persistence", () => {
       accessToken: "access-9",
       refreshToken: "rotated-9",
     });
-    expect(localStore()[PERSISTED_KEY]).toMatchObject({
-      refreshToken: "rotated-9",
-    });
+    expect(await persistedRefreshToken()).toBe("rotated-9");
     // The access token still never touches disk
     expect(JSON.stringify(localStore())).not.toContain("access-9");
   });

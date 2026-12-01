@@ -749,6 +749,24 @@ export class LinkedPageScraper {
       }
     }
 
+    // (pause-on-last-page) The loops only check the pause flag BEFORE each
+    // page, so a pause pressed while the FINAL page was being processed
+    // used to be ignored — the loop simply ran out and the download
+    // finalized. Honour it here, before finalizing: hold (and park on
+    // worker death) exactly like a between-page pause. The frozen snapshot
+    // has no remaining pages, so a resume-from-park goes straight to the
+    // finalize tail; resume/stop here both proceed to finalize below.
+    if (this.isPaused && !this.isStopped) {
+      pushToPanelSafely(sendMessage, { key: "status.scraperPaused" });
+      await this.enterPausedWait(
+        tabId,
+        this.externalQueue.length > 0 ? "external" : "internal",
+      );
+      if (!this.isStopped) {
+        tabId = await this.reacquireTab(tabId);
+      }
+    }
+
     // Restore original page
     await this.restoreOriginalPage(tabId);
 
@@ -1321,7 +1339,15 @@ export class LinkedPageScraper {
     context?: DownloadContext,
   ): Promise<Map<string, string>> {
     const localFilenameMap = new Map<string, string>();
-    const handlerOptions: HandlerOptions = { documentUrl: pageUrl };
+    // The per-download failure tally and stop signal ride along so linked-
+    // page asset failures are reported in scrape-complete's
+    // `resourcesFailed` (not just the main page's) and a user Stop stops
+    // new linked-page fetches too.
+    const handlerOptions: HandlerOptions = {
+      documentUrl: pageUrl,
+      failureTally: context?.failureTally,
+      signal: context?.abortController?.signal,
+    };
 
     // Filter out assets that are already downloaded
     const newCss = resources.css.filter((url) => {

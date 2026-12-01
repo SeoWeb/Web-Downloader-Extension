@@ -4,39 +4,15 @@ import {
   resolveResourceUrl,
   toFailureCategory,
 } from "../urlUtils";
-import type {
-  FileHandlerFailureCategory,
-  FileHandlerOptions,
-} from "../urlUtils";
-import { requestQueue } from "../../utils/RequestQueue";
+import type { FileHandlerFailureCategory } from "../urlUtils";
 import {
-  RequestPriority,
-  RequestResult,
-  ResourceType,
-} from "../../types/queue";
-import type { QueuedRequest } from "../../types/queue";
-
-/** Outcome of a queued fetch — either a result or the failure. */
-type QueueOutcome =
-  | { ok: true; result: RequestResult }
-  | { ok: false; error: unknown };
+  enqueueRequest,
+  type HandlerRunOptions,
+  type QueueScope,
+} from "./enqueue";
+import { RequestPriority, ResourceType } from "../../types/queue";
 
 type SendMessage = (message: string | { key: string; options?: any }) => void;
-
-/** Enqueue one fetch and settle to a plain outcome (never throws). */
-function enqueueRequest(
-  request: Omit<QueuedRequest, "id" | "status" | "queuedAt">,
-): Promise<QueueOutcome> {
-  return new Promise<QueueOutcome>((resolve) => {
-    requestQueue
-      .enqueue({
-        ...request,
-        onComplete: (result) => resolve({ ok: true, result }),
-        onError: (error) => resolve({ ok: false, error }),
-      })
-      .catch((error) => resolve({ ok: false, error }));
-  });
-}
 
 /**
  * Fire-and-forget a panel push. The send callback resolves/rejects
@@ -84,7 +60,7 @@ export async function addJsFiles(
   tabUrl: string,
   sendMessage: SendMessage,
   downloadId?: string,
-  options?: FileHandlerOptions,
+  options?: HandlerRunOptions,
 ): Promise<Map<string, string>> {
   const filenameMap = new Map<string, string>();
   if (!jss?.length) return filenameMap;
@@ -102,10 +78,14 @@ export async function addJsFiles(
   const failureCategories: Partial<Record<FileHandlerFailureCategory, number>> =
     {};
 
-  // Log download tracking if downloadId is provided
-  if (downloadId) {
-    // TODO: Log download tracking
-  }
+  // Per-download scoping: every fetch is tagged with this download's id
+  // (scoped teardown via requestQueue.clearDownload) and observes its stop
+  // signal (no new fetches once the user pressed Stop).
+  const queueScope: QueueScope = {
+    downloadId,
+    signal: options?.signal,
+    documentUrl,
+  };
 
   const tasks = jss.map(async (js) => {
     if (!js) {
@@ -121,20 +101,23 @@ export async function addJsFiles(
       return;
     }
 
-    const outcome = await enqueueRequest({
-      url: fullJsUrl,
-      resourceType: ResourceType.JS,
-      priority: RequestPriority.NORMAL, // JS is normal priority
-      domain: "", // Will be auto-extracted
-      dependencies: [], // No dependencies for JS files
-      retryCount: 0,
-      estimatedSize: 0, // Unknown size
-      fetchOptions: {
-        headers: {
-          Accept: "application/javascript,text/javascript,*/*;q=0.1",
+    const outcome = await enqueueRequest(
+      {
+        url: fullJsUrl,
+        resourceType: ResourceType.JS,
+        priority: RequestPriority.NORMAL, // JS is normal priority
+        domain: "", // Will be auto-extracted
+        dependencies: [], // No dependencies for JS files
+        retryCount: 0,
+        estimatedSize: 0, // Unknown size
+        fetchOptions: {
+          headers: {
+            Accept: "application/javascript,text/javascript,*/*;q=0.1",
+          },
         },
       },
-    });
+      queueScope,
+    );
 
     completedCount++;
     pushToPanelSafely(sendMessage, {

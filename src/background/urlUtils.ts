@@ -30,6 +30,8 @@ export async function fetchUrl(
   if (!url) return null;
 
   const fullUrl = new URL(url, baseUrl).href;
+  // Only http(s) is ever fetched (no file:, filesystem:, chrome:, ftp: ...).
+  if (!isHttpUrl(fullUrl)) return null;
   const urlPath = new URL(fullUrl).pathname.toLowerCase();
 
   // Determine resource type for size limits
@@ -760,31 +762,74 @@ export function buildArchivePath(
 // URL scheme filtering + document-URL resolution (design D2 / tasks 3.6, 1.5)
 // ---------------------------------------------------------------------------
 
-/** Scheme prefixes that can never be fetched over HTTP(S). */
+/**
+ * Scheme prefixes that can never be fetched over HTTP(S). Kept as an explicit
+ * denylist for readability; the authoritative check is the http(s) allowlist
+ * in `isFetchableResourceUrl` (any other explicit scheme is rejected, so
+ * `file:`, `filesystem:`, `chrome:`, `ftp:`, `ws:` ... can never reach fetch).
+ */
 const NON_FETCHABLE_URL_PREFIXES = [
   "data:",
   "blob:",
+  "file:",
+  "filesystem:",
+  "chrome:",
   "chrome-extension:",
+  "chrome-untrusted:",
+  "devtools:",
+  "view-source:",
   "moz-extension:",
   "about:",
   "javascript:",
   "mailto:",
   "tel:",
+  "ftp:",
 ] as const;
+
+/** An explicit URL scheme prefix (`scheme:`), per RFC 3986 §3.1. */
+const EXPLICIT_SCHEME_RE = /^([a-z][a-z0-9+.-]*):/i;
+
+/** Schemes the archiver is allowed to fetch. */
+const FETCHABLE_SCHEMES = new Set(["http", "https"]);
+
+/**
+ * Whether an absolute URL string uses an allowed (http/https) scheme.
+ * Unparseable input is not fetchable.
+ */
+export function isHttpUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Whether a raw resource URL can be fetched over HTTP at all.
  * Rejects empty input, fragment-only references (`#svg-fragment`, which CSS
- * `url(#gradient)` produces), and non-HTTP schemes (data:, blob:,
- * chrome-extension:, ...).
+ * `url(#gradient)` produces), and every explicit scheme other than
+ * http/https (allowlist — data:, blob:, file:, filesystem:, chrome:,
+ * chrome-extension:, ftp:, ...). Relative and protocol-relative references
+ * stay fetchable; they are re-checked after resolution in
+ * `resolveResourceUrl`.
  */
 export function isFetchableResourceUrl(raw: string): boolean {
   const trimmed = (raw ?? "").trim();
   if (!trimmed || trimmed.startsWith("#")) return false;
   const lowered = trimmed.toLowerCase();
-  return !NON_FETCHABLE_URL_PREFIXES.some((prefix) =>
-    lowered.startsWith(prefix),
-  );
+  if (NON_FETCHABLE_URL_PREFIXES.some((prefix) => lowered.startsWith(prefix))) {
+    return false;
+  }
+  // URL parsers strip leading C0 controls/space and ignore tab/newline
+  // anywhere, so normalize the same way before reading the scheme.
+  const normalized = lowered
+    .replace(/[\t\n\r]/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/^[\u0000-\u0020]+/, "");
+  const scheme = EXPLICIT_SCHEME_RE.exec(normalized)?.[1];
+  if (scheme === undefined) return true; // relative / protocol-relative
+  return FETCHABLE_SCHEMES.has(scheme);
 }
 
 /**
@@ -808,20 +853,26 @@ export function resolveResourceUrl(
   const trimmed = (raw ?? "").trim();
   if (!isFetchableResourceUrl(trimmed)) return null;
 
+  // Every resolved URL is re-checked against the http(s) allowlist: a
+  // relative reference resolved against a non-http document (file://,
+  // chrome-extension://) must not become a fetchable local URL.
+  const httpOnly = (href: string): string | null =>
+    isHttpUrl(href) ? href : null;
+
   if (documentUrl) {
     try {
-      return new URL(trimmed, documentUrl).href;
+      return httpOnly(new URL(trimmed, documentUrl).href);
     } catch {
       return null;
     }
   }
 
   // Legacy fallback: resolve against the origin (previous handler behavior).
-  if (trimmed.startsWith("http")) return trimmed;
-  if (trimmed.startsWith("//")) return "https:" + trimmed;
+  if (/^https?:/i.test(trimmed)) return httpOnly(trimmed);
+  if (trimmed.startsWith("//")) return httpOnly("https:" + trimmed);
   if (!fallbackBase) return null;
   try {
-    return new URL(trimmed, fallbackBase).href;
+    return httpOnly(new URL(trimmed, fallbackBase).href);
   } catch {
     return null;
   }

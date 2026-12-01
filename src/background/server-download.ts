@@ -16,6 +16,7 @@ import {
   ServerClient,
   ServerUnavailableError,
   AuthenticationError,
+  ConfigurationError,
   AssemblyTimeoutError,
   assertSecureBaseUrl,
   upgradeInsecureServerUrl,
@@ -235,6 +236,10 @@ export class ServerDownloadHandler {
       this.serverClient.baseUrl,
     );
     assertSecureBaseUrl(secureUrl, "Download URL");
+    // Pin to the configured server origin: a compromised/misbehaving server
+    // response must not be able to make chrome.downloads fetch (and save)
+    // an arbitrary third-party or intranet URL.
+    assertServerOriginUrl(secureUrl, this.serverClient.baseUrl);
 
     // Use chrome.downloads.download with the server URL directly.
     // No blob URL or panel delegation needed — the URL is a regular HTTP(S) URL.
@@ -572,17 +577,52 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       return;
     }
 
-    const timer = setTimeout(resolve, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
 
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(new DOMException("Aborted", "AbortError"));
-      },
-      { once: true },
-    );
+    // Remove the abort listener when the timer fires: the polling loop
+    // sleeps once per tick on the same long-lived signal, so leaving it
+    // attached would accumulate one listener (and closure) per poll.
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+/**
+ * Require a server-supplied URL to be on the configured server's origin
+ * (scheme + host + port). The server builds `download_url` from the
+ * externally-visible base URL of the very request the extension sent, so a
+ * legitimate URL is always same-origin with `serverBaseUrl`.
+ *
+ * @throws ConfigurationError when unconfigured, unparseable, or cross-origin.
+ */
+export function assertServerOriginUrl(
+  rawUrl: string,
+  serverBaseUrl: string,
+): void {
+  let url: URL;
+  let server: URL;
+  try {
+    url = new URL(rawUrl);
+    server = new URL(serverBaseUrl);
+  } catch {
+    throw new ConfigurationError(
+      `Download URL: "${rawUrl}" cannot be validated against the configured ` +
+        "server URL",
+    );
+  }
+  if (url.origin !== server.origin) {
+    throw new ConfigurationError(
+      `Download URL: origin ${url.origin} does not match the configured ` +
+        `server origin ${server.origin} — refusing to download`,
+    );
+  }
 }
 
 /**

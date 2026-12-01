@@ -136,6 +136,8 @@ export class UploadQueue {
   private doneWaiters: Array<{
     resolve: () => void;
     reject: (err: Error) => void;
+    /** waitForAll() timeout timer — cleared whenever the waiter settles. */
+    timer?: ReturnType<typeof setTimeout>;
   }> = [];
 
   // -----------------------------------------------------------------------
@@ -254,9 +256,13 @@ export class UploadQueue {
     this.parentAbortController = new AbortController();
 
     // Reject any waitForAll() waiters
+    // Their waitForAll() timeout timers are cleared too — a cancelled
+    // waiter must not leave a live timer behind (it would keep firing into
+    // a settled promise and pin the queue in memory until it expires).
     const cancelError = new Error("UploadQueue was cancelled");
-    for (const { reject } of this.doneWaiters) {
-      reject(cancelError);
+    for (const waiter of this.doneWaiters) {
+      if (waiter.timer !== undefined) clearTimeout(waiter.timer);
+      waiter.reject(cancelError);
     }
     this.doneWaiters.length = 0;
 
@@ -358,7 +364,11 @@ export class UploadQueue {
     if (this.isDone()) return;
 
     return new Promise<void>((resolve, reject) => {
-      const waiter: { resolve: () => void; reject: (err: Error) => void } = {
+      const waiter: {
+        resolve: () => void;
+        reject: (err: Error) => void;
+        timer?: ReturnType<typeof setTimeout>;
+      } = {
         resolve,
         reject,
       };
@@ -376,6 +386,7 @@ export class UploadQueue {
             ),
           );
         }, timeoutMs);
+        waiter.timer = timer;
 
         const originalResolve = waiter.resolve;
         waiter.resolve = () => {
@@ -407,10 +418,9 @@ export class UploadQueue {
       this.active.set(task.id, task);
       task.status = "uploading";
 
-      // Start the upload without awaiting (concurrent)
-      this.executeTask(task).catch(() => {
-        // Errors are handled inside executeTask
-      });
+      // Start the upload without awaiting (concurrent). Errors are handled
+      // inside executeTask; runTask's catch is the last-resort net.
+      this.runTask(task);
     }
 
     this.processing = false;
@@ -576,7 +586,16 @@ export class UploadQueue {
             `drained ${drained} pending uploads, finalizing with partial data`,
         );
 
-        this.onSessionFull?.(task.sessionId);
+        // A throwing consumer callback must never skip the settle tail
+        // below — the waiters would hang and pending work would strand.
+        try {
+          this.onSessionFull?.(task.sessionId);
+        } catch (callbackErr) {
+          console.warn(
+            `[UploadQueue] onSessionFull callback threw (ignored): ` +
+              `${callbackErr instanceof Error ? callbackErr.message : callbackErr}`,
+          );
+        }
       }
 
       // (D1) Shared terminal tail — the SECOND concurrent 413 must also
@@ -618,7 +637,7 @@ export class UploadQueue {
         }
 
         // Retry the upload
-        this.executeTask(task).catch(() => {});
+        this.runTask(task);
         return;
       }
       // Exhausted retries for 429 — terminal (D2).
@@ -644,7 +663,7 @@ export class UploadQueue {
         }
 
         // Retry the upload
-        this.executeTask(task).catch(() => {});
+        this.runTask(task);
         return;
       }
     }
@@ -658,6 +677,29 @@ export class UploadQueue {
   // -----------------------------------------------------------------------
   // Helpers
   // -----------------------------------------------------------------------
+
+  /**
+   * Fire-and-forget task execution with a last-resort safety net.
+   * executeTask handles every expected error itself; should anything still
+   * escape (a bug, a throwing callback), log it and settle the task as a
+   * terminal failure so waitForAll() waiters can never hang on it and the
+   * pending queue keeps draining.
+   */
+  private runTask(task: UploadTask): void {
+    this.executeTask(task).catch((err) => {
+      console.error(
+        `[UploadQueue] Unexpected error executing upload task ` +
+          `path=${task.path}: ${err instanceof Error ? err.message : err}`,
+      );
+      if (this.active.has(task.id)) {
+        task.status = "failed";
+        task.blob = null;
+        this.failedCount++;
+        this.active.delete(task.id);
+      }
+      this.settleActiveTask();
+    });
+  }
 
   private generateTaskId(): string {
     return `upload-${Date.now()}-${++this.taskIdCounter}`;

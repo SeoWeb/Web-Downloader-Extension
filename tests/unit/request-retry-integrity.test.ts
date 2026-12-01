@@ -86,6 +86,7 @@ describe("RequestQueue retry integrity", () => {
     queue: RequestQueue,
     url: string,
     resourceType: ResourceType = ResourceType.IMAGE,
+    documentUrl?: string,
   ): TrackedAsset => {
     const settlements: TrackedOutcome[] = [];
     let resolveOutcome!: (outcome: TrackedOutcome) => void;
@@ -109,6 +110,7 @@ describe("RequestQueue retry integrity", () => {
       dependencies: [],
       retryCount: 0,
       estimatedSize: 0,
+      documentUrl,
       onComplete,
       onError,
     });
@@ -274,7 +276,13 @@ describe("RequestQueue retry integrity", () => {
     });
 
     const queue = createQueue({ maxRetries: 3 });
-    const asset = enqueueTrackedAsset(queue, "https://missing.test/a.png");
+    // Same-origin document → credentialed fetch + cookieless 4xx retry.
+    const asset = enqueueTrackedAsset(
+      queue,
+      "https://missing.test/a.png",
+      ResourceType.IMAGE,
+      "https://missing.test/page.html",
+    );
     await asset.id;
 
     await vi.advanceTimersByTimeAsync(50);

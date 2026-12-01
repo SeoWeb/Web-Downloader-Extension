@@ -18,6 +18,28 @@ import {
 } from "../types/authTypes";
 import { PAGEPOCKET_URL } from "../common/pagepocket-mode";
 import { assertSecureBaseUrl } from "./server-client";
+import {
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
+  type EncryptedSecret,
+} from "./token-vault";
+
+/**
+ * On-disk shape of the keep-signed-in slice in chrome.storage.local.
+ * storage.local is readable from content-script contexts (Chrome supports
+ * `setAccessLevel` only on storage.session), so the refresh token is stored
+ * encrypted (`refreshTokenEnc`, see token-vault.ts). `refreshToken` is the
+ * legacy plaintext field written by earlier versions: still accepted on
+ * read (migrate-on-read) and replaced by ciphertext on the next persist —
+ * which the restore flow's mandatory refresh rotation performs immediately.
+ */
+interface PersistedAuthRecord {
+  refreshTokenEnc?: EncryptedSecret;
+  /** @deprecated legacy plaintext — read-only, never written. */
+  refreshToken?: string;
+  user: PagePocketUser;
+}
 
 // ---------------------------------------------------------------------------
 // Error classes (3.1)
@@ -665,13 +687,26 @@ export class PagePocketClient {
     }
   }
 
-  /** Mirror the keep-signed-in slice (refresh token + user) to disk. */
+  /**
+   * Mirror the keep-signed-in slice (refresh token + user) to disk. The
+   * refresh token is written ONLY as ciphertext; when the vault is
+   * unavailable the slice is dropped instead (fail closed — never plaintext).
+   */
   private async persistAuthLocal(): Promise<void> {
     if (!this.authState) return;
     try {
       if (!chrome?.storage?.local) return;
-      const persisted: PagePocketPersistedAuth = {
-        refreshToken: this.authState.refreshToken,
+      const refreshTokenEnc = await encryptSecret(this.authState.refreshToken);
+      if (!refreshTokenEnc) {
+        console.warn(
+          "[PagePocketClient] token vault unavailable — keep-signed-in " +
+            "slice not persisted (refusing plaintext)",
+        );
+        await chrome.storage.local.remove(PAGEPOCKET_AUTH_PERSISTED_KEY);
+        return;
+      }
+      const persisted: PersistedAuthRecord = {
+        refreshTokenEnc,
         user: this.authState.user,
       };
       await chrome.storage.local.set({
@@ -682,25 +717,42 @@ export class PagePocketClient {
     }
   }
 
-  /** Read the keep-signed-in slice from disk (null when absent). */
-  private async loadPersistedAuthLocal(): Promise<PagePocketPersistedAuth | null> {
+  /** Raw on-disk keep-signed-in record (null when absent). */
+  private async loadPersistedAuthRecord(): Promise<PersistedAuthRecord | null> {
     try {
       if (!chrome?.storage?.local) return null;
       const result = await chrome.storage.local.get(
         PAGEPOCKET_AUTH_PERSISTED_KEY,
       );
       return (
-        (result[PAGEPOCKET_AUTH_PERSISTED_KEY] as PagePocketPersistedAuth) ??
-        null
+        (result[PAGEPOCKET_AUTH_PERSISTED_KEY] as PersistedAuthRecord) ?? null
       );
     } catch {
       return null;
     }
   }
 
+  /**
+   * Read + decrypt the keep-signed-in slice (null when absent or not
+   * decryptable). A legacy plaintext record is accepted (migrate-on-read):
+   * the caller's refresh rotation re-persists it encrypted.
+   */
+  private async loadPersistedAuthLocal(): Promise<PagePocketPersistedAuth | null> {
+    const record = await this.loadPersistedAuthRecord();
+    if (!record?.user) return null;
+    if (isEncryptedSecret(record.refreshTokenEnc)) {
+      const refreshToken = await decryptSecret(record.refreshTokenEnc);
+      return refreshToken ? { refreshToken, user: record.user } : null;
+    }
+    if (typeof record.refreshToken === "string" && record.refreshToken) {
+      return { refreshToken: record.refreshToken, user: record.user };
+    }
+    return null;
+  }
+
   /** Keep-signed-in is active iff a persisted slice exists on disk. */
   private async hasPersistedAuthLocal(): Promise<boolean> {
-    return (await this.loadPersistedAuthLocal()) !== null;
+    return (await this.loadPersistedAuthRecord()) !== null;
   }
 
   /**

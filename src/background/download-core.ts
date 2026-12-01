@@ -142,6 +142,69 @@ export async function allSettledWithBound<T>(
   }
 }
 
+/**
+ * Awaited checkpoint phase update that never fails the download: the
+ * checkpoint is recovery metadata, so a storage error is logged and
+ * swallowed. Awaiting it (instead of fire-and-forget) — together with the
+ * per-key write serialization in download-checkpoint — guarantees the
+ * teardown's clearCheckpoint always lands AFTER it.
+ */
+async function updateCheckpointPhaseSafely(
+  phase: string,
+  sessionId: string,
+): Promise<void> {
+  try {
+    await updateCheckpointPhase(phase, sessionId);
+  } catch (err) {
+    console.warn(
+      `[Checkpoint] Phase update to ${phase} failed (ignored):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
+ * Register a resumed / parked flow as an active download for its tab so
+ * `isAnyDownloadInProgress()` / `isOtherDownloadActive()` see it (a peer
+ * download's teardown then never wipes its fetches) and a concurrent
+ * START_DOWNLOAD on the same tab is refused. Returns the tab id it
+ * registered — the caller MUST pass it to `setTabDownloadComplete` in its
+ * `finally` — or undefined when there is no tab or the tab is already
+ * registered by another flow (its registration is left alone so this
+ * flow's teardown cannot unregister it).
+ */
+async function registerResumedDownload(
+  tabId: number | undefined,
+): Promise<number | undefined> {
+  if (!tabId) return undefined;
+  if (isTabDownloadInProgress(tabId)) {
+    console.warn(
+      `[Resume] Tab ${tabId} already has an active download — not re-registering`,
+    );
+    return undefined;
+  }
+  try {
+    await setTabDownloadActive(tabId);
+  } catch (err) {
+    // The in-memory registration already happened; only the persisted
+    // flag failed — keep the registration so the finally unregisters it.
+    console.warn("[Resume] Failed to persist download-active flag:", err);
+  }
+  return tabId;
+}
+
+/** Counterpart of {@link registerResumedDownload} for `finally` blocks. */
+async function unregisterResumedDownload(
+  registeredTabId: number | undefined,
+): Promise<void> {
+  if (registeredTabId === undefined) return;
+  try {
+    await setTabDownloadComplete(registeredTabId);
+  } catch (err) {
+    console.warn("[Resume] Failed to persist download-complete flag:", err);
+  }
+}
+
 /** Shape of getResources()' result needed for the zero-content decision. */
 interface ExtractedResources {
   css: string[];
@@ -693,12 +756,18 @@ export async function downloadResources(
     // LAST finishing download performs the global cleanup; everyone else
     // purges just its own scoped state. `setTabDownloadComplete` above
     // already removed this download from the active set.
+    //
+    // Every handler fetch is now tagged with this download's id, so the
+    // scoped purge removes exactly what this download left behind — even
+    // when it is the last one (a peer that is not registered as an active
+    // download, e.g. one starting right now, is never wiped by a global
+    // clear). The memory cleanup (whose registered callback still performs
+    // the gated full clear when no download at all is active) only runs for
+    // the last download.
     try {
-      if (isOtherDownloadActive(tabId)) {
-        requestQueue.clearDownload(context.downloadId);
-      } else {
+      requestQueue.clearDownload(context.downloadId);
+      if (!isOtherDownloadActive(tabId)) {
         await cleanupAfterDownload(context.downloadId);
-        requestQueue.clear();
       }
     } catch {
       // ignore
@@ -761,6 +830,12 @@ async function executeDownloadServerMode(
       () => {
         uploadQueue.cancel();
         context.assemblyAbortController.abort();
+        // A stop during the asset phase must not wait for this download's
+        // queued/in-flight fetches — purge them (scoped: a concurrent
+        // download's requests are untouched). The handlers also observe the
+        // download signal and enqueue nothing new, so the category wait
+        // settles promptly and the flow reaches its salvage/cancel report.
+        requestQueue.clearDownload(context.downloadId);
       },
       { once: true },
     );
@@ -805,7 +880,10 @@ async function executeDownloadServerMode(
   // HandlerOptions.failureTally and reported as `resourcesFailed` on
   // scrape-complete. Declared here so the catch path's best-effort
   // scrapeComplete can also report what failed before the error.
-  const resourceFailureTally: ResourceFailureTally = {};
+  // It lives on the per-download context so the linked-page scraper's
+  // handler calls feed the SAME tally (linked-page failures are reported).
+  const resourceFailureTally: ResourceFailureTally = (context.failureTally ??=
+    {});
 
   try {
     // Extract resources from the HTML (moved above the HTML chunk upload so
@@ -868,6 +946,9 @@ async function executeDownloadServerMode(
     const mainPageOptions: HandlerOptions = {
       documentUrl: tabUrl,
       failureTally: resourceFailureTally,
+      // Stop interrupts the asset phase: the handlers enqueue nothing new
+      // once the download is aborted (item: stop during main-page assets).
+      signal: downloadAbort.signal,
     };
     const imagesPromise = downloadOptions.downloadImages
       ? processImages(
@@ -993,7 +1074,16 @@ async function executeDownloadServerMode(
     // the SW dies during linked-page scraping, the checkpoint above still
     // recovers the session. A failure is surfaced as an upload failure but
     // never aborts the run — finalization includes whatever arrived.
-    if (downloadOptions.downloadContentAsText && data.text) {
+    // A user stop during the asset phase skips the remaining scrape work
+    // (main-page text, linked pages) and falls through to the salvage tail:
+    // scrape-complete → the cancelled upload wait rejects at once →
+    // finalize → the aborted assembly poll → status.cancelled.
+    const stoppedDuringAssets = downloadAbort.signal.aborted;
+    if (
+      !stoppedDuringAssets &&
+      downloadOptions.downloadContentAsText &&
+      data.text
+    ) {
       pushToPanelSafely(sendMessage, { key: "status.downloadingContent" });
       try {
         await serverClient.uploadPageContent(sessionId, null, data.text);
@@ -1015,7 +1105,11 @@ async function executeDownloadServerMode(
     // was removed — crawling linked pages ALWAYS runs the in-tab
     // LinkedPageScraper now. (The legacy `downloadLinks` storage key stays
     // reserved but is ignored here.)
-    if (downloadOptions.downloadLinksFullScraping && tabId) {
+    if (
+      !downloadAbort.signal.aborted &&
+      downloadOptions.downloadLinksFullScraping &&
+      tabId
+    ) {
       pushToPanelSafely(sendMessage, { key: "status.scrapingLinkedPages" });
 
       const assetRegistry = new AssetRegistry();
@@ -1135,7 +1229,9 @@ async function executeDownloadServerMode(
     );
     scrapeCompleteSent = true;
     pushToPanelSafely(sendMessage, { key: "status.scrapeComplete" });
-    updateCheckpointPhase("uploading", sessionId);
+    // Awaited (with per-key serialization in download-checkpoint) so this
+    // write can never land after the teardown's clearCheckpoint.
+    await updateCheckpointPhaseSafely("uploading", sessionId);
 
     // Wait for all resource uploads to complete before finalizing.
     // Finalization requires all resources to be on the server.
@@ -1207,7 +1303,7 @@ async function executeDownloadServerMode(
     // (12.8) Replace ZIP generation with server finalization + polling.
     pushToPanelSafely(sendMessage, { key: "status.finalizingServer" });
     await serverClient.finalizeSession(sessionId);
-    updateCheckpointPhase("assembling", sessionId);
+    await updateCheckpointPhaseSafely("assembling", sessionId);
 
     // Poll for assembly completion and trigger download
     // (Round 9 — Fix B) Keep the polled snapshot truthful about the phase.
@@ -1715,10 +1811,15 @@ export async function resumeServerDownload(
   }
 
   let scrapeCompleteSent = false;
-  const filterOptions = await loadFilterOptions();
-  const saveAs = filterOptions.alwaysAskWhereToSave ?? true;
+  // Registered as an active download for the whole resume (see
+  // registerResumedDownload) — unregistered in the finally below.
+  let registeredTabId: number | undefined;
 
   try {
+    registeredTabId = await registerResumedDownload(tabId);
+    const filterOptions = await loadFilterOptions();
+    const saveAs = filterOptions.alwaysAskWhereToSave ?? true;
+
     pushToPanelSafely(sendMessage, { key: "status.reconnectingServer" });
 
     // Query server for current session status
@@ -1774,28 +1875,52 @@ export async function resumeServerDownload(
       setSessionPhase(serverSessionId, "assembling");
       pushToPanelSafely(sendMessage, { key: "status.assemblingServer" });
       const handler = getServerDownloadHandler();
-      const downloadResult = await handler.downloadWithFallback(
+      const downloadHtml = filterOptions.downloadHTML ?? true;
+      // (multipage-download-fixes 5.4 parity) Fixed-cadence heartbeat for
+      // the WHOLE poll — mirrors the main path and finalizeAndPollAssembly,
+      // so a long silent merge on a resumed session doesn't read as worker
+      // death and the persisted liveness record stays fresh.
+      let lastAssemblyPhase: string | null = null;
+      let lastAssemblyPct = 0;
+      const assemblyHeartbeat = startAssemblyHeartbeat(
+        sendMessage,
         serverSessionId,
-        tabUrl ?? "",
-        false,
-        async () => false,
-        (_status, phase, progressPct, elapsedSeconds) => {
-          pushToPanelSafely(sendMessage, {
-            key: "status.assemblyProgress",
-            options: {
-              status: "assembling",
-              phase,
-              progressPct,
-              elapsedSeconds,
-            },
-          });
-        },
-        tabId,
-        saveAs,
-        // Assembly-poll signal (stop-cancel-semantics D2 / task 1.3) —
-        // aborting the stop controller aborts this poll immediately.
-        resumeAssemblyAbort.signal,
+        downloadHtml,
+        () => lastAssemblyPhase,
+        () => lastAssemblyPct,
       );
+      let downloadResult: Awaited<
+        ReturnType<typeof handler.downloadWithFallback>
+      >;
+      try {
+        downloadResult = await handler.downloadWithFallback(
+          serverSessionId,
+          tabUrl ?? "",
+          false,
+          async () => false,
+          (_status, phase, progressPct, elapsedSeconds) => {
+            lastAssemblyPhase = phase;
+            if (typeof progressPct === "number") lastAssemblyPct = progressPct;
+            pushToPanelSafely(sendMessage, {
+              key: "status.assemblyProgress",
+              options: {
+                status: "assembling",
+                phase,
+                progressPct,
+                elapsedSeconds,
+                downloadHtml,
+              },
+            });
+          },
+          tabId,
+          saveAs,
+          // Assembly-poll signal (stop-cancel-semantics D2 / task 1.3) —
+          // aborting the stop controller aborts this poll immediately.
+          resumeAssemblyAbort.signal,
+        );
+      } finally {
+        clearInterval(assemblyHeartbeat);
+      }
       // (stop-cancel-semantics D1 / task 2.1 parity) Same post-poll race
       // guard as the main path and finalizeAndPollAssembly: a stop after
       // the poll returned but before the terminal sends still reports
@@ -1834,6 +1959,16 @@ export async function resumeServerDownload(
         // (archive-warning-and-replace-fixes 4.2) Same additive warning
         // probe as the main path's completion send.
         const archiveWarning = await lookupArchiveWarning(serverSessionId);
+        // Parity with the main path / finalizeAndPollAssembly: the panel's
+        // "Download from server" affordance is driven by serverDownloadReady.
+        pushToPanelSafely(sendMessage, {
+          key: "status.serverDownloadReady",
+          options: {
+            downloadUrl: downloadResult.downloadUrl,
+            serverSessionId,
+            ...(archiveWarning ? { archiveWarning } : {}),
+          },
+        });
         pushToPanelSafely(sendMessage, {
           key: "status.complete",
           options: {
@@ -2096,6 +2231,7 @@ export async function resumeServerDownload(
       disconnectKeepalivePort(tabId);
       setDownloadAbortController(null, tabId);
     }
+    await unregisterResumedDownload(registeredTabId);
   }
 }
 
@@ -2142,8 +2278,13 @@ export async function resumeFromParkedScrape(
     createKeepalivePort(tabId);
     setDownloadAbortController(parkAbort, tabId);
   }
+  // Registered as an active download for the whole resume, and the id the
+  // handlers tag their fetches with (scoped purge on stop / teardown).
+  let registeredTabId: number | undefined;
+  let parkDownloadId: string | undefined;
 
   try {
+    registeredTabId = await registerResumedDownload(tabId);
     pushToPanelSafely(sendMessage, { key: "status.reconnectingServer" });
     const status = await serverClient.getSessionStatus(serverSessionId);
     console.log(
@@ -2164,10 +2305,6 @@ export async function resumeFromParkedScrape(
     setSessionUploadQueue(serverSessionId, uploadQueue);
     // A user stop cancels in-flight asset uploads (the scrape loop itself is
     // stopped via stopScraping on the registered scraper).
-    parkAbort.signal.addEventListener("abort", () => uploadQueue.cancel(), {
-      once: true,
-    });
-
     const context = createDownloadContext({
       tabId,
       tabUrl: snapshot.tabUrl ?? "",
@@ -2175,6 +2312,25 @@ export async function resumeFromParkedScrape(
       abortController: parkAbort,
       uploadQueue,
     });
+    parkDownloadId = context.downloadId;
+    // A stop also purges this download's queued/in-flight asset fetches
+    // (scoped — a concurrent download is untouched); the handlers observe
+    // the same signal and enqueue nothing new.
+    parkAbort.signal.addEventListener(
+      "abort",
+      () => {
+        uploadQueue.cancel();
+        requestQueue.clearDownload(context.downloadId);
+      },
+      { once: true },
+    );
+    // A Stop that landed before the listener existed (during the status
+    // probe above) must still cancel — the scraper below is not yet
+    // registered, so stopScraping could not have reached it.
+    if (parkAbort.signal.aborted) {
+      uploadQueue.cancel();
+      throw new DOMException("Download was cancelled", "AbortError");
+    }
 
     const assetRegistry = new AssetRegistry();
     // Re-spawn seeded from the snapshot — same session, same options,
@@ -2236,6 +2392,9 @@ export async function resumeFromParkedScrape(
     await serverClient.scrapeComplete(
       serverSessionId,
       uploadQueue.getResourceCount(),
+      // Failed fetches of the pages scraped after the park (same per-download
+      // tally the main flow reports).
+      sumResourceFailures(context.failureTally ?? {}),
     );
     const filterOptions = await loadFilterOptions();
     await finalizeAndPollAssembly(
@@ -2278,6 +2437,15 @@ export async function resumeFromParkedScrape(
       disconnectKeepalivePort(tabId);
       setDownloadAbortController(null, tabId);
     }
+    // Scoped teardown of this resume's fetches (never a global clear).
+    if (parkDownloadId) {
+      try {
+        requestQueue.clearDownload(parkDownloadId);
+      } catch {
+        // ignore
+      }
+    }
+    await unregisterResumedDownload(registeredTabId);
   }
 }
 
@@ -2304,8 +2472,10 @@ export async function finalizeParkedDownload(
     createKeepalivePort(tabId);
     setDownloadAbortController(stopAbort, tabId);
   }
+  let registeredTabId: number | undefined;
 
   try {
+    registeredTabId = await registerResumedDownload(tabId);
     let received = 0;
     try {
       const status = await serverClient.getSessionStatus(serverSessionId);
@@ -2362,11 +2532,25 @@ export async function finalizeParkedDownload(
       // (5.7) Session options snapshot for the honest merge wording.
       filterOptions.downloadHTML,
     );
+  } catch (error) {
+    // (stop-cancel-semantics parity) A second Stop while the parked partial
+    // is being finalized surfaces as AbortError (e.g. finalizeAndPollAssembly's
+    // already-aborted entry check). That is user intent, not a failure:
+    // report the cancellation (with the archive URL when the server already
+    // produced one) instead of status.failedWithError("Download was
+    // cancelled").
+    if (isAbortError(error)) {
+      console.log("[ParkStop] Finalize cancelled by user — salvaging");
+      await reportCancelledSession(serverSessionId, sendMessage);
+      return;
+    }
+    throw error;
   } finally {
     markSessionNotLive(serverSessionId);
     if (tabId) {
       disconnectKeepalivePort(tabId);
       setDownloadAbortController(null, tabId);
     }
+    await unregisterResumedDownload(registeredTabId);
   }
 }

@@ -68,6 +68,16 @@ export interface QueuedRequest {
   downloadId?: string;
   /** Base URL for resolving relative URLs */
   baseUrl?: string;
+  /**
+   * Absolute URL of the archived document this resource was found in
+   * (`HandlerOptions.documentUrl`). Drives the fetch security policy in
+   * `RequestQueue`: credentials (cookies) are only sent when the resource is
+   * same-origin / same-site with this document, and loopback/private/intranet
+   * hosts are only fetched when this document is itself on such a host.
+   * When absent the SAFE behaviour applies: `credentials: "omit"` and
+   * private/intranet hosts are blocked.
+   */
+  documentUrl?: string;
   /** Additional fetch options */
   fetchOptions?: any;
   /** Progress callback */
@@ -164,6 +174,8 @@ export type RequestErrorCategory =
   | "cancelled"
   | "network"
   | "http"
+  /** Refused by the fetch security policy (scheme / private-host) — never retried. */
+  | "blocked"
   | "unknown";
 
 /** Error thrown/recorded by the request queue with a machine-readable category. */

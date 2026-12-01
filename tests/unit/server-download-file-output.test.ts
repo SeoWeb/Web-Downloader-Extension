@@ -37,7 +37,8 @@ function mockStatus(
     assembly_phase: null,
     assembly_progress_pct: 100,
     assembly_elapsed_seconds: null,
-    download_url: "http://localhost:8000/api/v1/sessions/test/download",
+    download_url:
+      "https://test-server.example.com/api/v1/sessions/test/download",
     output_type: null,
     output_size: null,
     error_message: null,

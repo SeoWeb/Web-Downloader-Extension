@@ -176,6 +176,8 @@ vi.mock("../../src/common/storage/filterStorage", () => ({
 // ---------------------------------------------------------------------------
 
 import { downloadResources } from "../../src/background/download-core";
+import { processImages } from "../../src/background/download-processors";
+import { requestQueue } from "../../src/utils/RequestQueue";
 import { abortActiveDownload } from "../../src/background/download-state";
 import { serverClient } from "../../src/background/server-client";
 import type { FilterOptions } from "../../src/types/filterTypes";
@@ -420,5 +422,69 @@ describe("main-path stop contract (stop-cancel-semantics, task 4.4)", () => {
     });
     // The guard uses the poll result — no salvage probe is needed.
     expect(sc("getSessionStatus")).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stop during the MAIN-page asset phase (correctness fix: the stop listener
+// used to cancel only the upload queue — processImages/processAssets/
+// processDocuments got no signal, so a stop waited out every queued fetch).
+// ---------------------------------------------------------------------------
+
+describe("main-path stop during the asset phase", () => {
+  it("passes the download signal to the processors, purges this download's queued fetches, and reaches status.cancelled promptly", async () => {
+    queueHolder.current = makeControlledQueue();
+    // Real UploadQueue contract: waitForAll after cancel() rejects at once.
+    const queue = queueHolder.current;
+    queue.waitForAll.mockImplementation(() =>
+      queue.cancel.mock.calls.length > 0
+        ? Promise.reject(new Error("UploadQueue was cancelled"))
+        : Promise.resolve(),
+    );
+    sc("getSessionStatus").mockResolvedValue(sessionStatus());
+    pollRejectsOnAbort();
+    const clearDownloadSpy = vi.spyOn(requestQueue, "clearDownload");
+
+    // The image category only settles once its signal aborts — i.e. it
+    // models handler fetches that are still queued when Stop is pressed.
+    let receivedSignal: AbortSignal | undefined;
+    vi.mocked(processImages).mockImplementationOnce(
+      async (_images, _storage, _tabUrl, _send, _context, options) => {
+        receivedSignal = options?.signal;
+        await new Promise<void>((resolve) => {
+          if (options?.signal?.aborted) return resolve();
+          options?.signal?.addEventListener("abort", () => resolve(), {
+            once: true,
+          });
+        });
+        return new Map();
+      },
+    );
+
+    const { flow, sendMessage } = runDownload(41, {
+      downloadImages: true,
+      downloadContentAsText: true,
+    });
+    await vi.waitFor(() => expect(processImages).toHaveBeenCalled());
+    expect(receivedSignal).toBeDefined();
+    expect(receivedSignal!.aborted).toBe(false);
+
+    abortActiveDownload(41);
+    await flow;
+
+    expect(receivedSignal!.aborted).toBe(true);
+    // This download's queued/in-flight fetches were purged (scoped).
+    expect(clearDownloadSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/^download-/),
+    );
+    // The remaining scrape work after the asset phase was skipped.
+    expect(sc("uploadPageContent")).not.toHaveBeenCalled();
+    const messages = sendMessage.mock.calls.map((c) => c[0]);
+    expect(messages.some((m: any) => m?.key === "status.complete")).toBe(false);
+    expect(messages.some((m: any) => m?.key === "status.failedWithError")).toBe(
+      false,
+    );
+    expect(messages.some((m: any) => m?.key === "status.cancelled")).toBe(true);
+    clearDownloadSpy.mockRestore();
   });
 });

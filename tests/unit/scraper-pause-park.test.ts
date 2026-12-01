@@ -803,3 +803,93 @@ describe("snapshot truncation marker beyond 5,000 queued URLs (task 4.3)", () =>
     await done;
   });
 });
+
+// ---------------------------------------------------------------------------
+// Pause pressed while the LAST page is being processed (correctness fix: the
+// loop only checked the pause flag before each page, so it simply ran out
+// and finalized — the pause was ignored).
+// ---------------------------------------------------------------------------
+
+describe("pause on the last page holds instead of finalizing", () => {
+  it("parks after the final page completes; resume then finishes", async () => {
+    vi.useFakeTimers();
+    await writeCheckpoint({
+      phase: "scraping",
+      serverSessionId: SESSION_ID,
+      tabId: 1,
+      tabUrl: ORIGINAL_URL,
+    });
+
+    // Hold the LAST page's navigation so the pause lands mid-processing.
+    let releaseLast: () => void = () => {};
+    mockChromeTabsUpdate.mockImplementation((tabId: any, opts: any) => {
+      const complete = () => {
+        currentTabUrl = opts.url;
+        const calls = mockChromeTabsOnUpdated.addListener.mock.calls;
+        const listener = calls[calls.length - 1]?.[0];
+        listener?.(tabId, { status: "complete" }, { url: opts.url });
+      };
+      if (opts.url === PAGE_2) {
+        releaseLast = complete;
+        return Promise.resolve();
+      }
+      setTimeout(complete, 0);
+      return Promise.resolve();
+    });
+
+    const scraper = createScraper(SESSION_ID);
+    for (const url of [PAGE_1, PAGE_2]) {
+      await scraper.addToQueue({
+        url,
+        depth: 1,
+        parentUrl: ORIGINAL_URL,
+        status: "queued",
+      });
+    }
+    const sendMessage = vi.fn();
+    let finished = false;
+    const done = scraper
+      .processQueue(1, { addFile: vi.fn() } as any, sendMessage)
+      .then(() => {
+        finished = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(scraper.getStats().succeeded).toBe(1);
+
+    // Pause while the final page is in flight, then let it complete.
+    scraper.pause();
+    releaseLast();
+    await vi.advanceTimersByTimeAsync(50);
+    await flush();
+    expect(scraper.getStats().succeeded).toBe(2);
+
+    // The pause HOLDS: not finished, park state persisted, no completion.
+    expect(finished).toBe(false);
+    expect((await readCheckpoint(SESSION_ID))?.phase).toBe("paused");
+    const snapshot = await readScraperSnapshot(SESSION_ID);
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.internalQueue).toEqual([]);
+    expect(
+      sendMessage.mock.calls.some(
+        (c) => c[0]?.key === "status.linkedPagesComplete",
+      ),
+    ).toBe(false);
+    expect(
+      sendMessage.mock.calls.some((c) => c[0]?.key === "status.scraperPaused"),
+    ).toBe(true);
+
+    // Resume → the run finishes and the park state is consumed.
+    scraper.resume();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await done;
+    expect(finished).toBe(true);
+    expect(await readScraperSnapshot(SESSION_ID)).toBeNull();
+    expect((await readCheckpoint(SESSION_ID))?.phase).toBe("scraping");
+    expect(
+      sendMessage.mock.calls.some(
+        (c) => c[0]?.key === "status.linkedPagesComplete",
+      ),
+    ).toBe(true);
+  });
+});

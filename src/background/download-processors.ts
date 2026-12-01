@@ -56,6 +56,33 @@ export interface HandlerOptions {
    * category key; download-core sums it for the scrape-complete signal.
    */
   failureTally?: ResourceFailureTally;
+  /**
+   * The download's stop signal. Once aborted, the handlers stop enqueueing
+   * new fetches so the asset phase drains promptly after a user Stop.
+   * Defaults to the context's download-level abort signal.
+   */
+  signal?: AbortSignal;
+}
+
+/**
+ * Build the per-handler options: the document URL plus the failure tally
+ * and stop signal, each defaulting to the per-download context's (so every
+ * handler call of a download feeds the same tally and observes its Stop).
+ */
+function handlerRunOptions(
+  documentUrl: string,
+  context?: DownloadContext,
+  options?: HandlerOptions,
+): {
+  documentUrl: string;
+  failureTally?: ResourceFailureTally;
+  signal?: AbortSignal;
+} {
+  return {
+    documentUrl,
+    failureTally: options?.failureTally ?? context?.failureTally,
+    signal: options?.signal ?? context?.abortController?.signal,
+  };
 }
 
 /**
@@ -112,7 +139,7 @@ export async function processAssets(
       tabUrl,
       sendMessage,
       context?.downloadId,
-      { documentUrl, failureTally: options?.failureTally },
+      handlerRunOptions(documentUrl, context, options),
     );
     pushToPanelSafely(sendMessage, { key: "status.cssDownloaded" });
   }
@@ -128,7 +155,7 @@ export async function processAssets(
       tabUrl,
       sendMessage,
       context?.downloadId,
-      { documentUrl, failureTally: options?.failureTally },
+      handlerRunOptions(documentUrl, context, options),
     );
     pushToPanelSafely(sendMessage, { key: "status.jsDownloaded" });
   }
@@ -164,7 +191,7 @@ export async function processDocuments(
     tabUrl,
     sendMessage,
     context?.downloadId,
-    { documentUrl, failureTally: options?.failureTally },
+    handlerRunOptions(documentUrl, context, options),
   );
   pushToPanelSafely(sendMessage, { key: "status.documentsDownloaded" });
   return mergeFilenameMaps(docMap);
@@ -192,7 +219,7 @@ export async function processImages(
     tabUrl,
     sendMessage,
     context?.downloadId,
-    { documentUrl, failureTally: options?.failureTally },
+    handlerRunOptions(documentUrl, context, options),
   );
   pushToPanelSafely(sendMessage, { key: "status.imagesDownloaded" });
   return filenameMap;

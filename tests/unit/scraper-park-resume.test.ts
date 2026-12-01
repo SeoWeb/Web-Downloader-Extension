@@ -394,3 +394,86 @@ describe("SCRAPER_STOP parked fallback (task 4.5)", () => {
     expect(await readScraperSnapshot(SESSION_ID)).not.toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Double-run guard (correctness fix: a second SCRAPER_RESUME_FROM_PARK while
+// the first was still running spawned a SECOND scraper against the same
+// server session).
+// ---------------------------------------------------------------------------
+
+describe("SCRAPER_RESUME_FROM_PARK double-run guard", () => {
+  it("rejects a second resume while the first is still running (no second scraper)", async () => {
+    await seedPark();
+    let release: () => void = () => {};
+    vi.mocked(resumeFromParkedScrape).mockImplementation(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+
+    const first = messageWorker(
+      messageActions.SCRAPER_RESUME_FROM_PARK,
+      { serverSessionId: SESSION_ID, tabId: TAB_ID },
+      addMessage,
+    );
+    await vi.waitFor(() =>
+      expect(resumeFromParkedScrape).toHaveBeenCalledTimes(1),
+    );
+
+    const second = await messageWorker(
+      messageActions.SCRAPER_RESUME_FROM_PARK,
+      { serverSessionId: SESSION_ID, tabId: TAB_ID },
+      addMessage,
+    );
+    expect(second).toMatchObject({ success: false, alreadyRunning: true });
+    // No `fallback` — the panel keeps polling the run already going.
+    expect(second.fallback).toBeUndefined();
+    expect(resumeFromParkedScrape).toHaveBeenCalledTimes(1);
+
+    release();
+    expect(await first).toEqual({ success: true });
+
+    // Once finished, the guard is released (a fresh park can resume again).
+    await seedPark();
+    vi.mocked(resumeFromParkedScrape).mockResolvedValue(undefined);
+    const third = await messageWorker(
+      messageActions.SCRAPER_RESUME_FROM_PARK,
+      { serverSessionId: SESSION_ID, tabId: TAB_ID },
+      addMessage,
+    );
+    expect(third).toEqual({ success: true });
+    expect(resumeFromParkedScrape).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a resume while the session is already live (e.g. a stop-from-park finalize)", async () => {
+    await seedPark();
+    markSessionLive(SESSION_ID, { tabId: TAB_ID, phase: "uploading" });
+
+    const result = await messageWorker(
+      messageActions.SCRAPER_RESUME_FROM_PARK,
+      { serverSessionId: SESSION_ID, tabId: TAB_ID },
+      addMessage,
+    );
+    expect(result).toMatchObject({ success: false, alreadyRunning: true });
+    expect(resumeFromParkedScrape).not.toHaveBeenCalled();
+  });
+});
+
+describe("SCRAPER_STOP parked finalize cancelled by a second Stop", () => {
+  it("an AbortError from the finalize is reported as cancelled, not failedWithError, and consumes the park", async () => {
+    await seedPark();
+    vi.mocked(finalizeParkedDownload).mockRejectedValue(
+      new DOMException("Download was cancelled", "AbortError"),
+    );
+
+    const result = await messageWorker(
+      messageActions.SCRAPER_STOP,
+      { tabId: TAB_ID },
+      addMessage,
+    );
+
+    expect(result).toBe(true);
+    const keys = addMessage.mock.calls.map((c) => c[0]?.data?.message?.key);
+    expect(keys).toContain("status.cancelled");
+    expect(keys).not.toContain("status.failedWithError");
+    expect(await readScraperSnapshot(SESSION_ID)).toBeNull();
+  });
+});

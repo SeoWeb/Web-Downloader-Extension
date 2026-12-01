@@ -1,6 +1,7 @@
 export const downloadId = `download-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
 import type { UploadQueue } from "./upload-queue";
+import type { ResourceFailureTally } from "./urlUtils";
 import {
   clearLivenessRecord,
   isLivenessFresh,
@@ -39,6 +40,13 @@ export interface DownloadContext {
   assemblyAbortController: AbortController;
   /** The upload queue handle for this download (server mode). */
   uploadQueue?: UploadQueue;
+  /**
+   * Per-download failed-fetch tally shared by the main page AND every
+   * linked page of this download. The file handlers add their failCounts
+   * here; download-core sums it into `resourcesFailed` on scrape-complete,
+   * so linked-page asset failures are reported too (not just main-page).
+   */
+  failureTally: ResourceFailureTally;
 }
 
 /** Create an empty per-download context. */
@@ -61,6 +69,7 @@ export function createDownloadContext(params: {
     abortController: params.abortController,
     assemblyAbortController: new AbortController(),
     uploadQueue: params.uploadQueue,
+    failureTally: {},
   };
 }
 

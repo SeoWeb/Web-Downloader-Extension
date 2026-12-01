@@ -125,13 +125,13 @@ describe("ServerDownloadHandler", () => {
       const { handler } = createHandler();
 
       const result = await handler.triggerServerDownload(
-        "http://localhost:8000/api/v1/sessions/test-123/download",
+        "https://test-server.example.com/api/v1/sessions/test-123/download",
         "example-page-1234567890.zip",
       );
 
       expect(mockChromeDownloadsDownload).toHaveBeenCalledWith(
         {
-          url: "http://localhost:8000/api/v1/sessions/test-123/download",
+          url: "https://test-server.example.com/api/v1/sessions/test-123/download",
           filename: "example-page-1234567890.zip",
           saveAs: true,
         },
@@ -153,7 +153,7 @@ describe("ServerDownloadHandler", () => {
 
       await expect(
         handler.triggerServerDownload(
-          "http://localhost:8000/api/v1/sessions/test-123/download",
+          "https://test-server.example.com/api/v1/sessions/test-123/download",
           "test.zip",
         ),
       ).rejects.toThrow("chrome.downloads.download failed");
@@ -173,17 +173,50 @@ describe("ServerDownloadHandler", () => {
       expect(mockChromeDownloadsDownload).not.toHaveBeenCalled();
     });
 
+    it("rejects an HTTPS download URL on a foreign origin (origin pinning)", async () => {
+      const { handler } = createHandler();
+
+      for (const foreign of [
+        "https://evil.example.net/payload.exe",
+        "https://test-server.example.com.evil.net/x",
+        "https://test-server.example.com:8443/api/v1/sessions/x/download",
+        "https://192.168.1.1/admin",
+      ]) {
+        await expect(
+          handler.triggerServerDownload(foreign, "test.zip"),
+        ).rejects.toThrow(ConfigurationError);
+      }
+      expect(mockChromeDownloadsDownload).not.toHaveBeenCalled();
+    });
+
+    it("still upgrades a same-host http download URL, then accepts it", async () => {
+      const { handler } = createHandler();
+
+      await expect(
+        handler.triggerServerDownload(
+          "http://test-server.example.com/api/v1/sessions/x/download",
+          "test.zip",
+        ),
+      ).resolves.toBe(42);
+      expect(mockChromeDownloadsDownload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://test-server.example.com/api/v1/sessions/x/download",
+        }),
+        expect.any(Function),
+      );
+    });
+
     it("allows HTTPS download URLs", async () => {
       const { handler } = createHandler();
 
       const result = await handler.triggerServerDownload(
-        "https://myserver.example.com/api/v1/sessions/test-123/download",
+        "https://test-server.example.com/api/v1/sessions/test-123/download",
         "test.zip",
       );
 
       expect(mockChromeDownloadsDownload).toHaveBeenCalledWith(
         expect.objectContaining({
-          url: "https://myserver.example.com/api/v1/sessions/test-123/download",
+          url: "https://test-server.example.com/api/v1/sessions/test-123/download",
         }),
         expect.any(Function),
       );
@@ -191,7 +224,12 @@ describe("ServerDownloadHandler", () => {
     });
 
     it("allows loopback HTTP download URLs (local development)", async () => {
-      const { handler } = createHandler();
+      // A loopback dev server: the configured base URL is itself loopback.
+      const client = new ServerClient();
+      vi.spyOn(client, "baseUrl", "get").mockReturnValue(
+        "http://127.0.0.1:8000",
+      );
+      const handler = new ServerDownloadHandler(client);
 
       await expect(
         handler.triggerServerDownload(
@@ -220,7 +258,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
           output_type: "zip",
           output_size: 50000,
         }),
@@ -230,7 +269,7 @@ describe("ServerDownloadHandler", () => {
 
       expect(result.status).toBe("ready");
       expect(result.download_url).toBe(
-        "http://localhost:8000/api/v1/sessions/test/download",
+        "https://test-server.example.com/api/v1/sessions/test/download",
       );
       expect(mockGetSessionStatus).toHaveBeenCalledTimes(1);
     });
@@ -249,7 +288,8 @@ describe("ServerDownloadHandler", () => {
         }
         return mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
           assembly_progress_pct: 100,
         });
       });
@@ -356,7 +396,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
           assembly_elapsed_seconds: 630,
         }),
       );
@@ -395,7 +436,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
         }),
       );
       await vi.advanceTimersByTimeAsync(2000);
@@ -421,7 +463,8 @@ describe("ServerDownloadHandler", () => {
         }
         return mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
         });
       });
 
@@ -501,6 +544,41 @@ describe("ServerDownloadHandler", () => {
       expect(mockGetSessionStatus).toHaveBeenCalledTimes(1);
     });
 
+    it("removes each poll tick's abort listener when the sleep timer fires (no listener accumulation)", async () => {
+      const { handler, mockGetSessionStatus } = createHandler();
+
+      mockGetSessionStatus.mockResolvedValue(
+        mockStatus({ status: "assembling" }),
+      );
+      const controller = new AbortController();
+      const addSpy = vi.spyOn(controller.signal, "addEventListener");
+      const removeSpy = vi.spyOn(controller.signal, "removeEventListener");
+
+      const pollPromise = handler.pollAssemblyStatus(
+        "test-session-id",
+        undefined,
+        controller.signal,
+      );
+      const rejectionPromise = pollPromise.catch((err) => err);
+
+      // Several full poll ticks.
+      for (let i = 0; i < 5; i++) {
+        vi.setSystemTime(Date.now() + 5000);
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      expect(mockGetSessionStatus.mock.calls.length).toBeGreaterThan(3);
+
+      const abortAdds = addSpy.mock.calls.filter(([t]) => t === "abort");
+      const abortRemoves = removeSpy.mock.calls.filter(([t]) => t === "abort");
+      // Every completed sleep detached its listener; at most the currently
+      // pending sleep still holds one.
+      expect(abortAdds.length - abortRemoves.length).toBeLessThanOrEqual(1);
+      expect(abortRemoves.length).toBeGreaterThan(2);
+
+      controller.abort();
+      await rejectionPromise;
+    });
+
     it("cancelling one poll leaves a concurrent poll running (task 4.2)", async () => {
       const client = new ServerClient();
       const mockStatusFn = vi.spyOn(client, "getSessionStatus");
@@ -545,7 +623,7 @@ describe("ServerDownloadHandler", () => {
         mockStatus({
           status: "ready",
           download_url:
-            "http://localhost:8000/api/v1/sessions/session-B/download",
+            "https://test-server.example.com/api/v1/sessions/session-B/download",
         }),
       );
       vi.setSystemTime(Date.now() + 5000);
@@ -600,7 +678,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
           assembly_phase: null,
           assembly_progress_pct: null,
         }),
@@ -669,7 +748,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
           output_type: "zip",
         }),
       );
@@ -683,7 +763,7 @@ describe("ServerDownloadHandler", () => {
       // Verify download was triggered
       expect(mockChromeDownloadsDownload).toHaveBeenCalledWith(
         expect.objectContaining({
-          url: "http://localhost:8000/api/v1/sessions/test/download",
+          url: "https://test-server.example.com/api/v1/sessions/test/download",
           filename: expect.stringMatching(/\.zip$/),
           saveAs: true,
         }),
@@ -693,7 +773,7 @@ describe("ServerDownloadHandler", () => {
       // Verify result
       expect(result.downloadId).toBe(42);
       expect(result.downloadUrl).toBe(
-        "http://localhost:8000/api/v1/sessions/test/download",
+        "https://test-server.example.com/api/v1/sessions/test/download",
       );
       expect(result.filename).toMatch(/\.zip$/);
     });
@@ -704,7 +784,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
           output_type: "html",
         }),
       );
@@ -749,7 +830,8 @@ describe("ServerDownloadHandler", () => {
       mockGetSessionStatus.mockResolvedValue(
         mockStatus({
           status: "ready",
-          download_url: "http://localhost:8000/api/v1/sessions/test/download",
+          download_url:
+            "https://test-server.example.com/api/v1/sessions/test/download",
         }),
       );
 

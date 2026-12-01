@@ -306,7 +306,7 @@ describe("resumeFromParkedScrape — re-spawn from snapshot (task 4.5)", () => {
       expect.objectContaining({ tabId: TAB_ID }),
     );
     // Tail: scrapeComplete → finalize → assembly poll delivered the artifact
-    expect(serverClient.scrapeComplete).toHaveBeenCalledWith(SESSION_ID, 2);
+    expect(serverClient.scrapeComplete).toHaveBeenCalledWith(SESSION_ID, 2, 0);
     expect(serverClient.finalizeSession).toHaveBeenCalledWith(SESSION_ID);
     const pushed = sendMessage.mock.calls.map((c) => c[0]);
     expect(

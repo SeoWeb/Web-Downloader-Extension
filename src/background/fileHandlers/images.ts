@@ -5,40 +5,16 @@ import {
   resolveResourceUrl,
   toFailureCategory,
 } from "../urlUtils";
-import type {
-  FileHandlerFailureCategory,
-  FileHandlerOptions,
-} from "../urlUtils";
+import type { FileHandlerFailureCategory } from "../urlUtils";
 import { sniffImageMimeType } from "../sniffImageMime";
-import { requestQueue } from "../../utils/RequestQueue";
 import {
-  RequestPriority,
-  RequestResult,
-  ResourceType,
-} from "../../types/queue";
-import type { QueuedRequest } from "../../types/queue";
-
-/** Outcome of a queued fetch — either a result or the failure. */
-type QueueOutcome =
-  | { ok: true; result: RequestResult }
-  | { ok: false; error: unknown };
+  enqueueRequest,
+  type HandlerRunOptions,
+  type QueueScope,
+} from "./enqueue";
+import { RequestPriority, ResourceType } from "../../types/queue";
 
 type SendMessage = (message: string | { key: string; options?: any }) => void;
-
-/** Enqueue one fetch and settle to a plain outcome (never throws). */
-function enqueueRequest(
-  request: Omit<QueuedRequest, "id" | "status" | "queuedAt">,
-): Promise<QueueOutcome> {
-  return new Promise<QueueOutcome>((resolve) => {
-    requestQueue
-      .enqueue({
-        ...request,
-        onComplete: (result) => resolve({ ok: true, result }),
-        onError: (error) => resolve({ ok: false, error }),
-      })
-      .catch((error) => resolve({ ok: false, error }));
-  });
-}
 
 /**
  * Fire-and-forget a panel push. The send callback resolves/rejects
@@ -81,7 +57,7 @@ export async function addImageFiles(
   tabUrl: string,
   sendMessage: SendMessage,
   downloadId?: string,
-  options?: FileHandlerOptions,
+  options?: HandlerRunOptions,
 ): Promise<Map<string, string>> {
   const filenameMap = new Map<string, string>();
 
@@ -100,10 +76,14 @@ export async function addImageFiles(
   const failureCategories: Partial<Record<FileHandlerFailureCategory, number>> =
     {};
 
-  // Log download tracking if downloadId is provided
-  if (downloadId) {
-    // TODO: Log download tracking
-  }
+  // Per-download scoping: every fetch is tagged with this download's id
+  // (scoped teardown via requestQueue.clearDownload) and observes its stop
+  // signal (no new fetches once the user pressed Stop).
+  const queueScope: QueueScope = {
+    downloadId,
+    signal: options?.signal,
+    documentUrl,
+  };
 
   const tasks = images.map(async (image) => {
     if (!image) {
@@ -123,20 +103,23 @@ export async function addImageFiles(
     // Store the original src for the filename map
     const originalSrc = image;
 
-    const outcome = await enqueueRequest({
-      url: fullImageUrl,
-      resourceType: ResourceType.IMAGE,
-      priority: RequestPriority.LOW, // Images are low priority
-      domain: "", // Will be auto-extracted
-      dependencies: [], // No dependencies for images
-      retryCount: 0,
-      estimatedSize: 0, // Unknown size
-      fetchOptions: {
-        headers: {
-          Accept: "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    const outcome = await enqueueRequest(
+      {
+        url: fullImageUrl,
+        resourceType: ResourceType.IMAGE,
+        priority: RequestPriority.LOW, // Images are low priority
+        domain: "", // Will be auto-extracted
+        dependencies: [], // No dependencies for images
+        retryCount: 0,
+        estimatedSize: 0, // Unknown size
+        fetchOptions: {
+          headers: {
+            Accept: "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+          },
         },
       },
-    });
+      queueScope,
+    );
 
     completedCount++;
     pushToPanelSafely(sendMessage, {

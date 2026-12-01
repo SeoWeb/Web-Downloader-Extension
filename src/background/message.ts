@@ -36,6 +36,12 @@ interface ServerSessionState {
 
 const serverSessionStates = new Map<number, ServerSessionState>();
 
+/**
+ * Server session ids whose SCRAPER_RESUME_FROM_PARK is currently running
+ * (double-run guard — see the SCRAPER_RESUME_FROM_PARK case).
+ */
+const parkResumesInFlight = new Set<string>();
+
 function getServerSessionState(tabId: number): ServerSessionState {
   let state = serverSessionStates.get(tabId);
   if (!state) {
@@ -528,6 +534,27 @@ export async function messageWorker(
       }
 
       const snapshotSessionId = parked.snapshot.serverSessionId!;
+      // Double-run guard: a second SCRAPER_RESUME_FROM_PARK (double click,
+      // two panels) while a resume — or a stop-from-park finalize — of the
+      // same session is already running must NOT spawn a second scraper
+      // against the same server session. The in-flight set closes the window
+      // before the running flow marks the session live. The rejection
+      // carries no `fallback`, so the panel simply keeps polling the run
+      // that is already going.
+      if (
+        parkResumesInFlight.has(snapshotSessionId) ||
+        isSessionLive(snapshotSessionId)
+      ) {
+        console.warn(
+          `[ParkResume] Resume already running for session=${snapshotSessionId} — ignoring duplicate`,
+        );
+        return {
+          success: false,
+          alreadyRunning: true,
+          error: "Resume already in progress",
+        };
+      }
+      parkResumesInFlight.add(snapshotSessionId);
       try {
         await resumeFromParkedScrape(parked.snapshot, (message) => {
           addMessage({
@@ -566,6 +593,8 @@ export async function messageWorker(
           fallback: true,
           error: err instanceof Error ? err.message : "Park resume failed",
         };
+      } finally {
+        parkResumesInFlight.delete(snapshotSessionId);
       }
     }
 
@@ -604,6 +633,23 @@ export async function messageWorker(
             );
             await clearParkedState(parkedSessionId);
           } catch (err) {
+            // (stop-cancel-semantics parity) A Stop during the finalize is
+            // a cancellation, not a failure — never
+            // status.failedWithError("Download was cancelled"). The park is
+            // consumed (a deliberately stopped download must not resurface).
+            if (isAbortError(err)) {
+              await clearParkedState(parkedSessionId);
+              addMessage({
+                action: messageActions.PANEL_MESSAGE,
+                data: {
+                  message: {
+                    key: "status.cancelled",
+                    options: { serverSessionId: parkedSessionId },
+                  },
+                },
+              });
+              return true;
+            }
             // Finalize failed (e.g. server unreachable) — keep the park so
             // the user can retry the Stop; report the error.
             console.warn("[ParkStop] Finalize failed:", err);

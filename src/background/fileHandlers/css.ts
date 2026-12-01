@@ -9,26 +9,17 @@ import {
   resolveResourceUrl,
   toFailureCategory,
 } from "../urlUtils";
-import type {
-  FileHandlerFailureCategory,
-  FileHandlerOptions,
-} from "../urlUtils";
+import type { FileHandlerFailureCategory } from "../urlUtils";
 import { DEFAULT_MEMORY_LIMITS } from "../../utils/memoryLimits";
-import { requestQueue } from "../../utils/RequestQueue";
 import {
-  RequestPriority,
-  RequestResult,
-  ResourceType,
-} from "../../types/queue";
-import type { QueuedRequest } from "../../types/queue";
+  enqueueRequest,
+  type HandlerRunOptions,
+  type QueueScope,
+} from "./enqueue";
+import { RequestPriority, ResourceType } from "../../types/queue";
 
 /** Maximum @import recursion depth (page-level CSS counts as depth 0). */
 export const CSS_IMPORT_DEPTH_LIMIT = 3;
-
-/** Outcome of a queued fetch — either a result or the failure. */
-type QueueOutcome =
-  | { ok: true; result: RequestResult }
-  | { ok: false; error: unknown };
 
 type SendMessage = (message: string | { key: string; options?: any }) => void;
 
@@ -62,21 +53,8 @@ interface CssDownloadState {
   importsFailed: number;
   /** Schedule a stylesheet for processing (tracked by the drain loop). */
   spawn: (item: CssItem) => void;
-}
-
-/** Enqueue one fetch and settle to a plain outcome (never throws). */
-function enqueueRequest(
-  request: Omit<QueuedRequest, "id" | "status" | "queuedAt">,
-): Promise<QueueOutcome> {
-  return new Promise<QueueOutcome>((resolve) => {
-    requestQueue
-      .enqueue({
-        ...request,
-        onComplete: (result) => resolve({ ok: true, result }),
-        onError: (error) => resolve({ ok: false, error }),
-      })
-      .catch((error) => resolve({ ok: false, error }));
-  });
+  /** Per-download queue scoping: downloadId tag + stop signal. */
+  queueScope: QueueScope;
 }
 
 /** Record a failure in the per-download category breakdown. */
@@ -137,7 +115,7 @@ export async function addCssFiles(
   tabUrl: string,
   sendMessage: SendMessage,
   downloadId?: string,
-  options?: FileHandlerOptions,
+  options?: HandlerRunOptions,
 ): Promise<Map<string, string>> {
   const filenameMap = new Map<string, string>();
   if (!csss?.length) return filenameMap;
@@ -160,12 +138,17 @@ export async function addCssFiles(
     importsSucceeded: 0,
     importsFailed: 0,
     spawn: () => {},
+    // Per-download scoping: every fetch is tagged with this download's id
+    // (scoped teardown via requestQueue.clearDownload) and observes its
+    // stop signal (no new fetches once the user pressed Stop).
+    // The page document (not the stylesheet) scopes credentials for every
+    // fetch, @imports and url() images included.
+    queueScope: {
+      downloadId,
+      signal: options?.signal,
+      documentUrl,
+    },
   };
-
-  // Log download tracking if downloadId is provided
-  if (downloadId) {
-    // TODO: Log download tracking
-  }
 
   /** In-flight processing tasks — grows as @imports are discovered. */
   const inflight = new Set<Promise<void>>();
@@ -256,25 +239,28 @@ async function processCssItem(
   const { url: fullCssUrl, depth, raw } = item;
   const isTopLevel = depth === 0;
 
-  const outcome = await enqueueRequest({
-    url: fullCssUrl,
-    resourceType: ResourceType.CSS,
-    priority: RequestPriority.HIGH, // CSS is high priority for rendering
-    domain: "", // Will be auto-extracted
-    dependencies: [], // No dependencies for CSS files
-    retryCount: 0,
-    estimatedSize: 0, // Unknown size
-    fetchOptions: {
-      headers: {
-        Accept: "text/css,*/*;q=0.1",
-        "Cache-Control": "max-age=0",
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+  const outcome = await enqueueRequest(
+    {
+      url: fullCssUrl,
+      resourceType: ResourceType.CSS,
+      priority: RequestPriority.HIGH, // CSS is high priority for rendering
+      domain: "", // Will be auto-extracted
+      dependencies: [], // No dependencies for CSS files
+      retryCount: 0,
+      estimatedSize: 0, // Unknown size
+      fetchOptions: {
+        headers: {
+          Accept: "text/css,*/*;q=0.1",
+          "Cache-Control": "max-age=0",
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        },
+        retries: 5, // Increase retries for CSS files
+        timeout: 45000, // Increase timeout for CSS files
       },
-      retries: 5, // Increase retries for CSS files
-      timeout: 45000, // Increase timeout for CSS files
     },
-  });
+    state.queueScope,
+  );
 
   if (isTopLevel) {
     state.completedCount++;
@@ -337,6 +323,7 @@ async function processCssItem(
         state.storage,
         fullCssUrl,
         state.sendMessage,
+        state.queueScope,
       );
     }
 
@@ -387,6 +374,7 @@ async function downloadBackgroundImages(
   storage: IStorageAdapter,
   baseUrl: string,
   sendMessage: SendMessage,
+  queueScope: QueueScope = {},
 ): Promise<void> {
   let successCount = 0;
   let failCount = 0;
@@ -400,20 +388,23 @@ async function downloadBackgroundImages(
       return;
     }
 
-    const outcome = await enqueueRequest({
-      url: fullImageUrl,
-      resourceType: ResourceType.IMAGE,
-      priority: RequestPriority.LOW, // Background images are low priority
-      domain: "", // Will be auto-extracted
-      dependencies: [], // No dependencies for images
-      retryCount: 0,
-      estimatedSize: 0, // Unknown size
-      fetchOptions: {
-        headers: {
-          Accept: "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    const outcome = await enqueueRequest(
+      {
+        url: fullImageUrl,
+        resourceType: ResourceType.IMAGE,
+        priority: RequestPriority.LOW, // Background images are low priority
+        domain: "", // Will be auto-extracted
+        dependencies: [], // No dependencies for images
+        retryCount: 0,
+        estimatedSize: 0, // Unknown size
+        fetchOptions: {
+          headers: {
+            Accept: "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+          },
         },
       },
-    });
+      queueScope,
+    );
 
     completedCount++;
     pushToPanelSafely(sendMessage, {

@@ -28,6 +28,32 @@ function checkpointKey(serverSessionId?: string): string {
     : LEGACY_STORAGE_KEY;
 }
 
+/**
+ * Per-key write serialization. Every checkpoint mutation for a key
+ * (write / phase update / resource-URL update / pause / restore / clear) is
+ * a read-modify-write against chrome.storage.session; run concurrently, a
+ * slow phase update could re-write a checkpoint AFTER the download's
+ * teardown cleared it, resurrecting a finished download as an
+ * "interrupted" one. Chaining every mutation for the same key onto one
+ * promise makes them apply in call order, so a clear issued last always
+ * lands last. A failed operation never blocks the chain.
+ */
+const keyChains = new Map<string, Promise<unknown>>();
+
+function serializeOnKey<T>(key: string, op: () => Promise<T>): Promise<T> {
+  const previous = keyChains.get(key) ?? Promise.resolve();
+  const run = previous.then(op, op);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  keyChains.set(key, tail);
+  void tail.then(() => {
+    if (keyChains.get(key) === tail) keyChains.delete(key);
+  });
+  return run;
+}
+
 export interface ResourceUrlEntry {
   url: string;
   path: string;
@@ -71,15 +97,17 @@ export const PAUSED_CHECKPOINT_PHASE = "paused";
  */
 export async function pauseCheckpoint(serverSessionId?: string): Promise<void> {
   const key = checkpointKey(serverSessionId);
-  const existing = await readCheckpointByKey(key);
-  if (existing && existing.phase !== PAUSED_CHECKPOINT_PHASE) {
-    existing.previousPhase = existing.phase;
-    existing.phase = PAUSED_CHECKPOINT_PHASE;
-    await chrome.storage?.session?.set({ [key]: existing });
-    console.log(
-      `[Checkpoint] Paused (previous phase=${existing.previousPhase ?? "unknown"})`,
-    );
-  }
+  return serializeOnKey(key, async () => {
+    const existing = await readCheckpointByKey(key);
+    if (existing && existing.phase !== PAUSED_CHECKPOINT_PHASE) {
+      existing.previousPhase = existing.phase;
+      existing.phase = PAUSED_CHECKPOINT_PHASE;
+      await chrome.storage?.session?.set({ [key]: existing });
+      console.log(
+        `[Checkpoint] Paused (previous phase=${existing.previousPhase ?? "unknown"})`,
+      );
+    }
+  });
 }
 
 /**
@@ -91,15 +119,17 @@ export async function restoreCheckpointPhase(
   serverSessionId?: string,
 ): Promise<void> {
   const key = checkpointKey(serverSessionId);
-  const existing = await readCheckpointByKey(key);
-  if (existing && existing.phase === PAUSED_CHECKPOINT_PHASE) {
-    existing.phase = existing.previousPhase ?? "scraping";
-    delete existing.previousPhase;
-    await chrome.storage?.session?.set({ [key]: existing });
-    console.log(
-      `[Checkpoint] Pause lifted — phase restored: ${existing.phase}`,
-    );
-  }
+  return serializeOnKey(key, async () => {
+    const existing = await readCheckpointByKey(key);
+    if (existing && existing.phase === PAUSED_CHECKPOINT_PHASE) {
+      existing.phase = existing.previousPhase ?? "scraping";
+      delete existing.previousPhase;
+      await chrome.storage?.session?.set({ [key]: existing });
+      console.log(
+        `[Checkpoint] Pause lifted — phase restored: ${existing.phase}`,
+      );
+    }
+  });
 }
 
 /** Persist a checkpoint to session storage, keyed by server session id. */
@@ -112,10 +142,12 @@ export async function writeCheckpoint(
     timestamp: Date.now(),
   };
   const key = checkpointKey(data.serverSessionId);
-  await chrome.storage?.session?.set({ [key]: checkpoint });
-  console.log(
-    `[Checkpoint] Written: phase=${data.phase} session=${data.serverSessionId ?? "none"}`,
-  );
+  return serializeOnKey(key, async () => {
+    await chrome.storage?.session?.set({ [key]: checkpoint });
+    console.log(
+      `[Checkpoint] Written: phase=${data.phase} session=${data.serverSessionId ?? "none"}`,
+    );
+  });
 }
 
 /**
@@ -128,12 +160,14 @@ export async function updateCheckpointPhase(
   serverSessionId?: string,
 ): Promise<void> {
   const key = checkpointKey(serverSessionId);
-  const existing = await readCheckpointByKey(key);
-  if (existing) {
-    existing.phase = phase;
-    await chrome.storage?.session?.set({ [key]: existing });
-    console.log(`[Checkpoint] Phase updated: ${phase}`);
-  }
+  return serializeOnKey(key, async () => {
+    const existing = await readCheckpointByKey(key);
+    if (existing) {
+      existing.phase = phase;
+      await chrome.storage?.session?.set({ [key]: existing });
+      console.log(`[Checkpoint] Phase updated: ${phase}`);
+    }
+  });
 }
 
 /**
@@ -175,15 +209,17 @@ export async function updateCheckpointResourceUrls(
   serverSessionId?: string,
 ): Promise<void> {
   const key = checkpointKey(serverSessionId);
-  const existing = await readCheckpointByKey(key);
-  if (existing) {
-    existing.resourceUrls = resourceUrls;
-    await chrome.storage?.session?.set({ [key]: existing });
-    console.log(
-      `[Checkpoint] Resource URLs updated: ${resourceUrls.length} entries ` +
-        `(session=${serverSessionId ?? "none"})`,
-    );
-  }
+  return serializeOnKey(key, async () => {
+    const existing = await readCheckpointByKey(key);
+    if (existing) {
+      existing.resourceUrls = resourceUrls;
+      await chrome.storage?.session?.set({ [key]: existing });
+      console.log(
+        `[Checkpoint] Resource URLs updated: ${resourceUrls.length} entries ` +
+          `(session=${serverSessionId ?? "none"})`,
+      );
+    }
+  });
 }
 
 /**
@@ -204,13 +240,18 @@ export async function clearCheckpoint(
 ): Promise<void> {
   if (!chrome.storage?.session) return;
   if (serverSessionId) {
-    const keys = [checkpointKey(serverSessionId)];
-    const legacy = await readCheckpointByKey(LEGACY_STORAGE_KEY);
-    if (legacy && legacy.serverSessionId === serverSessionId) {
-      keys.push(LEGACY_STORAGE_KEY);
-    }
-    await chrome.storage.session.remove(keys);
-    console.log(`[Checkpoint] Cleared (session=${serverSessionId})`);
+    const storage = chrome.storage.session;
+    // Serialized behind every pending mutation of this checkpoint, so an
+    // earlier un-awaited phase update can never re-create it afterwards.
+    await serializeOnKey(checkpointKey(serverSessionId), async () => {
+      const keys = [checkpointKey(serverSessionId)];
+      const legacy = await readCheckpointByKey(LEGACY_STORAGE_KEY);
+      if (legacy && legacy.serverSessionId === serverSessionId) {
+        keys.push(LEGACY_STORAGE_KEY);
+      }
+      await storage.remove(keys);
+      console.log(`[Checkpoint] Cleared (session=${serverSessionId})`);
+    });
     return;
   }
   if (options?.all !== true) {

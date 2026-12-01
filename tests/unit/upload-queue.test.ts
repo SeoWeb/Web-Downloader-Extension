@@ -1366,3 +1366,81 @@ describe("UploadQueue terminal reliability (multi-task regressions)", () => {
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Correctness round: cancel() clears waitForAll timeout timers; a throwing
+// onSessionFull never skips the settle tail; escaped retry errors settle.
+// ---------------------------------------------------------------------------
+
+describe("UploadQueue robustness (correctness round)", () => {
+  it("cancel() clears the waitForAll timeout timer of rejected waiters", async () => {
+    vi.useFakeTimers();
+    try {
+      const queue = createStandaloneQueue(
+        { maxConcurrency: 1 },
+        () => new Promise(() => {}), // never settles
+      );
+      await queue.enqueue("s", "a", createBlob(10), "https://x/a", "x/y");
+      const wait = queue.waitForAll(60_000);
+      const settled = wait.catch((e: Error) => e);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      queue.cancel();
+      expect(((await settled) as Error).message).toMatch(/cancelled/);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a throwing onSessionFull callback never strands waiters or pending tasks", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const queue = createStandaloneQueue(
+      { maxConcurrency: 1 },
+      async () => {
+        throw new HttpError("Session full", 413);
+      },
+      {
+        onSessionFull: () => {
+          throw new Error("consumer bug");
+        },
+      },
+    );
+    // Enqueue all three before the first upload runs, so two are pending
+    // when the 413 fires (the drain + settle tail must still run).
+    await Promise.all(
+      ["a", "b", "c"].map((p) =>
+        queue.enqueue("s", p, createBlob(10), `https://x/${p}`, "x/y"),
+      ),
+    );
+    await expect(queue.waitForAll(2_000)).resolves.toBeUndefined();
+    const progress = queue.getProgress();
+    expect(progress.failedCount).toBe(3);
+    expect(queue.isDone()).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("an unexpected error escaping a retry is logged and the task is settled", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let calls = 0;
+    const queue = createStandaloneQueue({ maxConcurrency: 1 }, async () => {
+      calls++;
+      throw new ServerUnavailableError("down");
+    });
+    (queue as any).sleep = async () => {};
+    // Second attempt's error handling itself blows up (simulated bug).
+    const original = (queue as any).handleTaskError.bind(queue);
+    let n = 0;
+    (queue as any).handleTaskError = async (task: any, err: unknown) => {
+      if (++n === 2) throw new Error("handler bug");
+      return original(task, err);
+    };
+    await queue.enqueue("s", "a", createBlob(10), "https://x/a", "x/y");
+    await expect(queue.waitForAll(2_000)).resolves.toBeUndefined();
+    expect(calls).toBe(2);
+    expect(queue.getProgress().failedCount).toBe(1);
+    expect(
+      error.mock.calls.some((c) => String(c[0]).includes("Unexpected error")),
+    ).toBe(true);
+    error.mockRestore();
+  });
+});
