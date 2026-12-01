@@ -196,8 +196,9 @@ and the compose changes interlock (prod compose requires `REDIS_PASSWORD`).
 > frontend assumes the new gateway and vice-versa (share-validate schema,
 > by-id viewer route), so **pair backend+frontend changes in one push, or
 > hand-deploy the frontend immediately after** (`pagepocket/frontend`:
-> `pnpm install --frozen-lockfile && pnpm build`, `cp -al .next .next.bak-$(date +%s)`,
-> restart `next start`, `curl` :3000 — mirror of `deploy-frontend`).
+> build in a staging copy, stop the server, `pnpm install --frozen-lockfile`,
+> `mv .next .next.bak-$(date +%s)`, move the staged `.next` in, restart
+> `next start -H 127.0.0.1`, `curl` :3000 — mirror of `deploy-frontend`).
 
 `git push origin pagepocket` → CI (same SHA) must be green → `deploy.yml`:
 
@@ -370,10 +371,17 @@ rotation.
 - **Alembic:** deploys only ever run `upgrade head`; a rollback that needs a
   downgrade must be deliberate (`alembic downgrade -1` per service) — never
   automatic.
-- **Frontend:** each deploy keeps exactly one rollback copy:
-  `rm -rf .next.bak-* && cp -al .next ".next.bak-$(date +%s)"`. Rollback =
-  `rm -rf .next && mv .next.bak-<ts> .next` + restart (`nohup npm run start >
-next.log 2>&1 &`, or pm2 if it ever returns).
+- **Frontend:** `deploy-frontend` builds in a staging copy
+  (`/var/www/Web-Downloader-Extension/.frontend-build`) while the old build
+  keeps serving; a failed build leaves the live `.next` untouched. Only after
+  a successful build is the PREVIOUS live build moved to the single
+  `.next.bak-<ts>` (older backups dropped at that moment) and the new `.next`
+  swapped in. If the post-restart health check fails the job rolls back
+  automatically (failed build kept as `.next.failed`). Manual rollback =
+  `rm -rf .next && mv .next.bak-<ts> .next` + restart (`nohup npm run start --
+-H 127.0.0.1 > next.log 2>&1 &`, or pm2 if it ever returns). Note:
+  `node_modules` is not rolled back (it tracks the new lockfile). The
+  frontend binds to **127.0.0.1 only** (nginx is the sole public entry).
 - **Redis password:** `pagepocket/.env.bak-<ts>` + re-run
   `roll-redis-password.sh --password "<old>"`.
 - **MySQL credentials:** `server/.env.bak-<ts>` / `pagepocket/.env.bak-<ts>`

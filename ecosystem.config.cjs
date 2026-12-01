@@ -3,12 +3,12 @@ module.exports = {
     {
       name: "pagepocket-frontend",
       script: "npm",
-      args: "run start",
+      args: "run start -- -H 127.0.0.1",
       cwd: "./pagepocket/frontend",
       env: {
         NODE_ENV: "production",
         PORT: 3000,
-        HOSTNAME: "0.0.0.0"
+        HOSTNAME: "127.0.0.1",
       },
       instances: "max",
       exec_mode: "cluster",
@@ -18,7 +18,7 @@ module.exports = {
       log_date_format: "YYYY-MM-DD HH:mm:ss",
       error_file: "./pagepocket/frontend/logs/err.log",
       out_file: "./pagepocket/frontend/logs/out.log",
-      merge_logs: true
-    }
-  ]
+      merge_logs: true,
+    },
+  ],
 };

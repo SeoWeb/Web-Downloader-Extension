@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3.0.4
         id: filter
         with:
           # Push events diff against the previous commit; manual runs have no
@@ -118,7 +118,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320  # v4.4.0
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
@@ -156,8 +156,19 @@ jobs:
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Require SSH host-key fingerprint secret
+        # MITM guard: appleboy/ssh-action only verifies the host key when
+        # `fingerprint` is non-empty — an unset secret would silently skip
+        # verification, so refuse to deploy instead.
+        env:
+          FP: ${{ secrets.CONTABO_SSH_FINGERPRINT }}
+        run: |
+          if [ -z "$FP" ]; then
+            echo "::error::secret CONTABO_SSH_FINGERPRINT is not set — refusing to SSH without host-key verification. Add it (SHA256 fingerprint): ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -  → use the 'SHA256:...' field."
+            exit 1
+          fi
       - name: Deploy backend to Contabo
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2  # v1.2.5
         env:
           # D13/4.2: pin the deploy to EXACTLY the commit that passed the
           # gate. Resetting to origin/pagepocket could ship an UNGATED newer
@@ -167,6 +178,7 @@ jobs:
           host: ${{ secrets.CONTABO_HOST }}
           username: ${{ secrets.CONTABO_USER }}
           key: ${{ secrets.CONTABO_SSH_KEY }}
+          fingerprint: ${{ secrets.CONTABO_SSH_FINGERPRINT }}
           envs: DEPLOY_SHA
           command_timeout: 30m
           script: |
@@ -223,8 +235,10 @@ jobs:
             fi
 
   # ---------------------------------------------------------------------------
-  # Frontend: deploy to Contabo via SSH (hard reset, pnpm build, keep one
-  # .next backup, restart, verify with curl). Process-manager reality per the
+  # Frontend: deploy to Contabo via SSH (hard reset, pnpm build in a
+  # staging copy while the old build keeps serving, then swap .next with
+  # the previous build kept as the single .next.bak-*, restart on
+  # 127.0.0.1, verify with curl, auto-rollback to the backup on failure). Process-manager reality per the
   # 2026-10-15 spike: there is NO pm2 on the host — the server is a plain
   # nohup `next start`. The pm2 branch below is kept (harmless if absent, in
   # case pm2 returns) but the fallback now actually starts the server.
@@ -245,8 +259,19 @@ jobs:
       }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require SSH host-key fingerprint secret
+        # MITM guard: appleboy/ssh-action only verifies the host key when
+        # `fingerprint` is non-empty — an unset secret would silently skip
+        # verification, so refuse to deploy instead.
+        env:
+          FP: ${{ secrets.CONTABO_SSH_FINGERPRINT }}
+        run: |
+          if [ -z "$FP" ]; then
+            echo "::error::secret CONTABO_SSH_FINGERPRINT is not set — refusing to SSH without host-key verification. Add it (SHA256 fingerprint): ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -  → use the 'SHA256:...' field."
+            exit 1
+          fi
       - name: Deploy frontend to Contabo
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2  # v1.2.5
         env:
           # D13/4.2: same SHA pinning as deploy-backend.
           DEPLOY_SHA: ${{ github.sha }}
@@ -254,6 +279,7 @@ jobs:
           host: ${{ secrets.CONTABO_HOST }}
           username: ${{ secrets.CONTABO_USER }}
           key: ${{ secrets.CONTABO_SSH_KEY }}
+          fingerprint: ${{ secrets.CONTABO_SSH_FINGERPRINT }}
           envs: DEPLOY_SHA
           command_timeout: 30m
           script: |
@@ -267,7 +293,12 @@ jobs:
             fi
             git reset --hard "$DEPLOY_SHA"
             echo "==> host tree pinned at gated SHA $(git rev-parse HEAD)"
-            cd pagepocket/frontend
+            LIVE=/var/www/Web-Downloader-Extension/pagepocket/frontend
+            # Staging build dir: same filesystem as LIVE (so the final `mv`
+            # is an atomic rename), outside every docker build context
+            # (pagepocket/ is the backend context) and outside LIVE.
+            STAGE=/var/www/Web-Downloader-Extension/.frontend-build
+            cd "$LIVE"
             # node lives under nvm on the server and is absent from
             # non-interactive shells; sourcing nvm.sh activates the default.
             export NVM_DIR="$HOME/.nvm"
@@ -275,36 +306,87 @@ jobs:
             if ! command -v pnpm >/dev/null 2>&1; then
               corepack enable || npm install -g pnpm@10
             fi
-            pnpm install --frozen-lockfile
-            pnpm build
-            # Keep one previous good build for rollback (hardlink copy is cheap).
-            rm -rf .next.bak-*
-            cp -al .next ".next.bak-$(date +%s)"
-            # Stop whatever serves :3000 first so it cannot respawn
-            # mid-restart, clear any orphan squatters, then start again.
+            # 1) Build OUT OF PLACE. The running server keeps serving the
+            #    untouched live .next (+ node_modules) for the whole build; a
+            #    failed install/build exits here (set -e) with nothing swapped.
+            #    `next build` has no distDir flag/env and next.config is not
+            #    env-driven, so we build a copy of the tree instead.
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            tar -C "$LIVE" --exclude=./node_modules --exclude=./.next \
+              --exclude='./.next.bak-*' --exclude=./next.log --exclude=./logs \
+              -cf - . | tar -C "$STAGE" -xf -
+            ( cd "$STAGE" && pnpm install --frozen-lockfile && pnpm build )
+            test -s "$STAGE/.next/BUILD_ID"
+            echo "==> new build OK in staging (BUILD_ID $(cat "$STAGE/.next/BUILD_ID"))"
+            # 2) Swap. Stop whatever serves :3000 first so it cannot respawn
+            #    mid-restart, clear any orphan squatters, then start again.
             # NB: keep this script free of the literal patterns used by the
             # pkill lines below - the whole script text is visible in this
             # shell's cmdline and pkill -f would otherwise match it.
-            if command -v pm2 >/dev/null 2>&1; then
-              pm2 stop pagepocket-frontend > /dev/null 2>&1 || true
-            fi
-            pkill -f 'next[-]server' || true
-            sleep 2
-            if command -v pm2 >/dev/null 2>&1 && pm2 describe pagepocket-frontend > /dev/null 2>&1; then
-              pm2 restart pagepocket-frontend --update-env > /dev/null 2>&1
-            else
-              # no-pm2 reality (spike): plain nohup start with a log file.
-              nohup npm run start > next.log 2>&1 &
-            fi
-            if command -v pm2 >/dev/null 2>&1; then pm2 save > /dev/null 2>&1 || true; fi
-            code=000
-            for i in $(seq 1 30); do
-              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
-              if [ -n "$code" ] && [ "$code" != "000" ]; then break; fi
+            stop_frontend() {
+              if command -v pm2 >/dev/null 2>&1; then
+                pm2 stop pagepocket-frontend > /dev/null 2>&1 || true
+              fi
+              pkill -f 'next[-]server' || true
               sleep 2
-            done
-            echo "==> Frontend :3000 HTTP status: ${code:-none}"
-            case "$code" in
-              2*|3*) exit 0 ;;
-              *) echo "::error::frontend did not respond on :3000 (check next.log on server)"; exit 1 ;;
-            esac
+            }
+            start_frontend() {
+              if command -v pm2 >/dev/null 2>&1 && pm2 describe pagepocket-frontend > /dev/null 2>&1; then
+                pm2 restart pagepocket-frontend --update-env > /dev/null 2>&1
+              else
+                # no-pm2 reality (spike): plain nohup start with a log file.
+                # Loopback only — nginx proxies 127.0.0.1:3000; never 0.0.0.0.
+                HOSTNAME=127.0.0.1 nohup npm run start -- -H 127.0.0.1 -p 3000 >> next.log 2>&1 &
+              fi
+              if command -v pm2 >/dev/null 2>&1; then pm2 save > /dev/null 2>&1 || true; fi
+            }
+            health_frontend() {
+              code=000
+              for i in $(seq 1 30); do
+                code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
+                if [ -n "$code" ] && [ "$code" != "000" ]; then break; fi
+                sleep 2
+              done
+              echo "==> Frontend :3000 HTTP status: ${code:-none}"
+              case "$code" in 2*|3*) return 0 ;; *) return 1 ;; esac
+            }
+            stop_frontend
+            # Live node_modules must match the new lockfile; the server is
+            # stopped now, so it cannot lazy-load a half-updated module.
+            # If this fails, restart the untouched old build before exiting.
+            if ! pnpm install --frozen-lockfile; then
+              echo "::error::live pnpm install failed — restarting the previous build"
+              start_frontend; health_frontend || true
+              exit 1
+            fi
+            # Keep exactly one previous good build for rollback. Older backups
+            # are dropped only now, after the new build succeeded.
+            BAK=".next.bak-$(date +%s)"
+            rm -rf .next.bak-*
+            if [ -d .next ]; then mv .next "$BAK"; fi
+            mv "$STAGE/.next" .next
+            rm -rf "$STAGE"
+            start_frontend
+            if health_frontend; then
+              echo "==> frontend deployed; previous build kept as $BAK"
+              exit 0
+            fi
+            # 3) Roll back to the previous build (node_modules stays at the
+            #    new lockfile; see scripts/prod/README.md if that matters).
+            echo "::error::new frontend build failed its health check — rolling back to $BAK (check next.log on server)"
+            stop_frontend
+            if [ -d "$BAK" ]; then
+              rm -rf .next.failed
+              mv .next .next.failed
+              mv "$BAK" .next
+              start_frontend
+              if health_frontend; then
+                echo "::error::rolled back to the previous build; failed build kept as .next.failed"
+              else
+                echo "::error::ROLLBACK ALSO UNHEALTHY — manual intervention needed"
+              fi
+            else
+              echo "::error::no previous build to roll back to"
+            fi
+            exit 1

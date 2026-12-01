@@ -29,3 +29,4 @@ __pycache__/
 *.crx
 dist.pem
 dist.crx
+.frontend-build/
