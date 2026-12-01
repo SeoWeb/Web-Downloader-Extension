@@ -8,6 +8,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.rate_limiter import registration_instance_limiter, registration_limiter
@@ -113,36 +114,58 @@ def warn_untrusted_forwarded_header(request: Request) -> None:
 def _verify_reauth_proof(client: Client, presented_key: str) -> bool:
     """Verify a re-registration proof against ONE resolved client row (D1).
 
-    Same lookup strategy as ``authenticate_client`` (dependencies.py 7.5),
-    scoped to the row the instance-id dedup lookup resolved:
-
-      1. SHA-256 compare on ``api_key_hash`` — the primary path once keys
-         are hashed at rest.
-      2. Plaintext ``api_key`` fallback for legacy rows, with the hash
-         column populated lazily on this successful proof.
-
-    Constant-time comparisons; a non-matching proof returns False without
-    touching the row.
+    Constant-time SHA-256 compare on ``api_key_hash`` — the only at-rest
+    form of the key (plaintext keys are no longer stored, migration 009).
+    A row without a hash can never be proven and returns False.
     """
     from app.models.client import hash_api_key
 
-    presented_hash = hash_api_key(presented_key)
-    if client.api_key_hash:
-        return secrets.compare_digest(
-            client.api_key_hash.encode("utf-8"),
-            presented_hash.encode("utf-8"),
-        )
-    # Legacy plaintext-only row: compare plaintext, migrate the hash lazily.
-    if secrets.compare_digest(
-        client.api_key.encode("utf-8"), presented_key.encode("utf-8")
+    if not client.api_key_hash or not presented_key:
+        return False
+    return secrets.compare_digest(
+        client.api_key_hash.encode("utf-8"),
+        hash_api_key(presented_key).encode("utf-8"),
+    )
+
+
+_MAX_CLIENT_ID_LEN = 255  # extension_instance_id column width
+
+
+def _validate_client_id(client_id: str | None) -> None:
+    """Reject malformed client identifiers with 422 (fix-key-leak D3).
+
+    Runs before any rate-limiter bucket is created or any DB query is made
+    for the value. Legacy ``ext-<ts>-<rand>`` ids stay valid — only empty,
+    over-long or control-character values are refused.
+    """
+    if client_id is None:
+        return
+    if (
+        not client_id.strip()
+        or len(client_id) > _MAX_CLIENT_ID_LEN
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in client_id)
     ):
-        client.api_key_hash = presented_hash
-        logger.info(
-            "API key hash migrated lazily for client %s "
-            "(re-registration proof)", client.id,
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": "invalid_client_id",
+                "message": "client_id must be 1-255 printable characters",
+                "api_version": "v1",
+            },
         )
-        return True
-    return False
+
+
+def _reauth_required_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "error": "reauth_required",
+            "message": "This instance is already registered. "
+            "Send its current API key in the X-API-Key header "
+            "to re-register, or register with a fresh client identifier.",
+            "api_version": "v1",
+        },
+    )
 
 
 @router.post(
@@ -182,6 +205,11 @@ async def register(
     # deliberately the FIRST gate (D2 ordering): every outcome below —
     # fresh 201, re-unlock 200, 409, 401 — consumes this bucket, so the
     # proof gate cannot be probed at unbounded volume.
+    # Malformed identifiers are rejected before ANY limiter bucket or DB
+    # query is touched for them (fix-key-leak-and-key-replay D3).
+    if body is not None:
+        _validate_client_id(body.client_id)
+
     client_ip = get_client_ip(request)
     warn_untrusted_forwarded_header(request)
     allowed, retry_after = registration_limiter.is_allowed(client_ip)
@@ -216,16 +244,11 @@ async def register(
             # this client's current API key.
             proof = request.headers.get("x-api-key")
             if proof is None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={
-                        "error": "reauth_required",
-                        "message": "This instance is already registered. "
-                        "Send its current API key in the X-API-Key header "
-                        "to re-register.",
-                        "api_version": "v1",
-                    },
+                logger.warning(
+                    "Register 409 for already-registered client_id prefix=%s",
+                    body.client_id[:12],
                 )
+                raise _reauth_required_error()
             if not _verify_reauth_proof(existing, proof):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -244,8 +267,11 @@ async def register(
                 "Re-registered existing client (proof-of-possession "
                 "re-unlock): id=%s", existing.id,
             )
+            # The plaintext key is not stored; the caller just proved it
+            # holds it (hash match), so echo the PRESENTED key back — the
+            # response discloses nothing the caller did not already send.
             return RegisterResponse(
-                api_key=existing.api_key,
+                api_key=proof,
                 client_id=existing.id,
                 extension_instance_id=existing.extension_instance_id,
             )
@@ -270,12 +296,31 @@ async def register(
                 headers=retry_after_headers(retry_after),
             )
 
-    # Create new client — API key hash is stored at creation (7.5).
-    # flush() first so the api_key column default is applied and hashable.
-    client = Client(extension_instance_id=body.client_id, name=body.name)
+    # Create new client. Only the SHA-256 hash of the key is stored; the
+    # plaintext is returned exactly once in this 201 response.
+    api_key = Client.generate_api_key()
+    client = Client(
+        extension_instance_id=body.client_id,
+        name=body.name,
+        api_key_hash=Client.hash_key(api_key),
+    )
     db.add(client)
-    await db.flush()
-    client.api_key_hash = Client.hash_key(client.api_key)
+    # Commit BEFORE returning the key (get_db()'s teardown commit runs
+    # after the response is sent — a failed commit would hand out a key
+    # that authenticates nothing). A concurrent registration of the same
+    # client_id loses on the unique index → 409 (never 500).
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        logger.warning(
+            "Register race lost for client_id prefix=%s (unique constraint)",
+            (body.client_id or "")[:12],
+        )
+        raise _reauth_required_error()
+    except Exception:
+        await db.rollback()
+        raise
 
     # Fresh registration is 201 (D2). The route decorator pins 201, but an
     # injected FastAPI Response defaults to 200 and would override it.
@@ -284,7 +329,7 @@ async def register(
 
     logger.info("Registered new client: id=%s", client.id)
     return RegisterResponse(
-        api_key=client.api_key,
+        api_key=api_key,
         client_id=client.id,
         extension_instance_id=client.extension_instance_id,
     )

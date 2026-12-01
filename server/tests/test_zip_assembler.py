@@ -1950,7 +1950,9 @@ class TestAssemblyFailure:
             assert zip_path is None
             assert mock_session.status == "failed"
             assert failed_reason is not None
-            assert "Simulated DB error" in failed_reason
+            # Raw exception text is logged, never stored (generic message).
+            assert "Simulated DB error" not in failed_reason
+            assert failed_reason == "ZIP assembly failed"
         finally:
             assembler._get_all_resources = original_get_resources
             assembler._update_progress = original_update_progress
@@ -2435,8 +2437,12 @@ class TestStoragePathMapSeeding:
         from app.services.html_merger import MergeResult, html_merger_service
 
         session_id = "wp-style-session"
-        os.makedirs(os.path.join(assembler.storage_root, session_id), exist_ok=True)
-        css, js = self._wp_resources(tmp_path)
+        res_dir = os.path.join(assembler.storage_root, session_id, "resources")
+        os.makedirs(res_dir, exist_ok=True)
+        # Stored blobs live inside the session directory (production layout;
+        # the converter confines disk reads to it).
+        from pathlib import Path
+        css, js = self._wp_resources(Path(res_dir))
 
         main_html = (
             "<!DOCTYPE html><html><head>"
@@ -2780,7 +2786,7 @@ class TestGatherSiblingIsolationCss:
         assert session.status == SessionStatus.FAILED
         assert "CSS conversion failed for resource" in session.error_message
         assert "styles/bad.css" in session.error_message
-        assert "boom-css" in session.error_message
+        assert "boom-css" not in session.error_message  # raw cause logged only
         assert len(factory_calls) >= 2, (
             "session must be marked failed via a fresh database session"
         )
@@ -2884,7 +2890,7 @@ class TestGatherSiblingIsolationLinkedPages:
         assert session.status == SessionStatus.FAILED
         assert "linked page conversion failed for page" in session.error_message
         assert "bad1" in session.error_message
-        assert "boom-lp" in session.error_message
+        assert "boom-lp" not in session.error_message  # raw cause logged only
         assert len(factory_calls) >= 2, (
             "session must be marked failed via a fresh database session"
         )

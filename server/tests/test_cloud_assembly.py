@@ -405,7 +405,9 @@ class TestCloudOnPushFailure:
                 loop.close()
 
             assert session.cloud_status == "failed"
-            assert "gRPC service unavailable" in session.cloud_error
+            # Raw exception text is logged server-side only.
+            assert "gRPC service unavailable" not in session.cloud_error
+            assert session.cloud_error == "Cloud upload failed due to an internal error"
             assert session.cloud_page_id is None
             # Session should still be marked as ready (assembly done, push failed)
             assert session.status == "ready"

@@ -29,13 +29,15 @@ class HtmlChunk(Base):
     __table_args__ = (
         Index("ix_html_chunks_session_id", "session_id"),
         Index("ix_html_chunks_session_page", "session_id", "page_url_hash"),
-        # Deduplication: same session + page + scroll_index + content = duplicate
+        # One chunk per (session, page, scroll index) — D4 replace
+        # semantics enforced by the database (migration 010) instead of a
+        # check-then-act lookup. Supersedes the old content-hash dedup
+        # index (a stricter key implies it).
         Index(
-            "uq_html_chunks_dedup",
+            "uq_html_chunks_page_scroll",
             "session_id",
             "page_url_hash",
             "scroll_index",
-            "content_hash",
             unique=True,
         ),
         {

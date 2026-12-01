@@ -32,11 +32,9 @@ def _invalid_key_error() -> HTTPException:
 async def authenticate_client(db: AsyncSession, api_key: str) -> Client | None:
     """Resolve an API key to its Client row (7.5 + 6.4 bookkeeping).
 
-    Lookup strategy (7.5):
-      1. SHA-256 hash lookup (``api_key_hash``) — the primary path once keys
-         are hashed at rest.
-      2. Plaintext fallback (``api_key``) — keeps legacy rows working until
-         rotated. On a plaintext hit the hash column is populated lazily.
+    Lookup is by SHA-256 hash (``api_key_hash``) only — plaintext keys are
+    not stored (migration 009 hashed and nulled every legacy row), so the
+    former plaintext fallback is gone.
 
     On success, ``last_auth_at`` is refreshed at most once per hour
     (write coalescing) so the orphan-client cleanup pass can distinguish
@@ -46,31 +44,13 @@ async def authenticate_client(db: AsyncSession, api_key: str) -> Client | None:
     """
     from app.models.client import hash_api_key
 
-    client = None
-    matched_via = None
-
-    # 1. Hash lookup first
-    key_hash = hash_api_key(api_key)
+    if not api_key:
+        return None
     result = await db.execute(
-        select(Client).where(Client.api_key_hash == key_hash)
+        select(Client).where(Client.api_key_hash == hash_api_key(api_key))
     )
     client = result.scalar_one_or_none()
-    if client is not None:
-        matched_via = "hash"
-
-    # 2. Plaintext fallback (legacy rows — lazy hash migration)
-    if client is None:
-        result = await db.execute(
-            select(Client).where(Client.api_key == api_key)
-        )
-        client = result.scalar_one_or_none()
-        if client is not None:
-            matched_via = "plaintext"
-            if not client.api_key_hash:
-                client.api_key_hash = key_hash
-                logger.info(
-                    "API key hash migrated lazily for client %s", client.id
-                )
+    matched_via = "hash"
 
     if client is None:
         return None

@@ -1550,7 +1550,10 @@ class TestHtmlChunkCommitBeforeRespond:
                 select(Client).where(Client.id == client_id)
             )).scalar_one()
             db.commit = AsyncMock(
-                side_effect=RuntimeError("pool exhausted (simulated D2 commit failure)")
+                side_effect=[
+                    None,  # quota-lock snapshot reset (lock_session_for_quota)
+                    RuntimeError("pool exhausted (simulated D2 commit failure)"),
+                ]
             )
             # Wrap (not replace) the real rollback so the discipline is both
             # asserted AND performed.
@@ -1743,6 +1746,7 @@ class TestContentBodyCaps:
 
         db = self._content_db(
             _scalar_one_result(self._mock_session_row(session_id, client_id)),
+            MagicMock(),  # session row lock (quota)
             _scalar_result(6 * mb),  # SUM(resources.size)
             _scalar_result(3 * mb),  # SUM(html_chunks.size)
         )
@@ -1787,6 +1791,7 @@ class TestContentBodyCaps:
 
         db = self._content_db(
             _scalar_one_result(self._mock_session_row(session_id, client_id)),
+            MagicMock(),  # session row lock (quota)
             _scalar_result(0),  # SUM(resources.size)
             _scalar_result(0),  # SUM(html_chunks.size)
         )

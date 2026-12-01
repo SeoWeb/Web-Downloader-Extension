@@ -25,6 +25,7 @@ from app.models.resource import Resource
 from app.models.session import Session, SessionStatus
 from app.services import archive_client
 from app.services.assembly_manager import assembly_task_manager
+from app.services.quota import ensure_disk_capacity, lock_session_for_quota
 from app.services.url_validation import validate_session_url
 
 logger = logging.getLogger(__name__)
@@ -376,6 +377,10 @@ async def create_session(
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> SessionResponse:
     """Create a new download session with optional singleFile and retentionDays options."""
+    # Global disk guard (507): refuse new work instead of evicting other
+    # tenants' sessions to make room (see app/services/quota.py).
+    ensure_disk_capacity()
+
     opts = body.options or SessionOptions()
 
     # --- Session-URL validation (api-abuse-hardening 2.x, D4) ---
@@ -723,15 +728,26 @@ async def delete_session(
     if session.status == SessionStatus.ASSEMBLING:
         await assembly_task_manager.cancel(session_id)
 
-    # Delete session files from disk (non-blocking)
+    # Delete session record FIRST and COMMIT before touching files or
+    # responding — CASCADE removes resources and html_chunks. get_db()'s
+    # teardown commit runs after the response is sent, so a flush-only
+    # delete could answer 200 while the row survived (and its files were
+    # already gone). If the commit fails the client gets a 5xx and the
+    # files are untouched.
     session_dir = os.path.join(settings.storage_root, session.id)
+    await db.execute(delete(Session).where(Session.id == session_id))
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    # Then delete session files from disk (non-blocking). A failure here
+    # leaves an orphan directory, which the periodic orphaned-directory
+    # cleanup removes.
     await asyncio.to_thread(
         lambda: shutil.rmtree(session_dir, ignore_errors=True) if os.path.exists(session_dir) else None
     )
-
-    # Delete session record — CASCADE removes resources and html_chunks
-    await db.execute(delete(Session).where(Session.id == session_id))
-    await db.flush()
 
     logger.info("Deleted session: id=%s", session_id)
 
@@ -861,6 +877,9 @@ async def upload_content(
     Appends to any previously uploaded content (so linked page
     text can be uploaded separately after the main page text).
     """
+    # Global disk guard (507) — see app/services/quota.py.
+    ensure_disk_capacity()
+
     session = await _get_session_or_404(session_id, db)
     require_session_owner(client, session.client_id)
 
@@ -892,6 +911,10 @@ async def upload_content(
                 "api_version": "v1",
             },
         )
+
+    # Quota race fix: lock the session row before measuring; held until
+    # the commit after the append (see app/services/quota.py).
+    await lock_session_for_quota(db, session_id)
 
     # D7 session quota: the appended bytes count against the same
     # max_session_size_mb budget resources and HTML chunks are measured
@@ -940,8 +963,12 @@ async def upload_content(
     #
     # D10 I/O hygiene: the append runs through aiofiles so a slow disk write
     # cannot stall the single event loop that serves every /status poll.
+    os.makedirs(session_dir, exist_ok=True)
     async with aiofiles.open(content_path, "a", encoding="utf-8") as f:
         await f.write(body.text)
+    # Release the quota lock (no DB mutation is pending — this only ends
+    # the locking transaction before the response).
+    await db.commit()
 
     logger.info("Content uploaded for session: id=%s size=%d", session_id, len(body.text))
     return {
@@ -975,6 +1002,9 @@ async def upload_page_content(
     idempotently replaces the file instead of appending. The legacy
     ``POST /{session_id}/content`` append endpoint is untouched.
     """
+    # Global disk guard (507) — see app/services/quota.py.
+    ensure_disk_capacity()
+
     session = await _get_session_or_404(session_id, db)
     require_session_owner(client, session.client_id)
 
@@ -1016,6 +1046,10 @@ async def upload_page_content(
         page_url_hash = hashlib.sha256(body.page_url.encode("utf-8")).hexdigest()[:16]
     else:
         page_url_hash = "main"
+
+    # Quota race fix: lock the session row before measuring; held until
+    # the commit below (see app/services/quota.py).
+    await lock_session_for_quota(db, session_id)
 
     # Session quota — the same aggregate the content append route checks,
     # extended with the bytes already stored under content_pages/ (they are

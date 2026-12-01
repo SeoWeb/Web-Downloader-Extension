@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
@@ -19,6 +20,16 @@ router = APIRouter(prefix="/api/v1/sessions", tags=["download"])
 
 # Buffer size for streaming file reads
 CHUNK_SIZE = 64 * 1024  # 64 KB
+
+# Downloaded artifacts (single-file HTML in particular) contain arbitrary
+# captured third-party markup. If a browser ever renders the response
+# inline (e.g. a user opens the URL directly), ``sandbox`` gives it a
+# unique opaque origin with scripts/forms disabled, so it can never act
+# with this server's origin.
+DOWNLOAD_CSP = "sandbox"
+
+# Single byte-range only: "bytes=START-END", "bytes=START-", "bytes=-SUFFIX".
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 @router.get(
@@ -124,6 +135,7 @@ async def download_session(
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Content-Length": str(file_size),
             "Accept-Ranges": "bytes" if supports_range else "none",
+            "Content-Security-Policy": DOWNLOAD_CSP,
         },
     )
 
@@ -136,26 +148,36 @@ def _serve_range(
     filename: str,
 ) -> Response:
     """Serve a byte range of the file (206 Partial Content)."""
-    # Parse Range header (e.g., "bytes=0-1023")
-    range_spec = range_header.replace("bytes=", "")
-    parts = range_spec.split("-")
-
-    try:
-        start = int(parts[0]) if parts[0] else 0
-        end = int(parts[1]) if parts[1] else file_size - 1
-    except (ValueError, IndexError):
+    # Parse a single Range (RFC 9110 §14.1.2). Suffix ranges "bytes=-N"
+    # mean the LAST N bytes (previously misread as "from 0"). Anything
+    # unparsable / multi-range / unsatisfiable → 416.
+    def _unsatisfiable() -> Response:
         return Response(
             status_code=416,
-            headers={"Content-Range": f"bytes */{file_size}"},
+            headers={
+                "Content-Range": f"bytes */{file_size}",
+                "Content-Security-Policy": DOWNLOAD_CSP,
+            },
         )
 
-    # Clamp range
-    if start >= file_size or start > end:
-        return Response(
-            status_code=416,
-            headers={"Content-Range": f"bytes */{file_size}"},
-        )
-    end = min(end, file_size - 1)
+    match = _RANGE_RE.match(range_header.strip())
+    if not match or (not match.group(1) and not match.group(2)):
+        return _unsatisfiable()
+    first, last = match.group(1), match.group(2)
+
+    if not first:
+        # Suffix range: last N bytes.
+        suffix = int(last)
+        if suffix == 0 or file_size == 0:
+            return _unsatisfiable()
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    else:
+        start = int(first)
+        end = int(last) if last else file_size - 1
+        if start >= file_size or start > end:
+            return _unsatisfiable()
+        end = min(end, file_size - 1)
 
     content_length = end - start + 1
 
@@ -180,6 +202,7 @@ def _serve_range(
             "Content-Length": str(content_length),
             "Content-Range": f"bytes {start}-{end}/{file_size}",
             "Accept-Ranges": "bytes",
+            "Content-Security-Policy": DOWNLOAD_CSP,
         },
     )
 

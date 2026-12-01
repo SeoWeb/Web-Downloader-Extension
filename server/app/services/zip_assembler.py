@@ -37,8 +37,15 @@ from app.services.html_converter import (
 )
 from app.services.html_merger import MergeResult, html_merger_service
 from app.services.markdown_converter import convert_html_to_markdown
+from app.services.path_safety import sanitize_archive_path
 
 logger = logging.getLogger(__name__)
+
+# User-facing failure messages. Raw exception text (paths, SQL, library
+# internals) is logged server-side only and never stored in fields the
+# status API returns (error_message / cloud_error).
+ASSEMBLY_FAILED_ERROR = "Assembly failed due to an internal error"
+CLOUD_PUSH_FAILED_ERROR = "Cloud upload failed due to an internal error"
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -465,8 +472,7 @@ class ZipAssemblerService:
                         raise SiblingConversionError(
                             f"linked page conversion failed for page "
                             f"{first_hash} "
-                            f"({getattr(linked_results[first_hash], 'page_url', None)}): "
-                            f"{first_exc}"
+                            f"({getattr(linked_results[first_hash], 'page_url', None)})"
                         ) from first_exc
 
                 # ---- Phase 3: Converting CSS files (parallel) ----
@@ -519,8 +525,7 @@ class ZipAssemblerService:
                         first_resource, first_exc = css_failures[0]
                         raise SiblingConversionError(
                             f"CSS conversion failed for resource "
-                            f"{getattr(first_resource, 'local_path', None)}: "
-                            f"{first_exc}"
+                            f"{getattr(first_resource, 'local_path', None)}"
                         ) from first_exc
                 await self._update_progress(db, session, "converting_css", 100)
 
@@ -629,7 +634,7 @@ class ZipAssemblerService:
                                 session_id, cloud_exc,
                             )
                             session.cloud_status = "failed"
-                            session.cloud_error = str(cloud_exc)
+                            session.cloud_error = CLOUD_PUSH_FAILED_ERROR
 
                         # Delete local file after push (success or failure)
                         try:
@@ -839,7 +844,15 @@ class ZipAssemblerService:
                 async with db_session_factory() as db:
                     session = await self._get_session(db, session_id)
                     if session:
-                        await self._mark_failed(db, session, str(exc))
+                        # Sibling-conversion messages name only the failing
+                        # resource/page (the raw cause is logged above);
+                        # anything else is replaced by a generic message.
+                        reason = (
+                            str(exc)
+                            if isinstance(exc, SiblingConversionError)
+                            else ASSEMBLY_FAILED_ERROR
+                        )
+                        await self._mark_failed(db, session, reason)
             except Exception:
                 logger.exception(
                     "Failed to mark session %s as failed after assembly error",
@@ -1023,7 +1036,8 @@ class ZipAssemblerService:
                     os.remove(zip_path)
                 except OSError:
                     pass
-            await self._mark_failed(db, session, f"ZIP assembly error: {exc}")
+            logger.error("ZIP assembly error: session=%s exc=%r", session_id, exc)
+            await self._mark_failed(db, session, "ZIP assembly failed")
             return None
 
     # ------------------------------------------------------------------
@@ -1170,7 +1184,8 @@ class ZipAssemblerService:
                     os.remove(zip_path)
                 except OSError:
                     pass
-            await self._mark_failed(db, session, f"Images-only ZIP assembly error: {exc}")
+            logger.error("Images-only ZIP assembly error: session=%s exc=%r", session_id, exc)
+            await self._mark_failed(db, session, "Images-only ZIP assembly failed")
             return None
 
     # ------------------------------------------------------------------
@@ -1259,8 +1274,9 @@ class ZipAssemblerService:
                 with open(out_path, "w", encoding="utf-8") as f:
                     f.write(text)
             except OSError as exc:
+                logger.error("Text-only assembly error: session=%s exc=%r", session_id, exc)
                 await self._mark_failed(
-                    db, session, f"Text-only assembly error: {exc}"
+                    db, session, "Text-only assembly failed"
                 )
                 return None
             session.options = {
@@ -1290,8 +1306,9 @@ class ZipAssemblerService:
                     os.remove(zip_path)
                 except OSError:
                     pass
+            logger.error("Text-only ZIP assembly error: session=%s exc=%r", session_id, exc)
             await self._mark_failed(
-                db, session, f"Text-only ZIP assembly error: {exc}"
+                db, session, "Text-only ZIP assembly failed"
             )
             return None
         await self._update_progress(db, session, "assembling_zip", 100)
@@ -1350,7 +1367,8 @@ class ZipAssemblerService:
                     os.remove(html_path)
                 except OSError:
                     pass
-            await self._mark_failed(db, session, f"Single-file assembly error: {exc}")
+            logger.error("Single-file assembly error: session=%s exc=%r", session_id, exc)
+            await self._mark_failed(db, session, "Single-file assembly failed")
             return None
 
     # ------------------------------------------------------------------
@@ -1662,7 +1680,7 @@ class ZipAssemblerService:
                 session_id, cloud_exc,
             )
             session.cloud_status = "failed"
-            session.cloud_error = str(cloud_exc)
+            session.cloud_error = CLOUD_PUSH_FAILED_ERROR
 
         session.status = "ready"
         session.assembly_phase = None
@@ -2458,37 +2476,21 @@ def sanitize_zip_path(path: str) -> Optional[str]:
     Prevents path traversal outside the intended ZIP directory structure.
     Returns None if the path is fundamentally unsafe.
 
+    Backslashes are converted to ``/`` BEFORE normalization — on POSIX
+    ``os.path.normpath`` treats ``\\`` as an ordinary character, so
+    ``..\\..\\evil`` used to survive as a single "safe" component and
+    turn into a traversal entry for Windows extractors. Drive letters and
+    NUL/control characters are rejected; leading ``/`` and ``../`` are
+    stripped (legacy salvage), and any remaining ``..`` component falls
+    back to the basename.
+
     Args:
         path: Client-provided path (e.g., "images/photo.jpg").
 
     Returns:
         Sanitized path safe for ZIP inclusion, or None.
     """
-    if not path or not path.strip():
-        return None
-
-    # Normalize the path
-    normalized = os.path.normpath(path).lstrip("/.")
-
-    # Use PurePosixPath for validation (ZIP uses forward slashes)
-    posix = PurePosixPath(normalized)
-
-    # Reject absolute paths and path traversal
-    if posix.is_absolute() or ".." in posix.parts:
-        # Try to salvage by using just the filename
-        if posix.name and posix.name != ".":
-            # Check the name is not itself dangerous
-            name_posix = PurePosixPath(posix.name)
-            if not name_posix.is_absolute() and ".." not in name_posix.parts:
-                return posix.name
-        return None
-
-    # Ensure no empty parts (e.g., double slashes)
-    parts = [p for p in posix.parts if p]
-    if not parts:
-        return None
-
-    return "/".join(parts)
+    return sanitize_archive_path(path)
 
 
 def resolve_archive_path_collisions(

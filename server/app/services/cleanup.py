@@ -475,11 +475,24 @@ class CleanupService:
     # ------------------------------------------------------------------
 
     async def _aggressive_cleanup(self, db: AsyncSession) -> int:
-        """Remove sessions approaching expiry when disk usage exceeds threshold.
+        """Free disk space when usage exceeds the cleanup threshold.
 
-        First removes all fully expired sessions (oldest first), then
-        progressively removes sessions within 10% of their retention
-        period until disk usage drops below the threshold.
+        Eviction order (fairness fix — the old pass 2 deleted ANY tenant's
+        session within 10% of its retention, so one heavy user could make
+        everybody else's near-expiry downloads disappear):
+
+          1. Fully expired sessions (oldest expiry first).
+          2. FAILED sessions (terminal, never downloadable), oldest first.
+          3. READY sessions of the LARGEST consumers first: ordered by the
+             owning client's total stored bytes (descending), then oldest
+             session first within a client.
+
+        Active sessions (scraping/uploading/assembling) are never evicted.
+        Each eviction commits the DB delete BEFORE removing files. New
+        uploads are independently refused with 507 above
+        ``disk_reject_uploads_threshold_pct`` (app/services/quota.py), so
+        pressure is relieved by refusing new data rather than by evicting
+        others' data first.
 
         Returns:
             Number of sessions removed.
@@ -487,75 +500,77 @@ class CleanupService:
         total_freed = 0
         total_removed = 0
 
-        # Pass 1: Remove all fully expired sessions (oldest first)
-        now = datetime.now(timezone.utc)
-        stmt = (
-            select(Session)
-            .where(Session.expires_at <= now)
-            .order_by(Session.expires_at.asc())
-        )
-        result = await db.execute(stmt)
-        expired = result.scalars().all()
+        def _below_threshold() -> bool:
+            return self._get_disk_usage_pct() < self.disk_cleanup_threshold_pct
 
-        if expired:
-            session_ids = [s.id for s in expired]
-            for session_id in session_ids:
-                session_dir = os.path.join(self.storage_root, session_id)
-                freed = await self._dir_size_async(session_dir) if await asyncio.to_thread(os.path.exists, session_dir) else 0
-                total_freed += freed
-                # Delete files (non-blocking)
-                await self._remove_dir_async(session_dir)
-
-            # Bulk DELETE sessions — CASCADE handles resources + html_chunks
-            await db.execute(
-                delete(Session).where(Session.id.in_(session_ids))
-            )
-            await db.commit()
-            total_removed += len(expired)
-
-        if self._get_disk_usage_pct() < self.disk_cleanup_threshold_pct:
-            logger.info(
-                "Aggressive cleanup pass 1 freed %d bytes (%d sessions), disk now %.1f%%",
-                total_freed,
-                total_removed,
-                self._get_disk_usage_pct(),
-            )
-            return total_removed
-
-        # Pass 2: Remove sessions within 10% of expiry
-        retention_seconds = settings.default_retention_days * 86400
-        margin = retention_seconds * 0.10
-        near_expiry_cutoff = now + timedelta(seconds=margin)
-
-        stmt = (
-            select(Session)
-            .where(Session.expires_at <= near_expiry_cutoff)
-            .order_by(Session.expires_at.asc())
-        )
-        result = await db.execute(stmt)
-        near_expiry = result.scalars().all()
-
-        for session in near_expiry:
-            if self._get_disk_usage_pct() < self.disk_cleanup_threshold_pct:
-                break
-
-            session_id = session.id
+        async def _evict(session_id: str) -> None:
+            nonlocal total_freed, total_removed
             session_dir = os.path.join(self.storage_root, session_id)
-            freed = await self._dir_size_async(session_dir) if await asyncio.to_thread(os.path.exists, session_dir) else 0
-
-            # Delete DB record FIRST
-            await db.execute(
-                delete(Session).where(Session.id == session_id)
+            freed = (
+                await self._dir_size_async(session_dir)
+                if await asyncio.to_thread(os.path.exists, session_dir)
+                else 0
             )
+            # DB delete FIRST (CASCADE handles resources + html_chunks) and
+            # commit, then delete files.
+            await db.execute(delete(Session).where(Session.id == session_id))
             await db.commit()
-
-            # Then delete files
             await self._remove_dir_async(session_dir)
-
             total_freed += freed
             total_removed += 1
 
-        await db.flush()
+        # Pass 1: fully expired sessions (oldest first) — always removed.
+        now = datetime.now(timezone.utc)
+        expired_ids = (await db.execute(
+            select(Session.id)
+            .where(Session.expires_at <= now)
+            .order_by(Session.expires_at.asc())
+        )).scalars().all()
+        for session_id in expired_ids:
+            await _evict(session_id)
+
+        if _below_threshold():
+            logger.info(
+                "Aggressive cleanup pass 1 freed %d bytes (%d sessions), disk now %.1f%%",
+                total_freed, total_removed, self._get_disk_usage_pct(),
+            )
+            return total_removed
+
+        # Pass 2: failed sessions, oldest first.
+        failed_ids = (await db.execute(
+            select(Session.id)
+            .where(Session.status == SessionStatus.FAILED)
+            .order_by(Session.created_at.asc())
+        )).scalars().all()
+        for session_id in failed_ids:
+            if _below_threshold():
+                break
+            await _evict(session_id)
+
+        # Pass 3: ready sessions, largest consumers first, then oldest.
+        if not _below_threshold():
+            rows = (await db.execute(
+                select(
+                    Session.id, Session.client_id, Session.total_size,
+                    Session.created_at,
+                ).where(Session.status == SessionStatus.READY)
+            )).all()
+            usage_by_client: dict[str, int] = {}
+            for row in rows:
+                usage_by_client[row.client_id] = (
+                    usage_by_client.get(row.client_id, 0) + int(row.total_size or 0)
+                )
+            ordered = sorted(
+                rows,
+                key=lambda r: (
+                    -usage_by_client.get(r.client_id, 0),
+                    r.created_at or datetime.min,
+                ),
+            )
+            for row in ordered:
+                if _below_threshold():
+                    break
+                await _evict(row.id)
 
         logger.info(
             "Aggressive cleanup freed %d bytes (%d sessions), disk now %.1f%%",

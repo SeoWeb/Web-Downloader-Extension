@@ -53,18 +53,20 @@ class Client(Base):
         unique=True,
         comment="Extension instance identifier for re-registration lookups",
     )
-    api_key: Mapped[str] = mapped_column(
+    # DEPRECATED: plaintext keys are no longer stored (migration 009 nulled
+    # every legacy value after hashing it). The column is kept nullable for
+    # schema compatibility only; nothing writes or reads it.
+    api_key: Mapped[str | None] = mapped_column(
         String(64),
-        nullable=False,
+        nullable=True,
         unique=True,
-        default=_generate_api_key,
-        comment="Cryptographically random API key for authentication",
+        default=None,
+        comment="DEPRECATED — always NULL; keys are stored only as api_key_hash",
     )
     api_key_hash: Mapped[str | None] = mapped_column(
         String(64),
         nullable=True,
-        comment="SHA-256 of api_key for at-rest hash lookup (7.5); "
-        "legacy rows have this populated lazily on first successful auth",
+        comment="SHA-256 of the API key — the only at-rest form of the key",
     )
     name: Mapped[str | None] = mapped_column(
         String(255),
@@ -105,5 +107,10 @@ class Client(Base):
         """Return the at-rest lookup hash for an API key."""
         return hash_api_key(api_key)
 
+    @staticmethod
+    def generate_api_key() -> str:
+        """Mint a new plaintext API key (returned to the caller once, never stored)."""
+        return _generate_api_key()
+
     def __repr__(self) -> str:
-        return f"<Client id={self.id} api_key={self.api_key[:8]}...>"
+        return f"<Client id={self.id}>"

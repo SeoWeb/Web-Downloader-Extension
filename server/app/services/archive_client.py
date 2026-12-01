@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.config import settings
+from app.services.grpc_tls import make_channel, validate_tls_config
 
 logger = logging.getLogger(__name__)
 
@@ -207,56 +208,32 @@ def _ensure_proto_path() -> None:
         sys.path.insert(0, proto_dir)
 
 
-def _build_credentials():
-    """Build mTLS channel credentials from env-configured cert paths."""
-    import grpc
-
-    ca_path = os.environ.get("ARCHIVE_CA_CERT", "")
-    key_path = os.environ.get("ARCHIVE_CLIENT_KEY", "")
-    cert_path = os.environ.get("ARCHIVE_CLIENT_CERT", "")
-
-    if not all(os.path.isfile(p) for p in (ca_path, key_path, cert_path)):
-        return None
-
-    with open(ca_path, "rb") as f:
-        root_certificates = f.read()
-    with open(key_path, "rb") as f:
-        private_key = f.read()
-    with open(cert_path, "rb") as f:
-        certificate_chain = f.read()
-
-    return grpc.ssl_channel_credentials(
-        root_certificates=root_certificates,
-        private_key=private_key,
-        certificate_chain=certificate_chain,
-    )
-
-
 def _get_stub():
     global _channel, _stub
     if _stub is not None:
         return _stub
 
-    import grpc
-
     _ensure_proto_path()
 
     import archive_pb2_grpc
 
-    addr = os.environ.get("ARCHIVE_SERVICE_ADDR", "")
+    addr = settings.archive_service_addr
     if not addr:
         return None
 
-    credentials = _build_credentials()
     options = [
         ("grpc.max_receive_message_length", GRPC_MAX_MESSAGE_BYTES),
         ("grpc.max_send_message_length", GRPC_MAX_MESSAGE_BYTES),
     ]
-    if credentials is not None:
-        channel = grpc.secure_channel(addr, credentials, options=options)
-    else:
-        # Fallback to plaintext for local dev (when certs are not configured)
-        channel = grpc.insecure_channel(addr, options=options)
+    # mTLS mandatory; plaintext only with the explicit GRPC_ALLOW_INSECURE
+    # dev opt-in (no silent fallback).
+    channel = make_channel(
+        "archive-service", addr,
+        settings.archive_ca_cert, settings.archive_client_key,
+        settings.archive_client_cert, options,
+    )
+    if channel is None:
+        return None
     _channel = channel
     _stub = archive_pb2_grpc.ArchiveServiceStub(channel)
     return _stub
@@ -476,7 +453,13 @@ def push_to_archive(
                         "Cloud push failed after %d attempts: session=%s wall=%.1fs",
                         max_retries, session_id, time.monotonic() - started,
                     )
-                    return CloudPushResult(error=f"{type(exc).__name__}: {exc}")
+                    # User-facing (stored in sessions.cloud_error and served
+                    # by /status): status code only — the raw gRPC detail is
+                    # logged above, never returned.
+                    code, _detail = _rpc_error_parts(exc)
+                    return CloudPushResult(
+                        error=f"Cloud upload failed ({code or type(exc).__name__})"
+                    )
     finally:
         lock.release()
 
@@ -538,34 +521,20 @@ def delete_page(user_id: str, page_id: str) -> CloudDeleteResult:
 
 def is_configured() -> bool:
     """Check if archive service is configured."""
-    return bool(os.environ.get("ARCHIVE_SERVICE_ADDR", ""))
+    return bool(settings.archive_service_addr)
 
 
 def validate_config() -> list[str]:
-    """Validate archive service config. Returns list of warnings.
+    """Validate archive service config (startup gate). Returns errors.
 
-    mTLS certs are optional — plaintext mode is allowed for local dev.
-    Only file-existence checks are errors (when cert env vars ARE set).
+    When ARCHIVE_SERVICE_ADDR is set, the full mTLS cert set is mandatory
+    unless GRPC_ALLOW_INSECURE=true (local dev only).
     """
-    errors = []
-    addr = os.environ.get("ARCHIVE_SERVICE_ADDR", "")
-    if not addr:
-        return errors  # Not configured is fine (feature is optional)
-
-    cert_env = {
-        "ARCHIVE_CA_CERT": os.environ.get("ARCHIVE_CA_CERT", ""),
-        "ARCHIVE_CLIENT_KEY": os.environ.get("ARCHIVE_CLIENT_KEY", ""),
-        "ARCHIVE_CLIENT_CERT": os.environ.get("ARCHIVE_CLIENT_CERT", ""),
-    }
-    any_cert_set = any(v for v in cert_env.values())
-
-    if any_cert_set:
-        # If any cert is provided, all three must be present and valid
-        for env_var, path in cert_env.items():
-            if not path:
-                errors.append(f"{env_var} is required when other cert paths are set")
-            elif not os.path.isfile(path):
-                errors.append(f"{env_var}={path} does not exist or is not readable")
-    # else: no certs configured — plaintext mode for local dev, no error
-
-    return errors
+    return validate_tls_config(
+        "archive-service",
+        settings.archive_service_addr,
+        settings.archive_ca_cert,
+        settings.archive_client_key,
+        settings.archive_client_cert,
+        "ARCHIVE",
+    )

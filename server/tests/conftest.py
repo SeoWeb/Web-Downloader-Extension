@@ -36,3 +36,17 @@ async def sqlite_db(tmp_path):
         yield engine, factory
     finally:
         await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _disable_disk_guard(monkeypatch):
+    """The global 507 disk guard reads the REAL volume usage of the test
+    machine; disable it by default so suites are deterministic. Tests of the
+    guard itself re-enable it explicitly."""
+    from app.config import settings
+    from app.services import quota
+
+    monkeypatch.setattr(settings, "disk_reject_uploads_threshold_pct", 0)
+    quota.reset_disk_cache()
+    yield
+    quota.reset_disk_cache()

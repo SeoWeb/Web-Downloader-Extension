@@ -47,6 +47,10 @@ class Settings(BaseSettings):
 
     # Resource guards
     disk_cleanup_threshold_pct: int = 80
+    # Global disk guard: at/above this storage-volume usage, new sessions
+    # and uploads are refused with 507 instead of evicting other tenants'
+    # data. 0 disables the guard.
+    disk_reject_uploads_threshold_pct: int = 95
     docker_mem_limit: str = "1g"
 
     # Cleanup
@@ -61,14 +65,20 @@ class Settings(BaseSettings):
     archive_ca_cert: str = ""
     archive_client_key: str = ""
     archive_client_cert: str = ""
+    # mTLS is mandatory whenever a gRPC service address is configured: a
+    # missing/partial cert set is a startup error (no silent plaintext
+    # fallback). Only an explicit local-dev opt-in allows an insecure
+    # channel. NEVER set this in production.
+    grpc_allow_insecure: bool = False
     # Asset-count cap for cloud push — parity with the gateway's REST ingest
     # MAX_INGEST_ASSETS default (equal defaults carry the parity; the two
     # caps live in different processes with different config systems).
     cloud_max_assets: int = 200
 
     # PagePocket auth service (cloud identity binding, cloud/link)
-    # Sane default matches the compose service name on the internal network.
-    auth_service_addr: str = "auth-service:50051"
+    # Empty = binding disabled. docker-compose.yml sets AUTH_SERVICE_ADDR to
+    # the compose service name (auth-service:50051) explicitly.
+    auth_service_addr: str = ""
     auth_ca_cert: str = ""
     auth_client_key: str = ""
     auth_client_cert: str = ""
@@ -102,6 +112,17 @@ class Settings(BaseSettings):
     # ``cloud_max_assets`` (which stays cloud-push-only).
     max_resources_per_session: int = 10000
 
+    # Request body caps, enforced by BodySizeLimitMiddleware before any
+    # handler runs (Content-Length check + streamed byte count for chunked
+    # bodies). Multipart resource uploads stream to disk, so their cap is
+    # generous; every other endpoint parses JSON fully in memory.
+    max_upload_body_mb: int = 512
+    max_json_body_mb: int = 48
+    # Absolute ceiling for one HTML chunk regardless of the percentage
+    # rule below (25% of a 1000 MB session was a 250 MB in-memory JSON
+    # string). Must stay below max_json_body_mb (JSON escaping overhead).
+    max_html_chunk_size_cap_mb: int = 32
+
     model_config = {
         "env_file": ".env",
         "env_file_encoding": "utf-8",
@@ -109,8 +130,13 @@ class Settings(BaseSettings):
 
     @property
     def max_html_chunk_size_mb(self) -> int:
-        """Maximum HTML chunk size in MB (25% of max session size)."""
-        return max(1, self.max_session_size_mb * self.max_html_chunk_size_pct // 100)
+        """Maximum HTML chunk size in MB.
+
+        ``max_html_chunk_size_pct`` of the session size, capped at
+        ``max_html_chunk_size_cap_mb``.
+        """
+        pct_based = self.max_session_size_mb * self.max_html_chunk_size_pct // 100
+        return max(1, min(pct_based, self.max_html_chunk_size_cap_mb))
 
 
 settings = Settings()

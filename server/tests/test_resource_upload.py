@@ -160,6 +160,8 @@ class TestAccurateQuotaMeasurement:
             _scalar_one(_mock_session(session_id, client_id)),  # session lookup
             _scalar(existing_bytes),                            # budget round-trip
             _scalar_one(None),                                  # dedup → no match
+            MagicMock(),                    # session row lock (quota)
+            _scalar(0),                     # locked budget re-measure
             MagicMock(),                                        # total_size UPDATE
         )
 
@@ -374,6 +376,8 @@ class TestPostWriteSizeCheck:
             _scalar_one(_mock_session(session_id, client_id)),  # session
             _scalar(1 * 1024 * 1024),                           # post-write size (passes)
             _scalar_one(None),                                   # dedup → no match
+            MagicMock(),                    # session row lock (quota)
+            _scalar(0),                     # locked budget re-measure
             MagicMock(),                                        # counter UPDATE (Round 9)
         )
 
@@ -708,6 +712,8 @@ class TestGzipBombGuard:
             _scalar_one(_mock_session(session_id, client_id)),  # session lookup
             _scalar(0),                                          # session size query
             _scalar_one(None),                                   # dedup → no match
+            MagicMock(),                    # session row lock (quota)
+            _scalar(0),                     # locked budget re-measure
             MagicMock(),                                        # counter UPDATE (Round 9)
         )
 
@@ -995,7 +1001,10 @@ class TestResourceCommitBeforeRespond:
 
         async with factory() as db:
             db.commit = AsyncMock(
-                side_effect=RuntimeError("pool exhausted (simulated D2 commit failure)")
+                side_effect=[
+                    None,  # quota-lock snapshot reset (lock_session_for_quota)
+                    RuntimeError("pool exhausted (simulated D2 commit failure)"),
+                ]
             )
             # Wrap (not replace) the real rollback so the discipline is both
             # asserted AND performed.
@@ -1128,7 +1137,10 @@ class TestFilenameMapCommitBeforeRespond:
                 select(Client).where(Client.id == "client-map-d2-fail")
             )).scalar_one()
             db.commit = AsyncMock(
-                side_effect=RuntimeError("deadlock (simulated D2 commit failure)")
+                side_effect=[
+                    None,  # quota-lock snapshot reset (lock_session_for_quota)
+                    RuntimeError("deadlock (simulated D2 commit failure)"),
+                ]
             )
             real_rollback = db.rollback
             db.rollback = AsyncMock(side_effect=real_rollback)

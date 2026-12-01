@@ -14,6 +14,7 @@ from sqlalchemy import func as sa_func
 from sqlalchemy import select
 from sqlalchemy import text as sa_text
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_client, require_session_owner
@@ -23,6 +24,7 @@ from app.models.client import Client
 from app.models.html_chunk import HtmlChunk, PageType
 from app.models.resource import Resource
 from app.models.session import Session, SessionStatus
+from app.services.quota import ensure_disk_capacity, lock_session_for_quota
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +99,9 @@ async def upload_html_chunk(
     Duplicates are detected by content hash + scrollIndex.
     Chunks are stored in subdirectories by pageUrl hash.
     """
+    # Global disk guard (507) — see app/services/quota.py.
+    ensure_disk_capacity()
+
     # Get and validate session
     stmt = select(Session).where(Session.id == session_id)
     result = await db.execute(stmt)
@@ -149,6 +154,12 @@ async def upload_html_chunk(
     else:
         page_url_hash = "main"
 
+    # Quota race fix: serialize this session's accounting. The session row
+    # lock is held until the commit below, so the dedup/conflict lookups and
+    # the size measurement that follow see every previously committed
+    # upload (see app/services/quota.py for the InnoDB read-view detail).
+    await lock_session_for_quota(db, session_id)
+
     # Check for duplicate chunk (same session + page + scroll_index + content).
     # first() (not scalar_one_or_none) tolerates legacy duplicate rows from
     # the pre-D4 overwrite bug without a MultipleResultsFound 500.
@@ -178,7 +189,11 @@ async def upload_html_chunk(
     # Exact retransmissions already returned via the dedup branch above,
     # so anything found here has a different content hash.  Runs BEFORE
     # the session-size pre-check so replacement is determined before
-    # charging (D4).
+    # charging (D4).  The (session, page, scroll index) uniqueness is
+    # enforced by the uq_html_chunks_page_scroll constraint (migration
+    # 010): a concurrent insert that slips past this check fails with
+    # IntegrityError below and is answered as a conflict, never as a
+    # second row.
     conflict_stmt = select(HtmlChunk).where(
         HtmlChunk.session_id == session_id,
         HtmlChunk.page_url_hash == page_url_hash,
@@ -188,13 +203,10 @@ async def upload_html_chunk(
     superseded_chunks = conflict_result.scalars().all()
     replace_mode = bool(superseded_chunks)
 
-    # Check cumulative session size limit — use aggregate queries to
-    # avoid locking the session row (prevents deadlocks with concurrent
-    # resource uploads). Sum both resources and html_chunks.  A replace
-    # upload is charged its NET GROWTH (new size − superseded size, D4):
-    # the superseded bytes are deleted in this same transaction, so
-    # counting them alongside the full new chunk double-charged the
-    # replacement and falsely rejected legitimate replaces near the limit.
+    # Check cumulative session size limit (resources + html_chunks),
+    # measured under the session row lock.  A replace upload is charged
+    # its NET GROWTH (new size − superseded size, D4): the superseded bytes
+    # are deleted in this same transaction.
     current_total_result = await db.execute(
         sa_text(
             "SELECT "
@@ -223,33 +235,16 @@ async def upload_html_chunk(
             },
         )
 
-    # Store chunk file on disk.  The content is written to a temp file and
-    # atomically moved into place with os.replace (D4/D10): readers never
-    # observe a missing or partially written chunk file, and in replace
-    # mode the superseded content is swapped out without a gap.  aiofiles
-    # keeps the write off the event loop (D10).
     session_dir = os.path.join(settings.storage_root, session_id)
     chunks_dir = os.path.join(
         session_dir, "chunks", page_type.value, page_url_hash
     )
-    os.makedirs(chunks_dir, exist_ok=True)
     chunk_filename = f"{body.scrollIndex}.html"
     storage_path = os.path.join(chunks_dir, chunk_filename)
-    temp_path = f"{storage_path}.tmp-{uuid.uuid4().hex[:12]}"
 
-    try:
-        async with aiofiles.open(temp_path, "w", encoding="utf-8") as f:
-            await f.write(body.html)
-        await asyncio.to_thread(os.replace, temp_path, storage_path)
-    except OSError:
-        # Best-effort temp cleanup; the final path either still holds the
-        # superseded content (replace raced a failure) or never existed.
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        raise
-
+    # Row first, file second: the DB insert (with the unique constraint)
+    # decides which concurrent writer owns this (page, scroll index) BEFORE
+    # anything touches the shared chunk file path.
     if replace_mode:
         # D4: delete the superseded rows in the SAME transaction that
         # inserts the replacement.  The html_chunks counter is NOT
@@ -260,7 +255,6 @@ async def upload_html_chunk(
             )
         )
 
-    # Create chunk record
     chunk = HtmlChunk(
         session_id=session_id,
         page_type=page_type,
@@ -272,69 +266,65 @@ async def upload_html_chunk(
         size=chunk_size,
     )
     db.add(chunk)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # A concurrent upload won the (session, page, scroll index) slot.
+        await db.rollback()
+        dedup_result = await db.execute(dedup_stmt)
+        existing_chunk = dedup_result.scalars().first()
+        if existing_chunk:
+            chunk_count, total_size = await _aggregate_counts(db, session_id)
+            return HtmlChunkResponse(
+                chunk_id=existing_chunk.id,
+                chunk_count=chunk_count,
+                total_size=total_size,
+                deduplicated=True,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "chunk_conflict",
+                "message": "A concurrent upload for this page and scroll index "
+                "is in progress; retry the upload.",
+                "api_version": "v1",
+            },
+        )
 
     if not replace_mode:
-        # Round 9 counter fix: restore the stored sessions.html_chunks counter.
-        # The deadlock fix removed ALL per-upload counter updates, but unlike
-        # resources_received (reconciled once at finalize) this column was never
-        # written again anywhere — so create/list responses (which read the
-        # stored column) reported 0 even with chunks stored, including the very
-        # first "main" skeleton chunk (pageType "main" / page_url_hash "main",
-        # scrollIndex 0). Every non-duplicate chunk — main skeleton, appends,
-        # linked pages — now increments the column atomically server-side (Core
-        # UPDATE, same pattern as the finalize guarded transition); the /status
-        # endpoint's live COUNT remains the authoritative in-flight view.
+        # Round 9 counter fix: every non-duplicate chunk increments the
+        # stored sessions.html_chunks column atomically server-side (Core
+        # UPDATE); the /status endpoint's live COUNT remains the
+        # authoritative in-flight view.
         await db.execute(
             sa_update(Session)
             .where(Session.id == session_id)
             .values(html_chunks=Session.html_chunks + 1)
         )
 
-    # Register the chunk with the in-memory HTML merger service so that
-    # the assembly pipeline can find it without relying on disk-based
-    # job loading.  The first chunk initializes the skeleton; subsequent
-    # chunks are registered as incremental body content.  In replace mode
-    # ONLY the new content is registered (7.3): the superseded
-    # registration is swapped by replace_chunk, never double-registered —
-    # except when the replaced index IS the skeleton source (D3): the
-    # first chunk becomes the skeleton and is never registered as a
-    # chunk, so the swap would append it while the skeleton kept the old
-    # content (first scroll emitted twice).  That case REGENERATES the
-    # skeleton instead, for fresh and disk-reloaded jobs alike.
-    from app.services.html_merger import html_merger_service
-    job = html_merger_service.get_or_create_job(
-        session_id=session_id,
-        page_url_hash=page_url_hash,
-        page_type=body.pageType,
-        page_url=body.pageUrl,
-    )
-    skeleton_source_replace = (
-        replace_mode
-        and job.initialized
-        and body.scrollIndex == job.skeleton_source_scroll_index
-    )
-    if not job.initialized or skeleton_source_replace:
-        html_merger_service.initialize_skeleton(
-            job, body.html, scroll_index=body.scrollIndex
-        )
-    elif replace_mode:
-        html_merger_service.replace_chunk(
-            job,
-            content_hash,
-            body.scrollIndex,
-            storage_path,
-            size_delta=chunk_size - sum(int(c.size) for c in superseded_chunks),
-        )
-    else:
-        # Skip duplicate chunks (same content hash + scroll index)
-        if not html_merger_service.is_duplicate_chunk(job, content_hash, body.scrollIndex):
-            html_merger_service.register_chunk(job, content_hash, body.scrollIndex, storage_path, chunk_size)
+    # Store chunk file on disk.  The content is written to a temp file and
+    # atomically moved into place with os.replace (D4/D10): readers never
+    # observe a missing or partially written chunk file, and in replace
+    # mode the superseded content is swapped out without a gap.  aiofiles
+    # keeps the write off the event loop (D10).
+    temp_path = f"{storage_path}.tmp-{uuid.uuid4().hex[:12]}"
+    try:
+        os.makedirs(chunks_dir, exist_ok=True)
+        async with aiofiles.open(temp_path, "w", encoding="utf-8") as f:
+            await f.write(body.html)
+        await asyncio.to_thread(os.replace, temp_path, storage_path)
+    except OSError:
+        # Best-effort temp cleanup; the final path either still holds the
+        # superseded content or never existed.  The row is rolled back.
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        await db.rollback()
+        raise
 
-    # D2 — commit BEFORE the success response.  get_db()'s teardown commit
-    # runs after the response has been sent (FastAPI >= 0.106), so a
-    # teardown-time failure (pool exhaustion, deadlock, MySQL restart)
-    # would tell the client "200" while the row + counter rolled back.
+    # D2 — commit BEFORE the success response (get_db()'s teardown commit
+    # runs after the response has been sent).
     try:
         await db.commit()
     except Exception:
@@ -352,7 +342,59 @@ async def upload_html_chunk(
                 "Failed to remove chunk file after commit failure: %s",
                 storage_path,
             )
+        # In-memory merger state was never touched (it is only mutated
+        # after a successful commit), but drop the session's jobs anyway:
+        # the file on disk changed, and the disk reload is authoritative.
+        from app.services.html_merger import html_merger_service
+        html_merger_service.remove_session_jobs(session_id)
         raise
+
+    # Register the chunk with the in-memory HTML merger service ONLY after
+    # the commit succeeded, so a failed commit can never leave in-memory
+    # state describing a chunk the database does not have.  The first
+    # chunk initializes the skeleton; subsequent chunks are registered as
+    # incremental body content.  In replace mode ONLY the new content is
+    # registered (7.3): the superseded registration is swapped by
+    # replace_chunk — except when the replaced index IS the skeleton source
+    # (D3), which REGENERATES the skeleton instead.
+    from app.services.html_merger import html_merger_service
+    try:
+        job = html_merger_service.get_or_create_job(
+            session_id=session_id,
+            page_url_hash=page_url_hash,
+            page_type=body.pageType,
+            page_url=body.pageUrl,
+        )
+        skeleton_source_replace = (
+            replace_mode
+            and job.initialized
+            and body.scrollIndex == job.skeleton_source_scroll_index
+        )
+        if not job.initialized or skeleton_source_replace:
+            html_merger_service.initialize_skeleton(
+                job, body.html, scroll_index=body.scrollIndex
+            )
+        elif replace_mode:
+            html_merger_service.replace_chunk(
+                job,
+                content_hash,
+                body.scrollIndex,
+                storage_path,
+                size_delta=chunk_size - superseded_size,
+            )
+        else:
+            # Skip duplicate chunks (same content hash + scroll index)
+            if not html_merger_service.is_duplicate_chunk(job, content_hash, body.scrollIndex):
+                html_merger_service.register_chunk(job, content_hash, body.scrollIndex, storage_path, chunk_size)
+    except Exception:
+        # The chunk is committed and on disk; the in-memory job may be
+        # inconsistent.  Drop the session's jobs so assembly reloads them
+        # from disk (merge_session's fallback) instead of failing the upload.
+        logger.exception(
+            "Merger registration failed after commit; session %s will be "
+            "reloaded from disk at assembly", session_id,
+        )
+        html_merger_service.remove_session_jobs(session_id)
 
     # Post-commit: remove superseded chunk files that lived at a different
     # path than the replaced one (e.g. rows written under an older storage

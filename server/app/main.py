@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.logging_config import configure_logging
+from app.middleware.body_limit import BodySizeLimitMiddleware
 from app.middleware.request_filter import RequestFilterMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 
@@ -73,6 +74,10 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# Request body cap — 413 before any handler buffers an oversized body.
+# Added first so it sits INSIDE CORS (its 413 still carries CORS headers).
+app.add_middleware(BodySizeLimitMiddleware)
 
 # CORS middleware - allow chrome-extension:// origins via regex
 # (allow_origins treats entries as exact strings, not glob patterns,

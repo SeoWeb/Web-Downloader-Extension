@@ -194,6 +194,18 @@ class HtmlMergerService:
         key = self._job_key(session_id, page_url_hash)
         self._jobs.pop(key, None)
 
+    def remove_session_jobs(self, session_id: str) -> int:
+        """Drop every in-memory job of a session (forces disk reload).
+
+        ``merge_session`` falls back to ``_load_jobs_from_disk`` only when
+        NO in-memory job exists for the session, so a possibly inconsistent
+        job must be dropped together with its siblings.
+        """
+        keys = [k for k, j in self._jobs.items() if j.session_id == session_id]
+        for key in keys:
+            self._jobs.pop(key, None)
+        return len(keys)
+
     def evict_stale_jobs(self, max_age_seconds: float) -> int:
         """Remove assembly jobs idle longer than ``max_age_seconds`` (D9).
 

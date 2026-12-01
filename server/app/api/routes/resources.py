@@ -35,6 +35,8 @@ from app.db.database import get_db
 from app.models.client import Client
 from app.models.resource import Resource
 from app.models.session import Session, SessionStatus
+from app.services.path_safety import is_safe_relative_path, sanitize_archive_path
+from app.services.quota import ensure_disk_capacity, lock_session_for_quota
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +205,10 @@ async def upload_resource(
             },
             headers={"Retry-After": str(math.ceil(retry_after))},
         )
+
+    # Global disk guard: refuse new bytes (507) instead of letting the
+    # cleanup pass evict other tenants' data to make room.
+    ensure_disk_capacity()
 
     # Get and validate session
     stmt = select(Session).where(Session.id == session_id)
@@ -478,15 +484,48 @@ async def upload_resource(
                 deduplicated=True,
             )
 
-        # Sanitize local path to prevent path traversal
-        # Use PurePosixPath to validate no '..' components remain after normalization
-        from pathlib import PurePosixPath
+        # Sanitize local path to prevent path traversal: backslashes are
+        # normalized to "/" BEFORE normalization (a "..\\..\\x" path is
+        # traversal for Windows extractors), drive letters / NUL are
+        # rejected, and any remaining ".." falls back to the basename.
+        safe_path = sanitize_archive_path(path) or "unnamed_resource"
 
-        safe_path = os.path.normpath(path).lstrip("/.")
-        posix = PurePosixPath(safe_path)
-        if ".." in posix.parts or posix.is_absolute():
-            # Path traversal detected — use only the filename component to prevent escape
-            safe_path = posix.name if posix.name and posix.name != "." else "unnamed_resource"
+        # Quota race fix: the budget measured above is only a fast-path
+        # pre-check — two concurrent uploads could both pass it. Take the
+        # session row lock and re-measure authoritatively; the lock is held
+        # until the commit below, so the next upload measures after this
+        # row (and its bytes) are committed.
+        await lock_session_for_quota(db, session_id)
+        locked_budget = (await db.execute(
+            sa_text(_SESSION_BUDGET_QUERY),
+            {"sid": session_id, "url_hash": url_hash, "cap": count_cap},
+        )).scalar()
+        if locked_budget == -1:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={
+                    "error": "resources_count_exceeded",
+                    "message": (
+                        "Session already holds the maximum of "
+                        f"{count_cap} resources"
+                    ),
+                    "max_resources": count_cap,
+                    "api_version": "v1",
+                },
+            )
+        locked_total = int(locked_budget or 0)
+        if locked_total + original_size > max_session_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={
+                    "error": "session_size_exceeded",
+                    "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",
+                    "current_size": locked_total,
+                    "upload_size": original_size,
+                    "max_size": max_session_bytes,
+                    "api_version": "v1",
+                },
+            )
 
         # Create resource record
         resource = Resource(
@@ -612,13 +651,52 @@ async def upload_filename_map(
             },
         )
 
+    # Arbitrary-file-read fix: map VALUES become paths under the session's
+    # resources directory (single-file inlining, CSS inlining) and ZIP
+    # references. Reject anything that is not a plain relative POSIX path —
+    # absolute paths, ".." components, backslashes, NUL/control characters,
+    # drive letters — before touching session state.
+    invalid = [
+        k for k, v in body.map.items() if not is_safe_relative_path(v)
+    ]
+    if invalid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": "invalid_filename_map",
+                "message": "Filename map values must be relative paths without "
+                "'..' components, backslashes, drive letters or control characters",
+                "invalid_count": len(invalid),
+                "api_version": "v1",
+            },
+        )
+
+    # Lock the session row so concurrent map uploads merge serially (the
+    # cap below is enforced on the MERGED map; without the lock two
+    # concurrent requests could each pass the cap on a stale base and the
+    # last writer would also silently drop the other's entries).
+    await lock_session_for_quota(db, session_id)
+    await db.refresh(session, attribute_names=["filename_map", "status"])
+    if session.status not in (SessionStatus.SCRAPING, SessionStatus.UPLOADING):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "invalid_status",
+                "message": "Cannot upload filename map when session is not in scraping or uploading status",
+                "api_version": "v1",
+            },
+        )
+
     # D7 (6.3) — reject oversized maps BEFORE mutating the session: the
     # serialized JSON byte size and the entry count are both capped so an
     # unbounded request body cannot become a one-request memory spike or a
-    # bloated JSON column. Checked on the incoming map, so a rejected
-    # request leaves the stored session state untouched.
-    map_bytes = len(json.dumps(body.map).encode("utf-8"))
-    map_entries = len(body.map)
+    # bloated JSON column. Checked on the MERGED result (existing + incoming)
+    # — checking only the incoming map let repeated uploads grow the stored
+    # column without bound — so a rejected request leaves the stored
+    # session state untouched.
+    merged_candidate = {**(session.filename_map or {}), **body.map}
+    map_bytes = len(json.dumps(merged_candidate).encode("utf-8"))
+    map_entries = len(merged_candidate)
     if (
         map_bytes > settings.max_filename_map_bytes
         or map_entries > settings.max_filename_map_entries
@@ -642,7 +720,7 @@ async def upload_filename_map(
     # tracking: the attribute is not marked dirty, flush() emits no UPDATE,
     # and the merge silently never commits. Assigning a NEW dict gives the
     # attribute a fresh identity so the ORM detects and persists the change.
-    session.filename_map = {**(session.filename_map or {}), **body.map}
+    session.filename_map = merged_candidate
     merged_map = session.filename_map
 
     # D2 (2.3) — commit BEFORE the success response. get_db()'s teardown

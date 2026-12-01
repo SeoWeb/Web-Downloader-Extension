@@ -2,7 +2,8 @@
 
 Verifies a PagePocket access token via ``AuthService.Verify`` and returns
 the bound user id + plan. Mirrors ``archive_client.py`` for channel/mTLS
-setup: env-configured cert paths, optional plaintext fallback for local dev.
+setup: cert paths from app.config.settings, mTLS mandatory (plaintext only
+with the explicit GRPC_ALLOW_INSECURE dev opt-in).
 
 Contract note (harden-backend-security-and-ops 2.2/D9): ``VerifyResponse``
 gains additive ``plan`` (and owner) fields. The generated stubs in
@@ -14,6 +15,9 @@ plan=None instead of failing the binding.
 import logging
 import os
 from dataclasses import dataclass
+
+from app.config import settings
+from app.services.grpc_tls import make_channel, validate_tls_config
 
 logger = logging.getLogger(__name__)
 
@@ -32,39 +36,12 @@ class VerifyResult:
     error: str | None = None
 
 
-def _build_credentials():
-    """Build mTLS channel credentials from env-configured cert paths."""
-    import grpc
-
-    ca_path = os.environ.get("AUTH_CA_CERT", "")
-    key_path = os.environ.get("AUTH_CLIENT_KEY", "")
-    cert_path = os.environ.get("AUTH_CLIENT_CERT", "")
-
-    if not all(os.path.isfile(p) for p in (ca_path, key_path, cert_path)):
-        return None
-
-    with open(ca_path, "rb") as f:
-        root_certificates = f.read()
-    with open(key_path, "rb") as f:
-        private_key = f.read()
-    with open(cert_path, "rb") as f:
-        certificate_chain = f.read()
-
-    return grpc.ssl_channel_credentials(
-        root_certificates=root_certificates,
-        private_key=private_key,
-        certificate_chain=certificate_chain,
-    )
-
-
 def _get_stub():
     global _channel, _stub
     if _stub is not None:
         return _stub
 
     import sys
-
-    import grpc
 
     # Resolve proto_generated directory:
     # 1. PROTO_DIR env var (explicit, used in Docker)
@@ -77,20 +54,23 @@ def _get_stub():
 
     import auth_pb2_grpc
 
-    addr = os.environ.get("AUTH_SERVICE_ADDR", "")
+    addr = settings.auth_service_addr
     if not addr:
         return None
 
-    credentials = _build_credentials()
     options = [
         ("grpc.max_receive_message_length", 64 * 1024 * 1024),
         ("grpc.max_send_message_length", 64 * 1024 * 1024),
     ]
-    if credentials is not None:
-        channel = grpc.secure_channel(addr, credentials, options=options)
-    else:
-        # Fallback to plaintext for local dev (when certs are not configured)
-        channel = grpc.insecure_channel(addr, options=options)
+    # mTLS mandatory; plaintext only with the explicit GRPC_ALLOW_INSECURE
+    # dev opt-in (no silent fallback).
+    channel = make_channel(
+        "auth-service", addr,
+        settings.auth_ca_cert, settings.auth_client_key, settings.auth_client_cert,
+        options,
+    )
+    if channel is None:
+        return None
     _channel = channel
     _stub = auth_pb2_grpc.AuthServiceStub(channel)
     return _stub
@@ -133,32 +113,20 @@ def verify_token(token: str) -> VerifyResult:
 
 def is_configured() -> bool:
     """Check if auth service is configured (addr set)."""
-    return bool(os.environ.get("AUTH_SERVICE_ADDR", ""))
+    return bool(settings.auth_service_addr)
 
 
 def validate_config() -> list[str]:
-    """Validate auth service config. Returns list of warnings.
+    """Validate auth service config (startup gate). Returns errors.
 
-    mTLS certs are optional — plaintext mode is allowed for local dev.
-    Only file-existence checks are errors (when cert env vars ARE set).
+    When AUTH_SERVICE_ADDR is set, the full mTLS cert set is mandatory
+    unless GRPC_ALLOW_INSECURE=true (local dev only).
     """
-    errors = []
-    if not is_configured():
-        return errors  # Not configured is fine (binding is optional)
-
-    cert_env = {
-        "AUTH_CA_CERT": os.environ.get("AUTH_CA_CERT", ""),
-        "AUTH_CLIENT_KEY": os.environ.get("AUTH_CLIENT_KEY", ""),
-        "AUTH_CLIENT_CERT": os.environ.get("AUTH_CLIENT_CERT", ""),
-    }
-    any_cert_set = any(v for v in cert_env.values())
-
-    if any_cert_set:
-        # If any cert is provided, all three must be present and valid
-        for env_var, path in cert_env.items():
-            if not path:
-                errors.append(f"{env_var} is required when other cert paths are set")
-            elif not os.path.isfile(path):
-                errors.append(f"{env_var}={path} does not exist or is not readable")
-
-    return errors
+    return validate_tls_config(
+        "auth-service",
+        settings.auth_service_addr,
+        settings.auth_ca_cert,
+        settings.auth_client_key,
+        settings.auth_client_cert,
+        "AUTH",
+    )

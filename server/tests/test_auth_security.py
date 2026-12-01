@@ -16,6 +16,7 @@ Route/cleanup tests run against a real SQLite database (see conftest).
 """
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -82,33 +83,27 @@ class TestApiKeyHashing:
             row = (await db.execute(
                 select(Client).where(Client.id == response.client_id)
             )).scalar_one()
-        assert response.api_key == row.api_key  # plaintext kept until rotated
+        # Hash-only at rest: the plaintext key is never stored (migration 009).
+        assert row.api_key is None
         assert row.api_key_hash == Client.hash_key(response.api_key)
 
     @pytest.mark.asyncio
-    async def test_legacy_plaintext_key_works_and_gets_hashed(self, sqlite_db):
-        """A legacy plaintext-only row authenticates and the hash column is
-        populated lazily (7.5 migration path)."""
+    async def test_plaintext_only_row_no_longer_authenticates(self, sqlite_db):
+        """The plaintext lookup fallback is removed: a (pre-migration-009)
+        plaintext-only row cannot authenticate and gains no hash."""
         from app.api.dependencies import authenticate_client
 
         _engine, factory = sqlite_db
         await _seed(factory, Client(id="legacy", api_key="legacy-plain-key"))
 
         async with factory() as db:
-            client = await authenticate_client(db, "legacy-plain-key")
-            assert client is not None
-            assert client.id == "legacy"
-            assert client.api_key_hash == Client.hash_key("legacy-plain-key")
-            # last_auth_at touched for orphan cleanup (6.4)
-            assert client.last_auth_at is not None
-            await db.commit()
+            assert await authenticate_client(db, "legacy-plain-key") is None
 
-        # Persisted
         async with factory() as db:
             row = (await db.execute(
                 select(Client).where(Client.id == "legacy")
             )).scalar_one()
-        assert row.api_key_hash == Client.hash_key("legacy-plain-key")
+        assert row.api_key_hash is None
 
     @pytest.mark.asyncio
     async def test_hash_lookup_works_without_matching_plaintext(self, sqlite_db):
@@ -475,7 +470,7 @@ class TestDedupRegistrationBudget:
         _engine, factory = sqlite_db
         await _seed(factory, Client(
             id="dup-client",
-            api_key="dup-key",
+            api_key_hash=Client.hash_key("dup-key"),
             extension_instance_id=self.DUP_INSTANCE_ID,
         ))
         sentinel = _instance_sentinel()
@@ -672,7 +667,7 @@ class TestProofOfPossessionRegistration:
     def _seed_client(self, **kwargs) -> Client:
         params = {
             "id": "pop-client",
-            "api_key": "pop-key",
+            "api_key_hash": Client.hash_key("pop-key"),
             "extension_instance_id": self.INSTANCE_ID,
         }
         params.update(kwargs)
@@ -841,35 +836,144 @@ class TestProofOfPossessionRegistration:
         assert len(rows) == 1, "rejection must not create a row"
 
     @pytest.mark.asyncio
-    async def test_legacy_plaintext_row_reunlock_migrates_hash(self, sqlite_db):
-        """A legacy plaintext-only row re-unlocks via the plaintext fallback
-        and its hash column is populated lazily (same migration as auth)."""
+    async def test_plaintext_only_row_cannot_be_reunlocked(self, sqlite_db):
+        """With the plaintext fallback removed, a row without a hash cannot
+        be proven: re-registration is 401 and no key is disclosed."""
+        from app.api.routes.auth import RegisterRequest, register
+
+        _engine, factory = sqlite_db
+        await _seed(factory, self._seed_client(
+            api_key="pop-key", api_key_hash=None,
+        ))
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("app.api.routes.auth.registration_limiter.is_allowed",
+                       lambda key: (True, 0))
+            async with factory() as db:
+                with pytest.raises(HTTPException) as exc:
+                    await register(
+                        _make_request(headers={"X-API-Key": "pop-key"}),
+                        body=RegisterRequest(client_id=self.INSTANCE_ID),
+                        db=db,
+                    )
+        assert exc.value.status_code == 401
+        assert "pop-key" not in str(exc.value.detail)
+
+    @pytest.mark.asyncio
+    async def test_reunlock_response_echoes_presented_key_only(self, sqlite_db):
+        """The 200 re-unlock returns the key the caller presented (the
+        plaintext is not stored), never anything read from the row."""
         from fastapi import Response
 
         from app.api.routes.auth import RegisterRequest, register
 
         _engine, factory = sqlite_db
-        await _seed(factory, self._seed_client())  # no api_key_hash
+        await _seed(factory, self._seed_client())
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr("app.api.routes.auth.registration_limiter.is_allowed",
                        lambda key: (True, 0))
             async with factory() as db:
                 route_response = Response()
-                await register(
+                resp = await register(
                     _make_request(headers={"X-API-Key": "pop-key"}),
                     body=RegisterRequest(client_id=self.INSTANCE_ID),
                     db=db,
                     response=route_response,
                 )
-                await db.commit()
-
         assert route_response.status_code == 200
+        assert resp.api_key == "pop-key"
+        assert resp.client_id == "pop-client"
+
+
+class TestRegisterValidationAndRace:
+    """fix-key-leak-and-key-replay: 422 for malformed ids before any limiter
+    bucket, commit-before-201, and the unique-constraint race → 409."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_id", ["", "   ", "x" * 256, "ext-\x00-1", "ext\n1"])
+    async def test_malformed_client_id_422_without_limiter(self, sqlite_db, bad_id):
+        from app.api.routes.auth import RegisterRequest, register
+
+        _engine, factory = sqlite_db
+        ip_calls, inst_calls = [], []
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("app.api.routes.auth.registration_limiter.is_allowed",
+                       lambda key: ip_calls.append(key) or (True, 0))
+            mp.setattr("app.api.routes.auth.registration_instance_limiter.is_allowed",
+                       lambda key: inst_calls.append(key) or (True, 0))
+            async with factory() as db:
+                with pytest.raises(HTTPException) as exc:
+                    await register(
+                        _make_request(), body=RegisterRequest(client_id=bad_id), db=db,
+                    )
+        assert exc.value.status_code == 422
+        assert inst_calls == [] and ip_calls == []
+        async with factory() as db:
+            assert (await db.execute(select(Client))).scalars().all() == []
+
+    @pytest.mark.asyncio
+    async def test_legacy_format_id_registers_and_commits(self, sqlite_db):
+        """Legacy ext-<ts>-<rand> ids still get 201, and the row is committed
+        by the handler itself (visible without any caller commit)."""
+        from app.api.routes.auth import RegisterRequest, register
+
+        _engine, factory = sqlite_db
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("app.api.routes.auth.registration_limiter.is_allowed",
+                       lambda key: (True, 0))
+            mp.setattr("app.api.routes.auth.registration_instance_limiter.is_allowed",
+                       lambda key: (True, 0))
+            async with factory() as db:
+                resp = await register(
+                    _make_request(),
+                    body=RegisterRequest(client_id="ext-1730000000000-ab12cd34"),
+                    db=db,
+                )
         async with factory() as db:
             row = (await db.execute(
-                select(Client).where(Client.id == "pop-client")
+                select(Client).where(Client.id == resp.client_id)
             )).scalar_one()
-        assert row.api_key_hash == Client.hash_key("pop-key")
+        assert row.api_key_hash == Client.hash_key(resp.api_key)
+
+    @pytest.mark.asyncio
+    async def test_concurrent_same_id_race_loser_gets_409(self, sqlite_db):
+        """Both requests pass the existence check; the loser's insert hits
+        the unique index → 409 reauth_required (no 500, no key)."""
+        from app.api.routes.auth import RegisterRequest, register
+
+        _engine, factory = sqlite_db
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("app.api.routes.auth.registration_limiter.is_allowed",
+                       lambda key: (True, 0))
+            mp.setattr("app.api.routes.auth.registration_instance_limiter.is_allowed",
+                       lambda key: (True, 0))
+            async with factory() as db_a, factory() as db_b:
+                # Simulate the race: B's existence lookup ran before A
+                # committed — force B's lookup to miss.
+                orig_execute = db_b.execute
+
+                async def _miss_first(stmt, *a, **kw):
+                    db_b.execute = orig_execute
+                    result = MagicMock()
+                    result.scalar_one_or_none.return_value = None
+                    return result
+
+                db_b.execute = _miss_first
+                winner = await register(
+                    _make_request(), body=RegisterRequest(client_id="race-id"), db=db_a,
+                )
+                with pytest.raises(HTTPException) as exc:
+                    await register(
+                        _make_request(), body=RegisterRequest(client_id="race-id"), db=db_b,
+                    )
+        assert winner.api_key
+        assert exc.value.status_code == 409
+        assert exc.value.detail["error"] == "reauth_required"
+        assert "api_key" not in exc.value.detail
+        async with factory() as db:
+            rows = (await db.execute(select(Client))).scalars().all()
+        assert len(rows) == 1
 
 
 class TestRegistrationLimiterCoverage:
@@ -883,7 +987,7 @@ class TestRegistrationLimiterCoverage:
     async def _seed_registered(self, factory):
         await _seed(factory, Client(
             id="lim-client",
-            api_key="lim-key",
+            api_key_hash=Client.hash_key("lim-key"),
             extension_instance_id=self.INSTANCE_ID,
         ))
 

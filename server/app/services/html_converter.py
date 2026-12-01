@@ -31,6 +31,8 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup, Tag
 from bs4.element import Script, Stylesheet
 
+from app.services.path_safety import confine_path
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -1556,14 +1558,33 @@ def _resolve_local_path(
      run first and stay verbatim.
     """
 
+    # Confinement (arbitrary-file-read fix): every candidate is resolved
+    # with realpath and must stay inside this session's directory —
+    # client-controlled filename-map values and HTML references such as
+    # "/etc/passwd" or "../../x" would otherwise escape via os.path.join.
+    session_dir = os.path.join(storage_root, session_id)
+    resources_dir = os.path.join(session_dir, "resources")
+
+    def _confined_storage(disk_path: str | None) -> str | None:
+        if not disk_path:
+            return None
+        confined = confine_path(session_dir, disk_path)
+        if confined and os.path.isfile(confined):
+            return confined
+        return None
+
     def _resolve_logical(logical: str) -> Optional[str]:
         """Resolve a local_path (map key/value) to a disk path."""
         if local_path_to_storage:
-            disk_path = local_path_to_storage.get(logical)
-            if disk_path and os.path.isfile(disk_path):
+            disk_path = _confined_storage(local_path_to_storage.get(logical))
+            if disk_path:
                 return disk_path
-        full_path = os.path.join(storage_root, session_id, "resources", logical)
-        if os.path.isfile(full_path):
+        if not logical or "\x00" in logical:
+            return None
+        full_path = confine_path(
+            resources_dir, os.path.join(resources_dir, logical)
+        )
+        if full_path and os.path.isfile(full_path):
             return full_path
         return None
 
@@ -1578,8 +1599,8 @@ def _resolve_local_path(
     # Primary lookup: explicit local_path → storage_path map
     # Handles UUID-based storage where files are stored as resources/<uuid>
     if local_path_to_storage:
-        disk_path = local_path_to_storage.get(clean)
-        if disk_path and os.path.isfile(disk_path):
+        disk_path = _confined_storage(local_path_to_storage.get(clean))
+        if disk_path:
             return disk_path
 
     # Fallback: direct path (works for tests with human-readable filenames)
@@ -1611,8 +1632,8 @@ def _resolve_local_path(
     if local_path_to_storage:
         for key in sorted(local_path_to_storage):
             if _basename_norm(os.path.basename(key)) == _basename_norm(clean_base):
-                disk_path = local_path_to_storage[key]
-                if disk_path and os.path.isfile(disk_path):
+                disk_path = _confined_storage(local_path_to_storage[key])
+                if disk_path:
                     return disk_path
 
     return None
