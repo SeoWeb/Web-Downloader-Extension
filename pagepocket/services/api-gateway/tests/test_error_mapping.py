@@ -14,6 +14,7 @@ import quota_markers as shared_quota_markers
 from fastapi import HTTPException
 from routers import (
     DEADLINE_RETRY_AFTER_SECONDS,
+    GENERIC_UPSTREAM_ERROR_DETAIL,
     UNAVAILABLE_RETRY_AFTER_SECONDS,
     handle_grpc_error,
     parse_exhausted_kind,  # the shared-module function, re-exported by use
@@ -251,6 +252,29 @@ class TestStandardMapping(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             handle_grpc_error(_rpc(grpc.StatusCode.INTERNAL, "boom"))
         self.assertEqual(ctx.exception.status_code, 500)
+
+    def test_internal_detail_is_not_leaked(self):
+        secret = "Exception calling application: (pymysql.err.OperationalError) /app/servicer.py line 42"
+        for code in (grpc.StatusCode.INTERNAL, grpc.StatusCode.UNKNOWN, grpc.StatusCode.DATA_LOSS):
+            with self.subTest(code=code):
+                with self.assertLogs("routers", level="ERROR") as logs, self.assertRaises(HTTPException) as ctx:
+                    handle_grpc_error(_rpc(code, secret))
+                self.assertEqual(ctx.exception.status_code, 500)
+                self.assertEqual(ctx.exception.detail["detail"], GENERIC_UPSTREAM_ERROR_DETAIL)
+                self.assertNotIn("pymysql", str(ctx.exception.detail))
+                self.assertEqual(ctx.exception.detail["api_version"], "v1")
+                # The detail is kept server-side for diagnosis.
+                self.assertTrue(any("pymysql" in line for line in logs.output))
+
+    def test_deliberate_codes_keep_their_details(self):
+        for code, msg in (
+            (grpc.StatusCode.INVALID_ARGUMENT, "Password must be at least 8 characters"),
+            (grpc.StatusCode.NOT_FOUND, "Page not found"),
+            (grpc.StatusCode.UNAUTHENTICATED, "invalid credentials"),
+        ):
+            with self.subTest(code=code), self.assertRaises(HTTPException) as ctx:
+                handle_grpc_error(_rpc(code, msg))
+            self.assertEqual(ctx.exception.detail["detail"], msg)
 
     def test_error_bodies_carry_api_version(self):
         with self.assertRaises(HTTPException) as ctx:

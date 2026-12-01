@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 # Generate mTLS certificates for all gRPC services.
 # Creates a self-signed CA and per-service server + client certs.
+#
+# Service certs carry BOTH serverAuth and clientAuth: every backend service is
+# also a gRPC CLIENT of its peers (shared/grpc_pool.py) and presents its
+# SERVER_CERT as its client identity (shared/grpc_mtls.py falls back to
+# SERVER_CERT when CLIENT_CERT is unset). A serverAuth-only cert is rejected
+# by the peer's require_client_auth handshake ("unsupported certificate
+# purpose"), so inter-service calls would fail.
+#
+# CERT_DIR may be overridden (e.g. CERT_DIR=/tmp/x ./generate-certs.sh) to
+# generate a throwaway set without touching ./certs.
 set -euo pipefail
 
-CERT_DIR="$(dirname "$0")/certs"
+CERT_DIR="${CERT_DIR:-$(dirname "$0")/certs}"
 mkdir -p "$CERT_DIR"
 
 CA_KEY="$CERT_DIR/ca-key.pem"
@@ -36,7 +46,7 @@ generate_cert() {
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage=digitalSignature,keyEncipherment
-extendedKeyUsage=serverAuth
+extendedKeyUsage=serverAuth,clientAuth
 subjectAltName=$san
 EOF
   else

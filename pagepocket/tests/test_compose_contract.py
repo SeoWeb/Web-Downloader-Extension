@@ -83,7 +83,12 @@ SCOPE_USERS = {
 }
 
 
-def _render(tmp_path: Path, *compose_files: Path, project: str | None = None) -> dict[str, Any]:
+def _render(
+    tmp_path: Path,
+    *compose_files: Path,
+    project: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     env_file = tmp_path / ".env"
     env_file.write_text(
         "".join(f"{k}={v}\n" for k, v in sorted(SCRATCH_ENV.items())), encoding="utf-8"
@@ -96,7 +101,12 @@ def _render(tmp_path: Path, *compose_files: Path, project: str | None = None) ->
         cmd += ["-f", str(f)]
     cmd += ["config", "--format", "json"]
     proc = subprocess.run(
-        cmd, capture_output=True, text=True, cwd=str(PAGEPOCKET_DIR), timeout=120
+        cmd,
+        capture_output=True,
+        text=True,
+        cwd=str(PAGEPOCKET_DIR),
+        timeout=120,
+        env={**os.environ, **(extra_env or {})},
     )
     if proc.returncode != 0:
         pytest.fail(
@@ -194,6 +204,13 @@ def test_prod_overlay_contract(tmp_path: Path) -> None:
         "share-service BASE_URL must be a real public host in prod"
     )
 
+    # auth-service Google-credential fail-fast is armed only by
+    # ENVIRONMENT=production (services/auth-service/config.py).
+    assert _env(cfg, "auth-service").get("ENVIRONMENT") == "production", (
+        "auth-service ENVIRONMENT=production missing in the prod overlay — "
+        "its GOOGLE_CLIENT_* fail-fast would stay dead code"
+    )
+
     # gateway env contract (prod half)
     gw = _env(cfg, "api-gateway")
     for key in (
@@ -282,7 +299,18 @@ def test_monolith_compose_is_confined(tmp_path: Path) -> None:
         )
         created_dummy = True
     try:
-        cfg = _render(tmp_path, SERVER_COMPOSE, project="server-contract-probe")
+        # server/docker-compose.yml requires ${MYSQL_USER:?} etc. for
+        # interpolation; supply dummies via the process env for the render.
+        cfg = _render(
+            tmp_path,
+            SERVER_COMPOSE,
+            project="server-contract-probe",
+            extra_env={
+                "MYSQL_USER": "test",
+                "MYSQL_PASSWORD": "test",
+                "MYSQL_ROOT_PASSWORD": "test",
+            },
+        )
     finally:
         if created_dummy:
             env_path.unlink()

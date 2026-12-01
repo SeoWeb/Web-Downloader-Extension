@@ -36,6 +36,7 @@ if _PP_ALIAS + "models" not in sys.modules:
 import auth_pb2
 import grpc
 import servicer as _servicer_mod
+import sqlalchemy
 from db import Base, db_session, get_engine
 from jwt_utils import (
     ACCESS_TOKEN_EXPIRY,
@@ -219,6 +220,29 @@ class TestAuthServicer(unittest.TestCase):
         _resp, ctx = self._register()
         self.assertEqual(ctx.code, grpc.StatusCode.ALREADY_EXISTS)
 
+    def test_register_concurrent_insert_maps_to_duplicate_response(self):
+        """Two Registers for one email race past the existence pre-check; the
+        loser's INSERT hits the unique index (IntegrityError). It must get the
+        exact duplicate-email response, never an unhandled 500."""
+        self._register()
+        _dup_resp, dup_ctx = self._register()
+
+        real_select = _servicer_mod.select
+
+        def _blind_precheck(*args, **kwargs):
+            stmt = real_select(*args, **kwargs)
+            if args and args[0] is User:
+                return stmt.where(sqlalchemy.false())  # pre-check sees nothing
+            return stmt
+
+        with unittest.mock.patch.object(_servicer_mod, "select", _blind_precheck):
+            resp, ctx = self._register()
+        self.assertEqual(ctx.code, dup_ctx.code)
+        self.assertEqual(ctx.details, dup_ctx.details)
+        self.assertFalse(resp.access_token)
+        with db_session(self.engine) as s:
+            self.assertEqual(s.query(User).count(), 1)
+
     def test_register_invalid_email(self):
         _resp, ctx = self._register(email="not-an-email")
         self.assertEqual(ctx.code, grpc.StatusCode.INVALID_ARGUMENT)
@@ -329,6 +353,18 @@ class TestAuthServicer(unittest.TestCase):
         self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token="nonexistent-token"), ctx)
         self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
 
+    def test_refresh_for_deleted_user_is_unauthenticated(self):
+        reg_resp, _ = self._register()
+        with db_session(self.engine) as s:
+            s.query(User).delete()
+        ctx = _FakeRpcContext()
+        resp = self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=reg_resp.refresh_token), ctx)
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        self.assertFalse(resp.access_token)
+        with db_session(self.engine) as s:
+            self.assertEqual(s.query(RefreshToken).count(), 1)  # no new token minted
+            self.assertIsNotNone(s.query(RefreshToken).one().revoked_at)
+
     # -- Logout --
 
     def test_logout_deletes_all_tokens(self):
@@ -345,6 +381,87 @@ class TestAuthServicer(unittest.TestCase):
 
         with db_session(self.engine) as s:
             self.assertEqual(s.query(RefreshToken).count(), 0)
+
+
+class TestConcurrentRefresh(unittest.TestCase):
+    """Rotation must be atomic: two simultaneous presentations of the SAME
+    refresh token yield exactly one success; the loser trips reuse detection
+    (which revokes every token for the user, including the winner's)."""
+
+    def setUp(self):
+        import tempfile
+
+        import sqlalchemy as sa
+
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.engine = sa.create_engine(
+            f"sqlite:///{self._tmpdir.name}/auth.db", connect_args={"timeout": 15}
+        )
+        Base.metadata.create_all(self.engine)
+        orig_db_session = _servicer_mod.db_session
+        engine = self.engine
+        self._patchers = [
+            unittest.mock.patch.object(_servicer_mod, "get_engine", return_value=engine),
+            unittest.mock.patch.object(
+                _servicer_mod, "db_session", lambda e=None: orig_db_session(e or engine)
+            ),
+        ]
+        for p in self._patchers:
+            p.start()
+        self.svc = _servicer_mod.AuthServicer()
+
+    def tearDown(self):
+        for p in self._patchers:
+            p.stop()
+        self.engine.dispose()
+        self._tmpdir.cleanup()
+
+    def test_concurrent_reuse_yields_exactly_one_success(self):
+        import threading
+
+        from sqlalchemy import event
+
+        reg = self.svc.Register(
+            auth_pb2.RegisterRequest(email="race@example.com", password="secret1234", name="R"),
+            _FakeRpcContext(),
+        )
+        # Force the worst interleaving: both requests have READ the token as
+        # unrevoked before either one writes its revocation.
+        barrier = threading.Barrier(2, timeout=10)
+        waited = set()
+
+        @event.listens_for(self.engine, "before_cursor_execute")
+        def _sync(conn, cursor, statement, params, context, executemany):
+            tid = threading.get_ident()
+            if statement.lstrip().upper().startswith("UPDATE REFRESH_TOKENS") and tid not in waited:
+                waited.add(tid)
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+
+        results = []
+
+        def _go():
+            ctx = _FakeRpcContext()
+            resp = self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=reg.refresh_token), ctx)
+            results.append((ctx.code, resp.access_token))
+
+        threads = [threading.Thread(target=_go) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        event.remove(self.engine, "before_cursor_execute", _sync)
+
+        self.assertEqual(len(results), 2)
+        successes = [r for r in results if r[0] is None and r[1]]
+        failures = [r for r in results if r[0] == grpc.StatusCode.UNAUTHENTICATED]
+        self.assertEqual(len(successes), 1, results)
+        self.assertEqual(len(failures), 1, results)
+        # Reuse detection fired: every token for the user is revoked.
+        with db_session(self.engine) as s:
+            self.assertTrue(all(t.revoked_at is not None for t in s.query(RefreshToken).all()))
 
 
 if __name__ == "__main__":

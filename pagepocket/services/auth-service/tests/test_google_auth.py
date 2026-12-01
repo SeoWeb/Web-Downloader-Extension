@@ -359,8 +359,14 @@ class TestGoogleAuth(unittest.TestCase):
 
     # -- Scenario: Google sign-in links an existing password account --
 
+    def _mark_verified(self, email):
+        with db_session(self.engine) as s:
+            s.query(User).filter(User.email == email).update({"is_verified": True})
+
     def test_links_existing_password_account_without_duplicate(self):
+        """VERIFIED password account: linking keeps the password intact."""
         reg, _ = self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
 
         resp, ctx = self._google(
             self._id_token(sub="sub-alice", email="alice@example.com", name="Alice G")
@@ -377,6 +383,48 @@ class TestGoogleAuth(unittest.TestCase):
         # The pre-existing password still works after linking.
         _, login_ctx = self._login(email="alice@example.com")
         self.assertIsNone(login_ctx.code)
+
+    def test_linking_verified_account_keeps_existing_sessions(self):
+        reg, _ = self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
+        _resp, ctx = self._google(self._id_token(sub="sub-alice", email="alice@example.com"))
+        self.assertIsNone(ctx.code)
+        raw_hash = hashlib.sha256(reg.refresh_token.encode()).hexdigest()
+        with db_session(self.engine) as s:
+            self.assertIsNone(s.query(RefreshToken).filter_by(token_hash=raw_hash).one().revoked_at)
+
+    def test_linking_unverified_account_evicts_the_squatter(self):
+        """Pre-account takeover: an attacker registers the victim's email with
+        a password (unverified); the victim later signs in with Google. The
+        attacker's password and sessions must die; the victim gets the
+        account, now verified."""
+        squatter, _ = self._register(email="victim@example.com", password="attacker-pass")
+        self._login(email="victim@example.com", password="attacker-pass")  # 2nd session
+
+        resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        self.assertEqual(resp.user.id, squatter.user.id)
+        self.assertTrue(resp.user.is_verified)
+
+        user = self._user_by_email("victim@example.com")
+        self.assertEqual(user.google_sub, "sub-victim")
+        self.assertIsNone(user.password_hash)
+        self.assertTrue(user.is_verified)
+
+        # Attacker's password no longer logs in ...
+        _r, login_ctx = self._login(email="victim@example.com", password="attacker-pass")
+        self.assertEqual(login_ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        # ... every pre-link refresh token is revoked, only the new one lives.
+        new_hash = hashlib.sha256(resp.refresh_token.encode()).hexdigest()
+        with db_session(self.engine) as s:
+            rows = {t.token_hash: t.revoked_at for t in s.query(RefreshToken).all()}
+        self.assertEqual(len(rows), 3)
+        self.assertIsNone(rows.pop(new_hash))
+        self.assertTrue(all(v is not None for v in rows.values()))
+        # ... and the attacker's refresh token can no longer be rotated.
+        rctx = _FakeRpcContext()
+        self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=squatter.refresh_token), rctx)
+        self.assertEqual(rctx.code, grpc.StatusCode.UNAUTHENTICATED)
 
     # -- Scenario: Returning Google user --
 

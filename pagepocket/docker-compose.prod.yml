@@ -62,6 +62,11 @@ services:
       # arms via ENVIRONMENT=production (config.py).
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      # Arms config.enforce_startup_config(): without this the auth-service
+      # Google-credential fail-fast was dead code in prod (ENVIRONMENT
+      # defaulted to "development"), so a missing GOOGLE_CLIENT_* only
+      # surfaced as failed sign-ins at runtime.
+      ENVIRONMENT: production
       # 5.6: Alembic is the single authoritative schema mechanism; implicit
       # create_all must never shape prod schema.
       AUTO_CREATE: "false"

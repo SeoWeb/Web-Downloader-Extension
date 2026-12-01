@@ -1,13 +1,32 @@
-grpcio>=1.60.0
-grpcio-tools>=1.60.0
-protobuf>=4.25.0
-sqlalchemy>=2.0.0
-pymysql>=1.1.0
-cryptography>=42.0.0
-passlib[bcrypt]>=1.7.4
-bcrypt>=4.0.0,<4.1.0
-PyJWT>=2.8.0
-alembic>=1.13.0
-redis>=5.0.0
+# Exact pins (supply-chain hardening): every package — direct AND
+# transitive — is pinned to the set the current service image resolved
+# (pip freeze of the built image). Upgrade deliberately: bump here, rebuild,
+# run `make test`. Never loosen back to >= ranges.
+
+# --- direct dependencies ---
+grpcio==1.84.0
+grpcio-tools==1.84.0
+protobuf==7.36.2
+sqlalchemy==2.1.6
+pymysql==1.2.3
+cryptography==50.0.2
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1  # passlib 1.7.4 is incompatible with bcrypt>=4.1 — do not bump without replacing passlib
+PyJWT==2.15.1
+alembic==1.20.1
+redis==8.1.0
 # easier-auth (Google sign-in): server-side code exchange + JWKS fetch.
-httpx>=0.27.0
+httpx==0.28.1
+
+# --- transitive dependencies (pinned from the same resolution) ---
+anyio==4.15.1
+certifi==2026.10.19
+cffi==2.1.1
+h11==0.16.0
+httpcore==1.0.9
+idna==3.20
+Mako==1.4.3
+MarkupSafe==3.0.4
+pycparser==3.11
+setuptools==84.2.1
+typing_extensions==4.16.0

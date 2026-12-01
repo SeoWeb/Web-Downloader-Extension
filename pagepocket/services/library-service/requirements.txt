@@ -1,8 +1,22 @@
-grpcio>=1.60.0
-grpcio-tools>=1.60.0
-protobuf>=4.25.0
-sqlalchemy>=2.0.0
-pymysql>=1.1.0
-cryptography>=42.0.0
-alembic>=1.13.0
-redis>=5.0.0
+# Exact pins (supply-chain hardening): every package — direct AND
+# transitive — is pinned to the set the current service image resolved
+# (pip freeze of the built image). Upgrade deliberately: bump here, rebuild,
+# run `make test`. Never loosen back to >= ranges.
+
+# --- direct dependencies ---
+grpcio==1.84.0
+grpcio-tools==1.84.0
+protobuf==7.36.2
+sqlalchemy==2.1.4
+pymysql==1.2.3
+cryptography==50.0.2
+alembic==1.20.0
+redis==8.1.0
+
+# --- transitive dependencies (pinned from the same resolution) ---
+cffi==2.1.1
+Mako==1.4.3
+MarkupSafe==3.0.4
+pycparser==3.11
+setuptools==84.0.0
+typing_extensions==4.16.0

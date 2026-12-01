@@ -13,7 +13,8 @@ import grpc
 import httpx
 import jwt
 from passlib.context import CryptContext
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared", "proto_generated"))
@@ -303,6 +304,30 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                         context.set_code(grpc.StatusCode.UNAUTHENTICATED)
                         context.set_details(_GOOGLE_FAIL_DETAIL)
                         return auth_pb2.AuthResponse()
+                    if not user.is_verified:
+                        # Pre-account-takeover guard: nobody ever proved
+                        # control of this email for the password account
+                        # (Register sets is_verified=False and there is no
+                        # verification flow), so whoever registered it may be
+                        # an attacker squatting the victim's address. Google
+                        # just proved the real owner controls it: drop the
+                        # squatter's password and kill every session they
+                        # hold BEFORE linking, and mark the email verified.
+                        # (When per-user token versioning lands —
+                        # openspec server-side-session-revocation — bump it
+                        # here too so outstanding access tokens die.)
+                        logger.warning(
+                            "GoogleAuth linking unverified account %s: clearing password and revoking sessions",
+                            user.id,
+                        )
+                        user.password_hash = None
+                        session.execute(
+                            update(RefreshToken)
+                            .where(RefreshToken.user_id == user.id)
+                            .where(RefreshToken.revoked_at.is_(None))
+                            .values(revoked_at=datetime.now(UTC))
+                        )
+                        user.is_verified = True
                     user.google_sub = sub
             if user is None:
                 # (c) New user: no password, verified (Google did), free plan.
@@ -315,9 +340,28 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     google_sub=sub,
                 )
                 session.add(user)
-                session.flush()
+                try:
+                    session.flush()
+                except IntegrityError:
+                    # Concurrent first sign-in for the same email/sub raced
+                    # us to the unique index — fail generically, no mutation.
+                    session.rollback()
+                    logger.warning("GoogleAuth concurrent user creation for %s", email)
+                    context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                    context.set_details(_GOOGLE_FAIL_DETAIL)
+                    return auth_pb2.AuthResponse()
 
             return self._auth_response_for(session, user)
+
+    @staticmethod
+    def _duplicate_registration_response(context) -> auth_pb2.AuthResponse:
+        """The single response for "email already has an account" — used by
+        both the pre-check and the concurrent-insert (IntegrityError) path so
+        the two can never drift apart. fix-register-user-enumeration will
+        change this to the uniform generic success in ONE place."""
+        context.set_code(grpc.StatusCode.ALREADY_EXISTS)
+        context.set_details("Email already registered")
+        return auth_pb2.AuthResponse()
 
     def Register(self, request, context):
         email = request.email.strip().lower()
@@ -342,14 +386,21 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         with db_session(self.engine) as session:
             existing = session.execute(select(User).where(User.email == email)).scalar_one_or_none()
             if existing:
-                context.set_code(grpc.StatusCode.ALREADY_EXISTS)
-                context.set_details("Email already registered")
-                return auth_pb2.AuthResponse()
+                return self._duplicate_registration_response(context)
 
             password_hash = pwd_context.hash(_bcrypt_truncate(password))
             user = User(email=email, password_hash=password_hash, name=name, plan="free", is_verified=False)
             session.add(user)
-            session.flush()
+            try:
+                session.flush()
+            except IntegrityError:
+                # A concurrent Register for the same email won the unique
+                # index between our existence check and the INSERT. Must be
+                # observably identical to the duplicate-email path above (no
+                # 500, no different message — see openspec
+                # fix-register-user-enumeration).
+                session.rollback()
+                return self._duplicate_registration_response(context)
 
             access_token, expires_at = issue_access_token(user.id, user.email, user.plan)
             raw_refresh, refresh_hash, refresh_expires = issue_refresh_token()
@@ -475,10 +526,34 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                 context.set_details("refresh token expired")
                 return auth_pb2.AuthResponse()
 
-            # Rotation: revoke old, create new (keep row for reuse detection)
+            # Rotation: revoke old, create new (keep row for reuse detection).
+            # The claim is a CONDITIONAL update so two concurrent presentations
+            # of the same token cannot both rotate it: the row lock serializes
+            # them and only the first sees revoked_at IS NULL (rowcount 1).
+            # The loser is treated exactly like a replay of a consumed token.
             user_id = rt.user_id
-            rt.revoked_at = datetime.now(UTC)
-            user = session.execute(select(User).where(User.id == user_id)).scalar_one()
+            claimed = session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.id == rt.id)
+                .where(RefreshToken.revoked_at.is_(None))
+                .values(revoked_at=datetime.now(UTC))
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if claimed != 1:
+                session.query(RefreshToken).filter(RefreshToken.user_id == user_id).update(
+                    {"revoked_at": datetime.now(UTC)}
+                )
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details("refresh token reused")
+                return auth_pb2.AuthResponse()
+
+            user = session.execute(select(User).where(User.id == user_id)).scalar_one_or_none()
+            if user is None:
+                # Account deleted while a refresh token was outstanding: the
+                # token is already revoked above; answer like any dead token.
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details("invalid refresh token")
+                return auth_pb2.AuthResponse()
 
             access_token, expires_at = issue_access_token(user.id, user.email, user.plan)
             new_raw, new_hash, new_expires = issue_refresh_token()

@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 DEADLINE_RETRY_AFTER_SECONDS = 5
 UNAVAILABLE_RETRY_AFTER_SECONDS = 30
 
+# Client-facing body for UNKNOWN / INTERNAL / unmapped gRPC failures — the
+# upstream details are never echoed for these (they may carry exception text).
+GENERIC_UPSTREAM_ERROR_DETAIL = "Internal server error"
+
 # Detail fragments (lower-cased) that identify a gRPC message-size failure.
 # gRPC emits e.g. "Sent message larger than max (5 vs. 4)" /
 # "Received message larger than max (123 vs. 100)".
@@ -116,7 +120,19 @@ def handle_grpc_error(e: grpc.RpcError):
                 status_code = 402
         raise HTTPException(status_code=status_code, detail={"detail": detail, "api_version": "v1"})
 
-    status_code = mapping.get(code, 500)
+    status_code = mapping.get(code)
+    if status_code is None:
+        # UNKNOWN / INTERNAL / any unmapped code: the details string is
+        # whatever the servicer (or grpcio, for an unhandled servicer
+        # exception — "Exception calling application: <exc text>") put there.
+        # That can carry SQL, file paths or stack fragments, so it is logged
+        # server-side only and the client gets a fixed generic message.
+        # Deliberate, user-facing codes (mapped above) keep their details.
+        logger.error("gRPC upstream error %s: %s", getattr(code, "name", code), detail)
+        raise HTTPException(
+            status_code=500,
+            detail={"detail": GENERIC_UPSTREAM_ERROR_DETAIL, "api_version": "v1"},
+        )
     raise HTTPException(status_code=status_code, detail={"detail": detail, "api_version": "v1"})
 
 
