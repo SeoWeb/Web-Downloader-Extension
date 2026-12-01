@@ -61,7 +61,12 @@ function callApi(
     headers?: Record<string, string>;
   },
 ) {
-  const headers: Record<string, string> = { ...init?.headers };
+  // Same-origin by default (the CSRF guard rejects unsafe methods without
+  // a matching Origin); tests override `origin` explicitly.
+  const headers: Record<string, string> = {
+    origin: "http://localhost:3000",
+    ...init?.headers,
+  };
   if (init?.contentType) headers["content-type"] = init.contentType;
   if (init?.cookie) headers["cookie"] = init.cookie;
   const request = new NextRequest(
@@ -635,7 +640,163 @@ describe("refresh hardening", () => {
     expect(refreshCalls).toBe(1);
   });
 
-  it("forwards the inbound X-Forwarded-For verbatim to the gateway", async () => {
+  it("does NOT share a refresh between different refresh tokens even with the same (forged) sub", async () => {
+    // Attacker forges pp_access with the victim's sub and holds their own
+    // (or no valid) refresh token. They must never receive the victim's
+    // rotated cookies.
+    const refreshBodies: string[] = [];
+    let releaseVictim!: () => void;
+    const victimGate = new Promise<void>((r) => (releaseVictim = r));
+    fetchMock.mockImplementation(
+      async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith("/auth/refresh")) {
+          const body = String(init?.body);
+          refreshBodies.push(body);
+          if (body.includes("r-victim")) {
+            await victimGate;
+            return jsonResponse(
+              {
+                access_token: makeAccessToken("victim"),
+                refresh_token: "r-victim-new",
+              },
+              200,
+            );
+          }
+          return jsonResponse({ detail: "invalid" }, 401);
+        }
+        const auth = (init?.headers as Record<string, string>)?.[
+          "Authorization"
+        ];
+        if (auth === `Bearer ${makeAccessToken("victim")}`) {
+          return gatewayResponse("[]", { "Content-Type": "application/json" });
+        }
+        return jsonResponse({ detail: "expired" }, 401);
+      },
+    );
+
+    const victimReq = callGet(
+      ["library", "collections"],
+      `pp_access=${makeAccessToken("victim", 1)}; pp_refresh=r-victim`,
+    );
+    const attackerReq = callGet(
+      ["library", "collections"],
+      `pp_access=${makeAccessToken("victim", 1)}; pp_refresh=r-attacker`,
+    );
+    // Let both requests reach the refresh step before releasing the victim.
+    await new Promise((r) => setTimeout(r, 10));
+    releaseVictim();
+    const [victim, attacker] = await Promise.all([victimReq, attackerReq]);
+
+    expect(refreshBodies).toHaveLength(2);
+    expect(victim.status).toBe(200);
+    expect(victim.headers.getSetCookie().join("\n")).toContain(
+      "pp_refresh=r-victim-new",
+    );
+    expect(attacker.status).toBe(401);
+    const attackerCookies = attacker.headers.getSetCookie().join("\n");
+    expect(attackerCookies).not.toContain("r-victim-new");
+    expect(attackerCookies).toContain("pp_refresh=;");
+  });
+
+  it("requests without a refresh cookie never join a shared refresh", async () => {
+    let releaseVictim!: () => void;
+    const victimGate = new Promise<void>((r) => (releaseVictim = r));
+    let refreshCalls = 0;
+    fetchMock.mockImplementation(
+      async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith("/auth/refresh")) {
+          refreshCalls++;
+          await victimGate;
+          return jsonResponse(
+            {
+              access_token: makeAccessToken("victim"),
+              refresh_token: "r-victim-new",
+            },
+            200,
+          );
+        }
+        const auth = (init?.headers as Record<string, string>)?.[
+          "Authorization"
+        ];
+        if (auth === `Bearer ${makeAccessToken("victim")}`) {
+          return gatewayResponse("[]", { "Content-Type": "application/json" });
+        }
+        return jsonResponse({ detail: "expired" }, 401);
+      },
+    );
+
+    const victimReq = callGet(
+      ["library", "collections"],
+      `pp_access=${makeAccessToken("victim", 1)}; pp_refresh=r-victim`,
+    );
+    // Cookieless and forged-sub-without-refresh callers.
+    const anonReq = callGet(["library", "collections"]);
+    const forgedReq = callGet(
+      ["library", "collections"],
+      `pp_access=${makeAccessToken("victim", 1)}`,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    releaseVictim();
+    const [victim, anon, forged] = await Promise.all([
+      victimReq,
+      anonReq,
+      forgedReq,
+    ]);
+
+    expect(refreshCalls).toBe(1);
+    expect(victim.status).toBe(200);
+    for (const res of [anon, forged]) {
+      expect(res.status).toBe(401);
+      expect(res.headers.getSetCookie().join("\n")).not.toContain(
+        "r-victim-new",
+      );
+    }
+  });
+
+  it("two different refresh tokens refresh concurrently and each gets its own cookies", async () => {
+    fetchMock.mockImplementation(
+      async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith("/auth/refresh")) {
+          const { refresh_token } = JSON.parse(String(init?.body)) as {
+            refresh_token: string;
+          };
+          await new Promise((r) => setTimeout(r, 5));
+          return jsonResponse(
+            {
+              access_token: makeAccessToken(`u-${refresh_token}`),
+              refresh_token: `${refresh_token}-new`,
+            },
+            200,
+          );
+        }
+        const auth = (init?.headers as Record<string, string>)?.[
+          "Authorization"
+        ];
+        if (auth?.includes(base64url({ alg: "none" })) && auth.length > 0) {
+          const sub = JSON.parse(atob(auth.split(".")[1]!)) as { sub: string };
+          if (sub.sub.startsWith("u-")) {
+            return gatewayResponse("[]", {
+              "Content-Type": "application/json",
+            });
+          }
+        }
+        return jsonResponse({ detail: "expired" }, 401);
+      },
+    );
+
+    const [a, b] = await Promise.all([
+      callGet(["library", "collections"], "pp_access=x.y.z; pp_refresh=ra"),
+      callGet(["library", "collections"], "pp_access=x.y.z; pp_refresh=rb"),
+    ]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(a.headers.getSetCookie().join("\n")).toContain("pp_refresh=ra-new");
+    expect(a.headers.getSetCookie().join("\n")).not.toContain("rb-new");
+    expect(b.headers.getSetCookie().join("\n")).toContain("pp_refresh=rb-new");
+    expect(b.headers.getSetCookie().join("\n")).not.toContain("ra-new");
+  });
+
+  it("forwards only the trusted last X-Forwarded-For hop to the gateway", async () => {
     fetchMock.mockResolvedValue(
       gatewayResponse("[]", { "Content-Type": "application/json" }),
     );
@@ -654,7 +815,7 @@ describe("refresh hardening", () => {
 
     const [, init] = fetchMock.mock.calls[0]!;
     const upstreamHeaders = init!.headers! as Record<string, string>;
-    expect(upstreamHeaders["X-Forwarded-For"]).toBe("203.0.113.7, 10.0.0.2");
+    expect(upstreamHeaders["X-Forwarded-For"]).toBe("10.0.0.2");
   });
 });
 
@@ -899,5 +1060,47 @@ describe("signed asset tokens (fix E — credential-less viewer loads)", () => {
       "sandbox allow-popups allow-forms",
     );
     expect(res.headers.get("cache-control")).toBe("private");
+  });
+});
+
+describe("CSRF origin check on unsafe methods", () => {
+  it("rejects a cross-site POST with 403 without calling the gateway", async () => {
+    const res = await callApi("POST", ["library", "collections"], {
+      body: "{}",
+      contentType: "application/json",
+      cookie: `pp_access=${makeAccessToken("u")}`,
+      headers: { origin: "https://evil.example" },
+    });
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a DELETE with Origin: null", async () => {
+    const res = await callApi("DELETE", ["library", "collections", "1"], {
+      headers: { origin: "null" },
+    });
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a same-origin POST", async () => {
+    fetchMock.mockResolvedValue(
+      gatewayResponse("{}", { "Content-Type": "application/json" }),
+    );
+    const res = await callApi("POST", ["library", "collections"], {
+      body: "{}",
+      contentType: "application/json",
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("leaves GET untouched even with a foreign Origin (sandboxed viewer)", async () => {
+    fetchMock.mockResolvedValue(
+      gatewayResponse("[]", { "Content-Type": "application/json" }),
+    );
+    const res = await callApi("GET", ["library", "collections"], {
+      headers: { origin: "https://evil.example" },
+    });
+    expect(res.status).toBe(200);
   });
 });

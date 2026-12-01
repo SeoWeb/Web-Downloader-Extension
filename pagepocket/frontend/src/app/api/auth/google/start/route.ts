@@ -92,7 +92,11 @@ export async function GET(request: NextRequest) {
     // apply (that helper is for same-host, proxy-hidden targets).
     const target = new URL("/api/auth/google/start", canonicalOrigin);
     const redirect = request.nextUrl.searchParams.get("redirect");
-    if (redirect !== null) target.searchParams.set("redirect", redirect);
+    // Sanitized before it is echoed onto the hop (the canonical /start
+    // re-validates it again before it reaches the state cookie).
+    if (redirect !== null) {
+      target.searchParams.set("redirect", validateRedirect(redirect));
+    }
     return NextResponse.redirect(target, 302);
   }
 

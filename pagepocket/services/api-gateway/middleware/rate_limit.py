@@ -15,7 +15,8 @@ entry NOT matching TRUSTED_PROXIES (a trusted proxy appends what it observed,
 so attacker-supplied leftmost entries cannot rotate the bucket);
 ``CF-Connecting-IP`` is honored only when the immediate peer is trusted AND no
 untrusted XFF entry remains. Without a trusted peer the connection peer address
-is used.
+is used. The Next.js frontend forwards a single derived client address as
+``X-Forwarded-For`` (see frontend ``src/lib/api/client-ip.ts``).
 
 Failure semantics: if Redis is unreachable the limiter fails OPEN (availability
 over strictness), logs an error, reports ``degraded`` via the ``healthy`` flag
@@ -51,32 +52,46 @@ _KEY_PREFIX = "ratelimit"
 def client_ip_for_request(request: Request, trusted_proxies: tuple[str, ...] = ()) -> str:
     """Spoof-proof real client IP (D3, mirrors the monolith's derivation).
 
-    - ``X-Forwarded-For`` is considered only when the immediate peer is a
-      configured TRUSTED_PROXIES entry, and is walked RIGHT to LEFT: the first
-      entry not itself matching TRUSTED_PROXIES is the client. A trusted proxy
-      appends the address it observed, so attacker-supplied leftmost entries
-      cannot rotate the limit key.
-    - ``CF-Connecting-IP`` is honored only when the immediate peer is trusted
-      AND no untrusted XFF entry remains.
-    - Otherwise the connection peer address is used.
+    Forwarding headers are trusted ONLY when the immediate peer matches a
+    TRUSTED_PROXIES entry; otherwise the connection peer address is the
+    identity and every forwarding header is ignored.
+
+    Behind a trusted peer:
+
+    - ``X-Forwarded-For`` is walked RIGHT to LEFT and the first entry not
+      itself matching TRUSTED_PROXIES is the client. A trusted proxy appends
+      the address it observed, so attacker-supplied leftmost entries cannot
+      rotate the limit key. The Next.js frontend (the normal trusted peer)
+      forwards exactly ONE already-derived address (CF-Connecting-IP →
+      X-Real-IP → nginx's appended hop), so in practice this is that value.
+      An unparseable entry is never trusted and never becomes a key: the
+      walk stops there and the peer address is used instead.
+    - ``CF-Connecting-IP`` (must be a valid IP) is honored only when no
+      untrusted XFF entry remains.
+    - Failing both, the rightmost XFF entry (what the nearest trusted hop
+      appended) is used, else the peer.
+
+    Every returned address is normalized (``ipaddress`` canonical form) so
+    textual variants of the same IP share one bucket.
     """
     peer = request.client.host if request.client else "unknown"
-    peer_trusted = _peer_is_trusted(request, trusted_proxies)
+    if not _peer_is_trusted(request, trusted_proxies):
+        return peer
 
-    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    cf_ip = _normalize_ip(request.headers.get("cf-connecting-ip"))
 
     xff = request.headers.get("x-forwarded-for") or ""
     entries = [entry.strip() for entry in xff.split(",") if entry.strip()]
 
-    if peer_trusted and entries:
-        untrusted_entry = None
+    if entries:
         for entry in reversed(entries):
-            if not _addr_is_trusted(entry, trusted_proxies):
-                untrusted_entry = entry
-                break
-
-        if untrusted_entry is not None:
-            return untrusted_entry
+            normalized = _normalize_ip(entry)
+            if normalized is None:
+                # Garbage cannot vouch for itself as a proxy, and must not
+                # become a (rotatable) bucket key either.
+                return peer
+            if not _addr_is_trusted(normalized, trusted_proxies):
+                return normalized
 
         # Only trusted proxies appear in XFF: no untrusted entry remains, so
         # the trusted edge's CF-Connecting-IP wins; without it, the rightmost
@@ -84,12 +99,23 @@ def client_ip_for_request(request: Request, trusted_proxies: tuple[str, ...] = (
         # candidate — never the peer address, which is just the last proxy.
         if cf_ip:
             return cf_ip
-        return entries[-1]
+        return _normalize_ip(entries[-1]) or peer
 
-    if peer_trusted and cf_ip:
+    if cf_ip:
         return cf_ip
 
     return peer
+
+
+def _normalize_ip(value: str | None) -> str | None:
+    """Canonical text form of a valid IP address, else None."""
+    candidate = (value or "").strip()
+    if not candidate:
+        return None
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
 
 
 def _addr_is_trusted(addr: str, trusted_proxies: tuple[str, ...]) -> bool:

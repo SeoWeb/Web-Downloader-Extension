@@ -100,9 +100,10 @@ export default function LoginForm({
 
   // Thread the post-login target into the server-side OAuth start route so
   // Google sign-in lands where password login would.
+  // Sanitized here too (the start route re-validates — defense in depth).
   const redirectParam = searchParams.get("redirect");
   const googleHref = redirectParam
-    ? `/api/auth/google/start?redirect=${encodeURIComponent(redirectParam)}`
+    ? `/api/auth/google/start?redirect=${encodeURIComponent(validateRedirect(redirectParam))}`
     : "/api/auth/google/start";
 
   return (

@@ -124,7 +124,7 @@ describe("GET /api/auth/google/callback — code exchange + session (D9)", () =>
     expect(setCookies).toContain("Max-Age=0");
   });
 
-  it("forwards the inbound client-IP chain verbatim to the gateway", async () => {
+  it("forwards a single trusted client IP to the gateway", async () => {
     fetchMock.mockResolvedValueOnce(gatewayOk());
     await GET(
       new NextRequest(
@@ -138,7 +138,9 @@ describe("GET /api/auth/google/callback — code exchange + session (D9)", () =>
       ),
     );
     expect(fetchMock.mock.calls[0]![1].headers).toMatchObject({
-      "X-Forwarded-For": "203.0.113.7, 70.41.3.18",
+      // Single trusted value: the hop nginx appended (never the
+      // client-supplied leftmost entries).
+      "X-Forwarded-For": "70.41.3.18",
     });
   });
 

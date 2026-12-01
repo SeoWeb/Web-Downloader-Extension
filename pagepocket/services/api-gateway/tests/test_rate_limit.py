@@ -209,9 +209,31 @@ class TestClientIpResolution(unittest.TestCase):
         self.assertEqual(client_ip_for_request(req, ("10.0.0.0/8",)), "10.0.0.2")
 
     def test_garbage_xff_entry_is_never_trusted(self):
-        """An unparseable XFF entry cannot vouch for itself as a proxy."""
+        """An unparseable XFF entry cannot vouch for itself as a proxy, nor
+        become a (rotatable) bucket key: the peer address is used."""
         req = self._request({"X-Forwarded-For": "not-an-ip"}, peer="10.0.0.9")
-        self.assertEqual(client_ip_for_request(req, ("10.0.0.0/8",)), "not-an-ip")
+        self.assertEqual(client_ip_for_request(req, ("10.0.0.0/8",)), "10.0.0.9")
+
+    def test_garbage_rightmost_entry_stops_the_walk(self):
+        """A spoofed valid address left of a garbage hop is never reached."""
+        req = self._request({"X-Forwarded-For": "1.2.3.4, junk"}, peer="10.0.0.9")
+        self.assertEqual(client_ip_for_request(req, ("10.0.0.0/8",)), "10.0.0.9")
+
+    def test_invalid_cf_header_ignored(self):
+        req = self._request({"CF-Connecting-IP": "evil"}, peer="10.0.0.9")
+        self.assertEqual(client_ip_for_request(req, ("10.0.0.0/8",)), "10.0.0.9")
+
+    def test_frontend_single_value_contract(self):
+        """The Next.js frontend (trusted peer) forwards exactly one derived
+        address; the gateway keys on exactly that value."""
+        req = self._request({"X-Forwarded-For": "203.0.113.7"}, peer="172.18.0.1")
+        self.assertEqual(client_ip_for_request(req, ("172.18.0.1",)), "203.0.113.7")
+
+    def test_ip_text_variants_share_one_bucket(self):
+        proxies = ("10.0.0.0/8",)
+        for variant in ("2001:DB8::1", "2001:db8:0:0::1", " 2001:db8::1 "):
+            req = self._request({"X-Forwarded-For": variant}, peer="10.0.0.9")
+            self.assertEqual(client_ip_for_request(req, proxies), "2001:db8::1")
 
     def test_peer_fallback_without_headers(self):
         self.assertEqual(client_ip_for_request(self._request(), ()), "10.0.0.1")

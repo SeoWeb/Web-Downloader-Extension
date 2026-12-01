@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { setAuthCookies, clearAuthCookies } from "@/lib/auth/cookies";
 import { API_GATEWAY_URL, assetTokenConfig } from "@/lib/env";
@@ -8,11 +9,24 @@ import {
   sandboxHeaders,
 } from "@/lib/serving-headers";
 import { forwardedClientIpHeadersFrom } from "@/lib/api/client-ip";
+import { rejectCrossSiteRequest } from "@/lib/api/csrf";
 import { isSafeSegment } from "@/lib/proxy-path";
 
 const API_BASE = API_GATEWAY_URL;
 
+/**
+ * Refresh single-flight, keyed by a SHA-256 hash of the caller's OWN
+ * pp_refresh cookie value. Never keyed by anything derived from the
+ * (unverified) access token: a forged pp_access carrying a victim's `sub`
+ * must not be able to join — and receive the rotated cookies of — the
+ * victim's refresh. Requests without a refresh cookie never join a shared
+ * refresh at all.
+ */
 const refreshPromises = new Map<string, Promise<RefreshOutcome>>();
+
+function refreshFlightKey(refreshToken: string): string {
+  return createHash("sha256").update(refreshToken).digest("hex");
+}
 
 // Authenticated archived-file serving route
 // (/api/pp/archive/pages/{page_id}/f/* — the gateway's
@@ -235,12 +249,10 @@ type RefreshOutcome =
  * non-JSON bodies, and gateway 5xx map to `unavailable`; a 401 (or a missing
  * refresh cookie) maps to `unauthorized`.
  */
-async function refreshTokens(request: NextRequest): Promise<RefreshOutcome> {
-  const refreshToken = (await request.cookies).get("pp_refresh")?.value;
-  if (!refreshToken) {
-    return { kind: "unauthorized" };
-  }
-
+async function refreshTokens(
+  request: NextRequest,
+  refreshToken: string,
+): Promise<RefreshOutcome> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/auth/refresh`, {
@@ -355,6 +367,11 @@ async function proxyRequest(
   request: NextRequest,
   params: Promise<{ path: string[] }>,
 ) {
+  // CSRF: unsafe methods must come from this app's own origin (safe
+  // methods pass through untouched — see csrf.ts).
+  const crossSite = rejectCrossSiteRequest(request);
+  if (crossSite) return crossSite;
+
   const { path } = await params;
   const route = normalizeUpstreamRoute(path);
   if (!route) {
@@ -379,7 +396,7 @@ async function proxyRequest(
 
   // Forward the caller's Content-Type (never hardcode application/json), the
   // media/conditional headers (Range/Accept/If-*), and the inbound client
-  // IP chain (forwarded verbatim — see client-ip.ts).
+  // IP (a single trusted value — see client-ip.ts).
   const headers: Record<string, string> = {
     ...forwardedClientIpHeadersFrom(request.headers),
   };
@@ -415,24 +432,31 @@ async function proxyRequest(
   });
 
   if (response.status === 401) {
-    const userId = accessToken
-      ? (decodeJwtSubject(accessToken) ?? "anonymous")
-      : "anonymous";
-    let refreshPromise = refreshPromises.get(userId);
-
-    if (!refreshPromise) {
-      refreshPromise = refreshTokens(request);
-      refreshPromises.set(userId, refreshPromise);
-    }
-
-    // The single-flight promise resolves to a plain outcome object, so every
-    // waiter gets a definite answer and no shared Response body is consumed
-    // twice.
+    // Single-flight keyed by THIS request's refresh token: every waiter on a
+    // given promise presented the exact same refresh cookie, so the cookies
+    // set below always come from a refresh performed with this request's own
+    // refresh token.
+    const refreshToken = cookieStore.get("pp_refresh")?.value;
     let outcome: RefreshOutcome;
-    try {
-      outcome = await refreshPromise;
-    } finally {
-      refreshPromises.delete(userId);
+    if (!refreshToken) {
+      outcome = { kind: "unauthorized" };
+    } else {
+      const flightKey = refreshFlightKey(refreshToken);
+      let refreshPromise = refreshPromises.get(flightKey);
+      if (!refreshPromise) {
+        refreshPromise = refreshTokens(request, refreshToken);
+        refreshPromises.set(flightKey, refreshPromise);
+      }
+      // The single-flight promise resolves to a plain outcome object, so
+      // every waiter gets a definite answer and no shared Response body is
+      // consumed twice.
+      try {
+        outcome = await refreshPromise;
+      } finally {
+        if (refreshPromises.get(flightKey) === refreshPromise) {
+          refreshPromises.delete(flightKey);
+        }
+      }
     }
 
     if (outcome.kind === "ok") {
@@ -452,7 +476,9 @@ async function proxyRequest(
           filePath,
           request.headers.get("origin"),
           pageId,
-          userId,
+          // Asset tokens bind to the subject of the token actually used
+          // upstream (the freshly rotated one), not the stale cookie.
+          decodeJwtSubject(outcome.accessToken),
         );
         setAuthCookiesOn(finalResponse, outcome);
         return finalResponse;
