@@ -923,6 +923,93 @@ code)` in both SW and panel consoles so any residual failure names itself).
   with the operator's rebuild + reload. Runbook note: CI backend lint floats
   with unpinned ruff (see 2026-11-11 record) — pinning still recommended.
 
+### Ops record — 2026-12-07 (outage: host power-cycle → frontend supervision: @reboot cron → systemd user unit)
+
+- Outage: abrupt host power-cycle ~15:05 CET (no shutdown record in wtmp —
+  power was cut, not a clean reboot); the frontend ran unsupervised
+  (plain `next start`, no process manager — §1), so nothing brought it back
+  → pagepocket.app served 502 until manual restart 15:38 CET
+  (`nohup npm run start -- -H 127.0.0.1 > next.log 2>&1 < /dev/null &`;
+  next-server PID 63190 on 127.0.0.1:3000).
+- Interim fix (user-approved; **superseded same day**, see below): `@reboot`
+  auto-start added to siim's crontab — idempotent (`pgrep` guard: no second
+  instance when one is already up), sources nvm explicitly (cron's PATH has
+  no nvm), 20 s boot-settle sleep, logs overwrite `next.log` (runbook
+  convention), stdin /dev/null, setsid+nohup+`&` detached. Exact line
+  installed (after the pre-existing 03:15 MySQL backup entry from §3 step 6):
+  ```
+  @reboot sleep 20 && export NVM_DIR="$HOME/.nvm" && . "$NVM_DIR/nvm.sh" && cd /var/www/Web-Downloader-Extension/pagepocket/frontend && (pgrep -f "[n]ext-server" >/dev/null || nohup setsid npm run start -- -H 127.0.0.1 > next.log 2>&1 < /dev/null &)
+  ```
+  **Do not "fix" the pattern back to bare `next-server`**: cron runs the
+  whole line as one `sh -c` argv, so the pattern text appears in the
+  guard's own cmdline and `pgrep -f "next-server"` matches itself → guard
+  always "succeeds" → the server would NEVER start at boot (verified on
+  host). The `[n]ext-server` bracket regex matches the real process only.
+  (Matters again only if cron supervision is ever re-adopted.)
+- Interim fix verified 2026-12-07 without rebooting (live server untouched):
+  the line's inner body executed exactly as cron would (`sh -c`, single
+  argv) while next-server ran → guard detected it, spawned nothing (still
+  exactly one `next-server`, PID 63190; :3000 → 200); not-running branch
+  dry-run → nvm.sh sources under cron's `/bin/sh`, npm resolves
+  (`~/.nvm/versions/node/v24.15.0/bin/npm`), start path armed. Also
+  supersedes §8's spike-era "no user crontab" note.
+- **Final supervision (same day, user-approved): systemd user unit.** The
+  @reboot line above was removed from siim's crontab when the unit cutover
+  landed 15:53 CET; the 03:15 MySQL backup entry was kept and the
+  pre-change crontab saved on the host to
+  `/home/siim/crontab-backup-2026-12-07-pre-systemd-frontend.txt`.
+  Unit `~/.config/systemd/user/pagepocket-frontend.service`:
+
+  ```ini
+  [Unit]
+  Description=PagePocket frontend (Next.js via nvm node)
+
+  [Service]
+  Type=simple
+  WorkingDirectory=/var/www/Web-Downloader-Extension/pagepocket/frontend
+  ExecStart=/bin/bash -lc 'export NVM_DIR="$$HOME/.nvm" && . "$$NVM_DIR/nvm.sh" && exec npm run start -- -H 127.0.0.1'
+  Restart=always
+  RestartSec=5
+  StandardOutput=append:/var/www/Web-Downloader-Extension/pagepocket/frontend/next.log
+  StandardError=append:/var/www/Web-Downloader-Extension/pagepocket/frontend/next.log
+
+  [Install]
+  WantedBy=default.target
+  ```
+
+  - **The `$$` escapes are load-bearing**: systemd expands `$VAR` in
+    ExecStart even inside quotes, BEFORE the shell sees it, and `NVM_DIR`
+    is not in the user manager's environment → a single `$NVM_DIR` arrives
+    empty (probe-verified `NVM_DIR=[]`) and nvm sourcing would fail.
+    `$$` hands bash a literal `$`, which then expands it itself (probe
+    through the exact unit line: node v24.15.0, same
+    `~/.nvm/versions/node/v24.15.0/bin/npm` as the manual run).
+  - `loginctl enable-linger` as siim works without sudo → `Linger=yes`;
+    the headless user manager (`systemd --user`, PID 61440) starts the
+    unit at boot with no login session. Over SSH `systemctl --user` just
+    works (`XDG_RUNTIME_DIR=/run/user/1000` already exported). systemd
+    255 supports `StandardOutput=append:`, so logging stays on the
+    existing `next.log` (append now, no longer overwrite).
+  - Cutover + verification 2026-12-07: unit `enable`d (default.target
+    wants), manual instance stopped (npm wrapper 63118 SIGTERM — its
+    next-server child 63190 outlived it and was killed separately; npm
+    does not reliably forward signals), unit started → active. npm PID
+    94353 parented by user systemd, exactly one next-server tree;
+    :3000 → 200; `curl -sI https://pagepocket.app` → 200. Crash-restart
+    test: killed next-server 94664 → systemd respawned PID 95594
+    (Restart=always/5 s), unit active, :3000 and pagepocket.app → 200
+    again. Final crontab = only the 03:15 MySQL backup line.
+
+- Same-day docker hygiene (user-approved; live app untouched): server-app-1
+  restart policy `on-failure` → `unless-stopped` via `docker update`
+  (on-failure only revives non-zero exits, so it is no guarantee across a
+  power-cycle/boot; unless-stopped always comes back on daemon start
+  unless manually stopped — policy took effect without restarting the
+  container, verified via `docker inspect`); removed the ~7-month-old
+  exited `hello-world` leftover (`mystifying_johnson`, Exited (0)) after
+  verifying image + status — `docker ps -a` no longer lists it.
+  server-app-1 stayed Up throughout, `:8000/api/v1/health` → 200.
+
 ## 15. Extension ID & Google OAuth redirect URI (easier-auth)
 
 The extension ID is pinned by the `key` field in `public/manifest.json`
