@@ -96,3 +96,6 @@ For production, run behind a reverse proxy (nginx, Caddy, or cloud LB) that term
 2. Make changes with tests
 3. Ensure `pnpm lint && pnpm typecheck && pnpm test && pnpm build` all pass
 4. Open a pull request
+
+<!-- Built per-release into frontend-releases/<sha> and swapped via the
+     frontend-current symlink (deploy-pipeline-hardening D2/D9; runbook §4a). -->
