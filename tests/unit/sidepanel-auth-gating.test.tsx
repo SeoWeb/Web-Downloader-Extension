@@ -13,10 +13,17 @@
  *     "Continue without PagePocket" turns cloud OFF and returns the Filter.
  * (c) The announcement's "Get started" followed by the auth form leaves
  *     the download form reachable in ONE click (via the opt-out).
- * (d) A transient (network) failure during auth refresh sets
+ * (d) A transient (network) failure during auth init sets
  *     `authUnreachable`, keeps the Filter in front with the amber banner,
  *     and the banner's Retry re-runs auth init. A 401 is definitive — no
  *     banner, the auth form shows instead.
+ *
+ * Since extension-auth-and-queue-reliability D1 the panel never drives the
+ * client's refresh/restore paths itself: token refresh and keep-signed-in
+ * restore run in the BACKGROUND service worker, and the store asks for a
+ * token via the PAGEPOCKET_GET_ACCESS_TOKEN message, whose structured
+ * reply ({accessToken,…} | {error: "auth"|"transient"}) these tests script
+ * (same mock as pagepocket-store-init.test.ts).
  *
  * Same harness as server-service-health.test.tsx / filter-text-only.test.tsx:
  * react-dom/client + act, no @testing-library, i18n resolved through the
@@ -27,6 +34,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../src/i18n/locales/en.json";
+import { messageActions } from "../../src/common/message";
 
 // ---------------------------------------------------------------------------
 // i18n mock — resolve through the REAL en.json (flat dotted key → nested
@@ -79,9 +87,23 @@ vi.mock("../../src/background/download-core", () => ({
 }));
 
 // ---------------------------------------------------------------------------
-// pagepocket-client — REAL error classes + REAL isTransientAuthError back
-// the store; only the client's network methods are replaced so each
-// scenario can script refresh/restore outcomes.
+// (extension-auth-and-queue-reliability D1 / task 1.2) initializeFromStorage
+// no longer calls the client's refresh/restore paths directly — it asks the
+// service worker via the PAGEPOCKET_GET_ACCESS_TOKEN message. The mock
+// below scripts the worker's structured reply for each scenario; without
+// it the store's message call would reject in jsdom (setup.cjs has no
+// chrome.runtime) and every init would land in authUnreachable.
+// ---------------------------------------------------------------------------
+const sendMessageToBackgroundMock = vi.fn();
+
+vi.mock("../../src/client/message", () => ({
+  sendMessageToBackground: (...args: unknown[]) =>
+    sendMessageToBackgroundMock(...args),
+}));
+
+// ---------------------------------------------------------------------------
+// pagepocket-client — the client mocks are kept ONLY to assert the panel
+// NEVER drives them itself (the worker owns refresh/restore now).
 // ---------------------------------------------------------------------------
 
 const restorePersistedSessionMock = vi.fn();
@@ -332,6 +354,16 @@ beforeEach(() => {
   refreshTokenMock.mockReset();
   logoutMock.mockReset();
   restorePersistedSessionMock.mockResolvedValue(null);
+  // Default reply for the mount-triggered initializeFromStorage calls
+  // (Filter / PagePocketAuth / PagePocketAnnouncement all init on mount):
+  // the worker reports "definitively signed out, nothing to restore" —
+  // which keeps the seeded `isAuthenticated: false` intact. Tests that
+  // need another outcome override this in their body.
+  sendMessageToBackgroundMock.mockReset();
+  sendMessageToBackgroundMock.mockResolvedValue({
+    error: "auth",
+    message: "No refresh token available",
+  });
   seedStore({});
   Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
   const local = localStore();
@@ -382,8 +414,9 @@ describe("shouldShowAuthForm (D1 gate)", () => {
 describe("auth gating in the panel (D1 / task 1.7a)", () => {
   it("cloud ON with isAuthenticated undefined renders the Filter, not the auth form", async () => {
     localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
-    // Auth init in flight (never resolves) → isAuthenticated stays unknown.
-    restorePersistedSessionMock.mockImplementation(() => new Promise(() => {}));
+    // Auth init in flight (the worker token request never resolves) →
+    // isAuthenticated stays unknown.
+    sendMessageToBackgroundMock.mockImplementation(() => new Promise(() => {}));
     seedStore({ cloudStorageEnabled: true, isAuthenticated: undefined });
 
     const ui = renderUi(<GateHarness />);
@@ -482,63 +515,86 @@ describe("announcement funnel stays escapable (D1 / task 1.7c)", () => {
 // ---------------------------------------------------------------------------
 
 describe("authUnreachable banner (D1 / task 1.7d)", () => {
-  it("a network error during refresh sets authUnreachable, keeps the Filter in front, and Retry re-runs init", async () => {
-    const { PagePocketUploadError } =
-      await import("../../src/background/pagepocket-client");
+  it("a transient token error during init sets authUnreachable, keeps the Filter in front, and Retry re-runs the message init", async () => {
     localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
-    // Expired session auth → init takes the refresh path.
+    // Expired session auth → init asks the service worker for a fresh
+    // token via PAGEPOCKET_GET_ACCESS_TOKEN.
     sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
       user: { id: "user-1", email: "u@x.io" },
       expiresAt: Math.floor(Date.now() / 1000) - 120,
     };
-    refreshTokenMock.mockRejectedValue(
-      new PagePocketUploadError("Network error: offline"),
-    );
+    // The worker classified the refresh failure (network offline) as
+    // transient — the structured reply keeps every stored token.
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "transient",
+      message: "Network error: offline",
+    });
     seedStore({ cloudStorageEnabled: true });
 
     await act(async () => {
       await usePagePocketStore.getState().initializeFromStorage();
     });
 
-    expect(usePagePocketStore.getState().authUnreachable).toBe(true);
-    expect(usePagePocketStore.getState().isAuthenticated).toBeUndefined();
+    const state = usePagePocketStore.getState();
+    expect(state.authUnreachable).toBe(true);
+    expect(state.isAuthenticated).toBeUndefined();
+    // The panel asked the WORKER for a forced token and never drove the
+    // client's refresh/restore paths itself.
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledWith(
+      messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+      { forceRefresh: true },
+    );
+    expect(refreshTokenMock).not.toHaveBeenCalled();
+    expect(restorePersistedSessionMock).not.toHaveBeenCalled();
 
     const ui = renderUi(<GateHarness />);
     await flush();
+    // Drain the mount-triggered init (Filter's usePagePocket) so the
+    // single-flight guard is idle before Retry starts a fresh round.
+    await act(async () => {
+      await usePagePocketStore.getState().authInitPromise;
+    });
 
     // The Filter stays in front — no auth-form lockout — with the banner.
     expect(ui.container.textContent).toContain(START_DOWNLOAD_TEXT);
     expect(ui.container.textContent).toContain(BANNER_TEXT);
     expect(ui.container.textContent).not.toContain(CONTINUE_WITHOUT_TEXT);
 
-    // The banner's Retry re-runs auth initialization.
-    const callsBeforeRetry = refreshTokenMock.mock.calls.length;
+    // The banner's Retry re-runs auth initialization through the message
+    // path (never a direct client refresh).
+    const callsBeforeRetry = sendMessageToBackgroundMock.mock.calls.length;
     const retry = ui.findButtonByText(RETRY_AUTH_TEXT);
     expect(retry).not.toBeNull();
     ui.click(retry!);
     await flush();
 
-    expect(refreshTokenMock.mock.calls.length).toBeGreaterThan(
+    expect(sendMessageToBackgroundMock.mock.calls.length).toBeGreaterThan(
       callsBeforeRetry,
     );
-    // Still unreachable (the mock keeps failing) — banner stays honest.
+    expect(sendMessageToBackgroundMock).toHaveBeenLastCalledWith(
+      messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+      { forceRefresh: true },
+    );
+    // Still unreachable (the worker keeps reporting the transient error)
+    // — banner stays honest.
     expect(usePagePocketStore.getState().authUnreachable).toBe(true);
     expect(ui.container.textContent).toContain(BANNER_TEXT);
 
     ui.unmount();
   });
 
-  it("a 401 during refresh is definitive — no banner, the auth form shows", async () => {
-    const { PagePocketAuthError } =
-      await import("../../src/background/pagepocket-client");
+  it("an auth-classified token reply is definitive — no banner, the auth form shows", async () => {
     localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
     sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
       user: { id: "user-1", email: "u@x.io" },
       expiresAt: Math.floor(Date.now() / 1000) - 120,
     };
-    refreshTokenMock.mockRejectedValue(
-      new PagePocketAuthError("Token refresh failed", 401),
-    );
+    // 401 from /auth/refresh: the worker reports the definitive verdict
+    // in its structured reply (and already cleared both storage areas).
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "auth",
+      message: "Token refresh failed",
+    });
     seedStore({ cloudStorageEnabled: true });
 
     await act(async () => {
@@ -548,6 +604,13 @@ describe("authUnreachable banner (D1 / task 1.7d)", () => {
     const state = usePagePocketStore.getState();
     expect(state.authUnreachable).toBe(false);
     expect(state.isAuthenticated).toBe(false);
+    // The verdict came from the worker's message reply, not a direct
+    // client refresh in the panel.
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledWith(
+      messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+      { forceRefresh: true },
+    );
+    expect(refreshTokenMock).not.toHaveBeenCalled();
 
     const ui = renderUi(<GateHarness />);
     await flush();

@@ -40,7 +40,13 @@ export type MessageAction =
   // (google-sign-in-via-background) Run the Google PKCE sign-in flow in the
   // background service worker — chrome.identity is unreliable from a side
   // panel, and the background owns all chrome.* plumbing.
-  | "GOOGLE_SIGN_IN";
+  | "GOOGLE_SIGN_IN"
+  // (extension-auth-and-queue-reliability D1 / task 1.1) Ask the service
+  // worker — the single refresh owner — for a valid PagePocket access
+  // token. Payload `{ forceRefresh?: boolean }`; the reply is
+  // `{ accessToken, expiresAt, user }` or `{ error: "auth" | "transient",
+  // message }`. The panel never calls /api/v1/auth/refresh itself.
+  | "PAGEPOCKET_GET_ACCESS_TOKEN";
 
 /**
  * (extension-upgrade-cloud-mode-ux D7 / task 8.2) Actions that mutate
@@ -68,6 +74,10 @@ export const PRIVILEGED_ACTIONS: ReadonlySet<MessageAction> =
     "SERVER_UPLOAD_CONTENT",
     "SCRAPER_RESUME_FROM_PARK",
     "DISMISS_INTERRUPTED_DOWNLOAD",
+    // (extension-auth-and-queue-reliability D1 / task 1.1) The access token
+    // is handed out to THIS extension's pages only — a content script or
+    // foreign extension must never be able to ask for it.
+    "PAGEPOCKET_GET_ACCESS_TOKEN",
   ]);
 
 export const messageActions: Record<MessageAction, MessageAction> = {
@@ -110,4 +120,6 @@ export const messageActions: Record<MessageAction, MessageAction> = {
   PAGEPOCKET_UPLOAD_ERROR: "PAGEPOCKET_UPLOAD_ERROR",
   // (google-sign-in-via-background)
   GOOGLE_SIGN_IN: "GOOGLE_SIGN_IN",
+  // (extension-auth-and-queue-reliability D1 / task 1.1)
+  PAGEPOCKET_GET_ACCESS_TOKEN: "PAGEPOCKET_GET_ACCESS_TOKEN",
 };

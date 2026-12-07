@@ -28,6 +28,9 @@ import {
   AuthenticationError,
 } from "./server-client";
 import { launchGoogleSignIn, GoogleSignInError } from "./google-auth";
+import { pagepocketClient, isTransientAuthError } from "./pagepocket-client";
+import { isHttpUrl } from "./urlUtils";
+import { getFetchPolicyViolation } from "../utils/policyFetch";
 
 interface ServerSessionState {
   sessionId: string | null;
@@ -427,6 +430,35 @@ export async function messageWorker(
       const cameFromStorage = checkpoint !== null;
 
       if (!checkpoint && data?.serverSessionId) {
+        // (extension-auth-and-queue-reliability §6.5 / design D9) This
+        // fallback checkpoint is built from PANEL-SUPPLIED data, not from
+        // trusted storage state: message-supplied resourceUrls are untrusted
+        // input to the resume re-fetch loop. Filter every entry through the
+        // asset fetch security policy — http(s) only, and private/intranet
+        // hosts only when the checkpoint's tabUrl is itself on that host or
+        // a private host — before it is placed in the checkpoint. Rejected
+        // entries are dropped and logged; the resume still proceeds with
+        // whatever passed.
+        const candidateUrls: Array<{
+          url: string;
+          path: string;
+          contentType: string;
+          size?: number;
+        }> = Array.isArray(data.resourceUrls) ? data.resourceUrls : [];
+        const policyCheckedUrls = candidateUrls.filter((entry) => {
+          const url = entry?.url;
+          const violation =
+            typeof url === "string" && isHttpUrl(url)
+              ? getFetchPolicyViolation(url, data.tabUrl)
+              : "only http(s) resource URLs may be fetched";
+          if (violation) {
+            console.warn(
+              `[Resume] Dropped policy-violating resource URL: ${String(url)} (${violation})`,
+            );
+            return false;
+          }
+          return true;
+        });
         checkpoint = {
           downloadInterrupted: true,
           serverSessionId: data.serverSessionId,
@@ -434,7 +466,7 @@ export async function messageWorker(
           tabId: data.tabId,
           phase: data.phase || "scraping",
           timestamp: data.timestamp || Date.now(),
-          resourceUrls: data.resourceUrls,
+          resourceUrls: policyCheckedUrls,
         };
       }
 
@@ -927,6 +959,41 @@ export async function messageWorker(
         const code = err instanceof GoogleSignInError ? err.code : "failed";
         console.warn("[GoogleSignIn] failed:", code);
         return { googleSignInError: code };
+      }
+    }
+
+    case messageActions.PAGEPOCKET_GET_ACCESS_TOKEN: {
+      // (extension-auth-and-queue-reliability D1 / task 1.1) The service
+      // worker is the SINGLE refresh owner: extension pages (side panel)
+      // ask for an access token with this message instead of calling
+      // /api/v1/auth/refresh themselves — a second context refreshing with
+      // the same refresh token trips the backend's reuse detection and
+      // revokes the whole token family. The sender guard in listenMessage
+      // already restricted this action to this extension's own pages
+      // (PRIVILEGED_ACTIONS). The reply is structured (never thrown) so the
+      // typed auth/transient classification survives the message channel:
+      // {accessToken, expiresAt, user} | {error: "auth" | "transient",
+      // message}. "auth" = definitive (worker cleared storage); "transient"
+      // = network/429/5xx (tokens kept, retry later).
+      try {
+        const forceRefresh = data?.forceRefresh === true;
+        const token = await pagepocketClient.getAccessToken({ forceRefresh });
+        return {
+          accessToken: token.accessToken,
+          expiresAt: token.expiresAt,
+          user: token.user,
+        };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Token acquisition failed";
+        if (isTransientAuthError(err)) {
+          console.warn(
+            "[PagePocketAuth] transient token acquisition failure:",
+            message,
+          );
+          return { error: "transient", message };
+        }
+        return { error: "auth", message };
       }
     }
 

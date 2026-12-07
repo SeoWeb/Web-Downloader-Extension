@@ -149,6 +149,36 @@ export function upgradeInsecureServerUrl(
 }
 
 /**
+ * Mint a fresh extension instance identifier (D10).
+ *
+ * Identifiers come from a cryptographically secure source: `crypto.randomUUID()`
+ * when available, otherwise 16 bytes (128 bits) of `crypto.getRandomValues()`
+ * output hex-encoded. `Math.random()` is never used — the instance id gates
+ * credential registration and must be unguessable
+ * (spec: extension-identity-lifecycle). The `ext-` prefix aids log readability.
+ *
+ * @throws when no Web Crypto randomness is available (never falls back to a
+ * predictable source).
+ */
+function mintInstanceId(): string {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi && typeof cryptoApi.randomUUID === "function") {
+    return `ext-${cryptoApi.randomUUID()}`;
+  }
+  if (cryptoApi && typeof cryptoApi.getRandomValues === "function") {
+    const bytes = new Uint8Array(16); // 128 bits of entropy
+    cryptoApi.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+      "",
+    );
+    return `ext-${hex}`;
+  }
+  throw new Error(
+    "No cryptographically secure randomness available to mint an instance id",
+  );
+}
+
+/**
  * HTTP error with status code, thrown by ServerClient for 4xx responses.
  * Includes `retryAfter` (seconds) for 429 Rate Limit responses and the
  * machine-readable `detail.error` code (e.g. "cloud_not_linked") when the
@@ -1689,7 +1719,7 @@ export class ServerClient {
     } catch {
       // Non-critical — we overwrite it below anyway
     }
-    const id = `ext-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const id = mintInstanceId();
     await this.saveInstanceIdToStorage(id);
     return id;
   }
@@ -1697,7 +1727,7 @@ export class ServerClient {
   private async getOrCreateInstanceId(): Promise<string> {
     try {
       if (!chrome?.storage?.session) {
-        return `ext-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        return mintInstanceId();
       }
 
       const result = await chrome.storage.session.get(
@@ -1707,11 +1737,11 @@ export class ServerClient {
         return result[EXTENSION_INSTANCE_ID_KEY] as string;
       }
 
-      const id = `ext-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const id = mintInstanceId();
       await chrome.storage.session.set({ [EXTENSION_INSTANCE_ID_KEY]: id });
       return id;
     } catch {
-      return `ext-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      return mintInstanceId();
     }
   }
 

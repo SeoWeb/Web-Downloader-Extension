@@ -5,6 +5,10 @@
  * - rate recovers to the actually configured default (not a hardcoded 2)
  * - Retry-After (ms) threads into adjustRateLimit
  * - Crawl-delay is parsed only from the `*` robots group
+ *
+ * Covers OpenSpec task 5.4 of "extension-auth-and-queue-reliability":
+ * - crawl-delay cap: invalid values ignored, effective delay ≤ 2000 ms,
+ *   including values served from the robots.txt cache
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,7 +123,9 @@ describe("DomainLimiter", () => {
         "Crawl-delay: 3",
       ].join("\n");
 
-      expect(limiter.parseCrawlDelay(robots)).toBe(3000);
+      // 3 s is parsed from the * group, then capped at MAX_CRAWL_DELAY_MS
+      // (task 5.4).
+      expect(limiter.parseCrawlDelay(robots)).toBe(2000);
     });
 
     it("tolerates comments, blank lines and float delays", () => {
@@ -181,6 +187,63 @@ describe("DomainLimiter", () => {
           resolve();
         }, 60);
       });
+    });
+  });
+
+  describe("crawl-delay cap (task 5.4)", () => {
+    it.each([
+      ["absurdly large", "User-agent: *\nCrawl-delay: 86400\n"],
+      ["negative", "User-agent: *\nCrawl-delay: -1\n"],
+      ["non-numeric", "User-agent: *\nCrawl-delay: abc\n"],
+    ])("treats %s Crawl-delay values as no crawl delay", (_name, robots) => {
+      const limiter = new DomainLimiter("cap-invalid.test", 8);
+      expect(limiter.parseCrawlDelay(robots)).toBe(0);
+    });
+
+    it("honors sub-second delays", () => {
+      const limiter = new DomainLimiter("cap-float.test", 8);
+      expect(limiter.parseCrawlDelay("User-agent: *\nCrawl-delay: 0.5\n")).toBe(
+        500,
+      );
+    });
+
+    it("parses Crawl-delay: 10 as the capped 2000 ms", () => {
+      const limiter = new DomainLimiter("cap-parse.test", 8);
+      expect(limiter.parseCrawlDelay("User-agent: *\nCrawl-delay: 10\n")).toBe(
+        2000,
+      );
+    });
+
+    it("applies the fetched cap so requests are spaced by at most 2 s", async () => {
+      const fetchMock = vi.fn(
+        async () =>
+          new Response("User-agent: *\nCrawl-delay: 10\n", { status: 200 }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const limiter = new DomainLimiter("cap-fetch.test", 8);
+      await vi.waitFor(() => expect(limiter.crawlDelay).toBe(2000));
+
+      limiter.startRequest();
+      expect(limiter.getWaitTime()).toBeLessThanOrEqual(2000);
+    });
+
+    it("caps crawl-delay values served from the robots.txt cache", () => {
+      const limiter = new DomainLimiter("cap-cache.test", 8);
+      // Seed the private robots cache with a valid-but-uncapped 10 s delay
+      // and a fresh timestamp, then re-run the initialization so the cached
+      // assignment path is exercised.
+      const internals = limiter as unknown as {
+        robotsTxtCache: Map<string, number>;
+        robotsTxtCacheTime: Map<string, number>;
+        initializeCrawlDelay: () => void;
+      };
+      internals.robotsTxtCache.set("cap-cache.test", 10000);
+      internals.robotsTxtCacheTime.set("cap-cache.test", Date.now());
+
+      internals.initializeCrawlDelay();
+
+      expect(limiter.crawlDelay).toBe(2000);
     });
   });
 

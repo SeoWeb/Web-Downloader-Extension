@@ -66,6 +66,28 @@ export class PagePocketUploadError extends Error {
   }
 }
 
+/**
+ * (extension-auth-and-queue-reliability D3 / task 2.1) Refresh failure that
+ * does NOT say anything about the grant state: network error, timeout,
+ * HTTP 429 or any 5xx. The session and the persisted keep-signed-in slice
+ * MUST stay untouched — only HTTP 400/401 from /auth/refresh are definitive
+ * (403 is policy, not grant state). `retryAfterMs` carries the parsed
+ * `Retry-After` header so the retry loop can honor the server's hint.
+ */
+export class PagePocketTransientError extends Error {
+  /** HTTP status the transient failure came from, when one exists. */
+  public readonly statusCode?: number;
+  /** Parsed `Retry-After` hint in milliseconds, when the response had one. */
+  public readonly retryAfterMs?: number;
+
+  constructor(message: string, statusCode?: number, retryAfterMs?: number) {
+    super(message);
+    this.name = "PagePocketTransientError";
+    this.statusCode = statusCode;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 export class PagePocketQuotaError extends Error {
   constructor(message: string) {
     super(message);
@@ -76,10 +98,6 @@ export class PagePocketQuotaError extends Error {
 /**
  * Transient-versus-definitive classification for auth-init failures
  * (extension-upgrade-cloud-mode-ux D1 / task 1.2).
- *
- * Local stand-in for the reusable classifier owned by the
- * `extension-auth-and-queue-reliability` change (not landed yet) — swap it
- * for that helper when it arrives.
  *
  * transient  → network errors, timeouts, HTTP 429 and 5xx: the store may
  *              set `authUnreachable` and keep the download form usable.
@@ -101,6 +119,14 @@ export function isTransientAuthError(err: unknown): boolean {
   const transientStatus =
     typeof statusCode === "number" && (statusCode === 429 || statusCode >= 500);
 
+  if (
+    err instanceof PagePocketTransientError ||
+    errName === "PagePocketTransientError"
+  ) {
+    // (extension-auth-and-queue-reliability D3) The refresh path's own
+    // transient classification — transient by construction.
+    return true;
+  }
   if (
     err instanceof PagePocketUploadError ||
     errName === "PagePocketUploadError"
@@ -175,6 +201,33 @@ const CONTROL_CALL_TIMEOUT_MS = 60_000;
 const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
+// (extension-auth-and-queue-reliability D3 / task 2.2) Refresh retry backoff
+// ---------------------------------------------------------------------------
+
+/** Delays before retry 1/2/3 of a transient refresh failure. */
+const REFRESH_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+/** Upper bound for an honored `Retry-After` hint. */
+const REFRESH_RETRY_AFTER_CAP_MS = 30_000;
+
+/**
+ * Parse a `Retry-After` header into milliseconds. Delta-seconds are used
+ * as-is; an HTTP-date is converted against the current clock. Anything
+ * unparseable yields undefined (caller falls back to the base delay).
+ */
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return seconds * 1000;
+  }
+  const at = Date.parse(header);
+  if (!Number.isNaN(at)) {
+    return Math.max(0, at - Date.now());
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -213,6 +266,28 @@ export class PagePocketClient {
     if (this.baseUrl) {
       // D11 (task 7.4): refuse insecure configuration instead of warning
       assertSecureBaseUrl(this.baseUrl, "PagePocket URL");
+    }
+
+    // (extension-auth-and-queue-reliability D2 / task 1.6) Cross-context
+    // sync: whenever any context rewrites the session auth (rotation after
+    // a refresh, login, logout), every PagePocketClient instance adopts the
+    // new state immediately instead of holding a stale token in memory.
+    // The mutex's re-read (see refreshWithMutex) remains the authoritative
+    // check right before a refresh; this listener keeps the cache fresh
+    // between calls.
+    if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+      chrome.storage.onChanged.addListener(
+        (
+          changes: Record<string, chrome.storage.StorageChange | undefined>,
+          areaName: string,
+        ) => {
+          if (areaName !== "session") return;
+          const change = changes[PAGEPOCKET_AUTH_STORAGE_KEY];
+          if (!change) return;
+          this.authState =
+            (change.newValue as PagePocketAuthState | null | undefined) ?? null;
+        },
+      );
     }
   }
 
@@ -289,49 +364,65 @@ export class PagePocketClient {
     return this.saveAuth(data, keepSignedIn);
   }
 
-  async refreshToken(token?: string): Promise<string> {
-    // MV3 restart: in the service-worker context authState is null even
-    // though a valid session/keep-signed-in copy lives in storage. Hydrate
-    // it so (1) the refresh token is actually found and (2) the rotation
-    // below is persisted — dropping the rotated refresh token kept the
-    // now-revoked pre-rotation token on disk, and the next restart's
-    // refresh tripped reuse detection → wiped session (keep-signed-in
-    // logout-on-restart, part b). Only hydrate when a refresh token is
-    // actually found — never fabricate state.
-    if (!this.authState) {
-      const stored = await this.loadAuthFromStorage();
-      if (stored?.refreshToken) {
-        this.authState = stored;
-      } else {
-        const persisted = await this.loadPersistedAuthLocal();
-        if (persisted?.refreshToken) {
-          this.authState = {
-            accessToken: "",
-            refreshToken: persisted.refreshToken,
-            expiresAt: 0,
-            user: persisted.user,
-          };
-        }
-      }
-    }
-
-    const refreshToken = token ?? this.authState?.refreshToken;
+  /**
+   * One network round-trip of the refresh flow — private by design
+   * (extension-auth-and-queue-reliability D1 / task 1.5): every caller MUST
+   * go through `refreshWithMutex()` so concurrent contexts share a single
+   * in-flight refresh instead of presenting the same refresh token twice
+   * (backend reuse detection revokes the whole token family on reuse).
+   *
+   * Hydration no longer happens here: the mutex body re-reads
+   * chrome.storage.session (D2) and may hydrate the keep-signed-in slice
+   * from disk (D2) before this method runs, so `this.authState` always
+   * carries the refresh token to present — never a stale one.
+   *
+   * Failure classification (D3 / task 2.1): HTTP 400/401 are definitive
+   * (invalid_grant / expired / revoked) → `clearAuth()` + PagePocketAuthError.
+   * 429, any 5xx, network errors and timeouts are transient → the session
+   * and the persisted keep-signed-in slice stay UNTOUCHED and a
+   * PagePocketTransientError (with `retryAfterMs` when the response carried
+   * a `Retry-After` header) is thrown. 403 is policy, not grant state, so
+   * it is transient too.
+   */
+  private async performRefresh(): Promise<string> {
+    const refreshToken = this.authState?.refreshToken;
     if (!refreshToken) {
       throw new PagePocketAuthError("No refresh token available");
     }
 
-    const res = await this.unauthenticatedFetch("/api/v1/auth/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
+    let res: Response;
+    try {
+      res = await this.unauthenticatedFetch("/api/v1/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+    } catch (err) {
+      // Network error / timeout — the call never got an answer, so the
+      // grant state is unknown: keep every stored token and report the
+      // failure as transient.
+      if (err instanceof PagePocketTransientError) throw err;
+      throw new PagePocketTransientError(
+        `Token refresh unavailable: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
 
     if (!res.ok) {
-      await this.clearAuth();
-      // The status rides on the error so the store can classify the
-      // failure (extension-upgrade-cloud-mode-ux D1): 429/5xx are
-      // transient, 400/401 definitive.
-      throw new PagePocketAuthError("Token refresh failed", res.status);
+      const retryAfterMs = parseRetryAfterMs(res.headers.get("Retry-After"));
+      if (res.status === 400 || res.status === 401) {
+        // Definitive: the refresh token itself is invalid/expired/revoked.
+        await this.clearAuth();
+        throw new PagePocketAuthError("Token refresh failed", res.status);
+      }
+      // 429 / 5xx / anything else — server-side or policy trouble, not a
+      // verdict on the grant. Leave session + persisted storage alone.
+      throw new PagePocketTransientError(
+        "Token refresh temporarily unavailable",
+        res.status,
+        retryAfterMs,
+      );
     }
 
     const data = (await res.json()) as RefreshResponse;
@@ -355,6 +446,33 @@ export class PagePocketClient {
     }
 
     return access_token;
+  }
+
+  /**
+   * (D3 / task 2.2) Run `performRefresh` with bounded exponential backoff
+   * over transient failures: up to three retries after the initial attempt,
+   * waiting 1 s / 2 s / 4 s — or the `Retry-After` hint when the response
+   * carried one (capped at 30 s). Definitive failures (PagePocketAuthError
+   * after 400/401) are never retried. All joiners of the refresh mutex
+   * share this same retried promise.
+   */
+  private async performRefreshWithBackoff(): Promise<string> {
+    let attempt = 0;
+    for (;;) {
+      try {
+        return await this.performRefresh();
+      } catch (err) {
+        if (!(err instanceof PagePocketTransientError)) throw err;
+        if (attempt >= REFRESH_RETRY_DELAYS_MS.length) throw err;
+        const base = REFRESH_RETRY_DELAYS_MS[attempt];
+        const waitMs = Math.min(
+          err.retryAfterMs ?? base,
+          REFRESH_RETRY_AFTER_CAP_MS,
+        );
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
   }
 
   async logout(): Promise<void> {
@@ -436,20 +554,159 @@ export class PagePocketClient {
     throw new PagePocketAuthError("Not authenticated");
   }
 
-  private refreshWithMutex(): Promise<string> {
+  /**
+   * (extension-auth-and-queue-reliability D1 / task 1.1) Token acquisition
+   * for OTHER extension contexts (side panel, options page). Called by the
+   * PAGEPOCKET_GET_ACCESS_TOKEN message handler in the service worker — the
+   * single refresh owner — so a panel never holds or presents a refresh
+   * token and never calls /api/v1/auth/refresh itself.
+   *
+   * Preference order, every network path inside the single-flight mutex:
+   * 1. a still-valid access token from memory/session storage (fast path);
+   * 2. a single-flight refresh of an expired token — the in-lock re-read
+   *    (D2) may adopt a token another context just minted instead;
+   * 3. a keep-signed-in restore from chrome.storage.local (MV3 restart),
+   *    which runs hydrate+refresh inside the mutex (task 1.8).
+   *
+   * `forceRefresh` skips fast path 1 for this caller (e.g. after a 401);
+   * the cross-context re-read still wins when another context holds a
+   * fresher valid token — that is the point of D2.
+   */
+  async getAccessToken(params: { forceRefresh?: boolean } = {}): Promise<{
+    accessToken: string;
+    expiresAt: number;
+    user: PagePocketUser;
+  }> {
+    // Hydrate the in-memory cache from session storage first — the MV3
+    // service worker restarts with authState === null even though the
+    // session store still holds a live session.
+    if (!this.authState?.refreshToken) {
+      const stored = await this.loadAuthFromStorage();
+      if (stored?.refreshToken) {
+        this.authState = stored;
+      }
+    }
+
+    const needsRefresh =
+      params.forceRefresh === true ||
+      !this.authState?.refreshToken ||
+      !this.authState.accessToken ||
+      Date.now() >= this.authState.expiresAt * 1000;
+
+    if (needsRefresh) {
+      await this.refreshWithMutex({
+        // Disk restore only engages when there is no refresh token in
+        // memory or session storage; the mutex body re-checks it.
+        allowDiskRestore: !this.authState?.refreshToken,
+        force: params.forceRefresh === true,
+      });
+    }
+
+    if (!this.authState?.accessToken) {
+      throw new PagePocketAuthError("Not authenticated");
+    }
+    return {
+      accessToken: this.authState.accessToken,
+      expiresAt: this.authState.expiresAt,
+      user: this.authState.user,
+    };
+  }
+
+  /**
+   * (task 1.4) Mutex-serialized token acquisition for background callers
+   * (e.g. cloud-binding's link flow). A superset of `ensureAccessToken` —
+   * cached token → refresh when expired → keep-signed-in restore from disk
+   * after an MV3 restart — with every path inside `refreshWithMutex`, so no
+   * caller reaches /api/v1/auth/refresh outside the single-flight mutex.
+   */
+  async getValidAccessToken(): Promise<string> {
+    return (await this.getAccessToken()).accessToken;
+  }
+
+  private refreshWithMutex(
+    options: {
+      allowDiskRestore?: boolean;
+      force?: boolean;
+    } = {},
+  ): Promise<string> {
     if (this.refreshLock) {
+      // Joiners share the in-flight refresh regardless of their own
+      // options: the running refresh yields a valid token for everyone,
+      // and re-running a second refresh with the SAME refresh token would
+      // trip the backend's reuse detection (revoked token family).
       return this.refreshLock;
     }
 
     this.refreshLock = (async () => {
       try {
-        return await this.refreshToken();
+        // (D2 / task 1.7, cross-realm guard) Web Locks serialize the
+        // critical section across ALL extension contexts of this origin,
+        // so even a second PagePocketClient instance in another realm
+        // (options page, a second panel) queues behind the owner's refresh
+        // — its in-lock re-read below then adopts the rotated token
+        // instead of presenting a spent one. No-op where navigator.locks
+        // is unavailable (tests, older browsers).
+        if (typeof navigator !== "undefined") {
+          const locks = (
+            navigator as unknown as {
+              locks?: {
+                request?: (
+                  name: string,
+                  callback: () => Promise<string>,
+                ) => Promise<string>;
+              };
+            }
+          ).locks;
+          if (typeof locks?.request === "function") {
+            return await locks.request("pagepocket-refresh", () =>
+              this.runRefreshBody(options),
+            );
+          }
+        }
+        return await this.runRefreshBody(options);
       } finally {
         this.refreshLock = null;
       }
     })();
 
     return this.refreshLock;
+  }
+
+  /** The critical section run inside refreshWithMutex (and the Web Lock). */
+  private async runRefreshBody(options: {
+    allowDiskRestore?: boolean;
+    force?: boolean;
+  }): Promise<string> {
+    // (D2 / task 1.7) Re-read chrome.storage.session INSIDE the mutex,
+    // immediately before any refresh decision. Another context may
+    // have just rotated the token family: when the stored refresh
+    // token differs from the in-memory one, or the stored access token
+    // is still valid, the stored state is authoritative and is adopted.
+    const stored = await this.loadAuthFromStorage();
+    if (stored?.refreshToken) {
+      const differs = this.authState?.refreshToken !== stored.refreshToken;
+      const storedAccessValid = Date.now() < stored.expiresAt * 1000;
+      if (differs || storedAccessValid) {
+        this.authState = stored;
+      }
+      if (storedAccessValid && !options.force) {
+        // A valid token already exists — no refresh needed at all.
+        return stored.accessToken;
+      }
+    }
+
+    // (D2 / task 1.8) Disk hydration happens inside the mutex and only
+    // when neither memory nor session storage holds a refresh token —
+    // the assignment below can therefore never overwrite a token that
+    // was rotated by an in-flight or completed refresh.
+    if (options.allowDiskRestore && !this.authState?.refreshToken) {
+      const hydrated = await this.hydratePersistedAuth();
+      if (hydrated) {
+        this.authState = hydrated;
+      }
+    }
+
+    return await this.performRefreshWithBackoff();
   }
 
   // -----------------------------------------------------------------------
@@ -861,49 +1118,67 @@ export class PagePocketClient {
 
   /**
    * easier-auth D1/D3 (tasks 1.2/1.4): restore a keep-signed-in session
-   * after a browser restart. Reads the persisted refresh token + user from
-   * chrome.storage.local and mints a fresh access token via the normal
-   * refresh flow (which also rotates and re-persists the refresh token —
-   * task 1.6). Returns the restored auth state, or null when nothing is
-   * persisted or the refresh fails (a failed refresh clears BOTH storage
-   * areas via clearAuth, so a revoked token can't linger on disk).
+   * after a browser restart. Reworked by extension-auth-and-queue-
+   * reliability D2/D4 (tasks 1.8/3.1): the session re-read, the disk
+   * hydration and the refresh ALL run inside the refresh mutex, so the
+   * disk hydration can never overwrite a refresh token that an in-flight
+   * (or just-completed) refresh rotated — the stale persisted token is
+   * presented zero times. The disk is only read when neither memory nor
+   * session storage holds a refresh token; an undecryptable/malformed
+   * persisted record is removed once (D4) and the user is treated as
+   * signed out.
+   *
+   * Returns the restored auth state, or null when nothing is persisted or
+   * the refresh failed definitively (a 400/401 clears BOTH storage areas
+   * via clearAuth, so a revoked token can't linger on disk). Transient
+   * failures (network, timeout, 429, 5xx — D3) are rethrown so the caller
+   * can keep the persisted slice for a retry; the tokens stay untouched.
    */
   async restorePersistedSession(): Promise<PagePocketAuthState | null> {
-    const persisted = await this.loadPersistedAuthLocal();
-    if (!persisted) return null;
+    try {
+      await this.refreshWithMutex({ allowDiskRestore: true });
+    } catch (err) {
+      // (extension-upgrade-cloud-mode-ux D1) A transient failure (network,
+      // timeout, 429, 5xx) is rethrown so the store can set
+      // `authUnreachable` — the persisted slice stays on disk and both
+      // storage areas keep their tokens (refresh failure classification
+      // D3: only 400/401 clear). Definitive failures keep the old
+      // contract: return null, with clearAuth() already having wiped both
+      // storage areas.
+      if (isTransientAuthError(err)) throw err;
+      return null;
+    }
+    return this.authState;
+  }
 
-    // Hydrate the in-memory state from the persisted slice. The access
-    // token is intentionally empty: refreshWithMutex sees the expired
-    // session and mints a real one before any authenticated call.
-    this.authState = {
+  /**
+   * (D4 / task 3.1) Read the keep-signed-in slice from chrome.storage.local
+   * for hydration inside the refresh mutex. When the raw record exists but
+   * cannot be turned into a usable refresh token (decrypt failed, vault key
+   * gone, malformed record), the record is removed ONCE — together with its
+   * mirrored cloud binding — with a single warning: the user is treated as
+   * signed out and the next start attempts no restore. Returns the hydrated
+   * auth state (empty access token — the caller's refresh mints a real
+   * one), or null when there is nothing usable on disk.
+   */
+  private async hydratePersistedAuth(): Promise<PagePocketAuthState | null> {
+    const record = await this.loadPersistedAuthRecord();
+    if (!record) return null;
+    const persisted = await this.loadPersistedAuthLocal();
+    if (!persisted) {
+      console.warn(
+        "[PagePocketClient] keep-signed-in record unreadable " +
+          "(undecryptable or malformed) — removing it",
+      );
+      await this.clearPersistedAuthLocal();
+      return null;
+    }
+    return {
       accessToken: "",
       refreshToken: persisted.refreshToken,
       expiresAt: 0,
       user: persisted.user,
     };
-
-    try {
-      // Serialize through the refresh mutex (never refreshToken directly):
-      // two mounted components can both call initializeFromStorage →
-      // restorePersistedSession. Two concurrent refreshes with the SAME
-      // refresh token trip the backend's reuse detection, which revokes the
-      // whole token family → the second refresh fails → clearAuth() wipes
-      // the session → logged out on every restart. The mutex makes the
-      // second caller join the in-flight refresh (or, if it lands after the
-      // first completed, re-read the already-rotated
-      // this.authState.refreshToken at execution time).
-      await this.refreshWithMutex();
-    } catch (err) {
-      // (extension-upgrade-cloud-mode-ux D1) A transient failure (network,
-      // timeout, 429, 5xx) is rethrown so the store can set
-      // `authUnreachable` — the persisted slice stays on disk here, because
-      // refreshToken only clears storage on a definitive !res.ok reply.
-      // Definitive failures keep the old contract: return null, with
-      // clearAuth() already having wiped both storage areas.
-      if (isTransientAuthError(err)) throw err;
-      return null;
-    }
-    return this.authState;
   }
 
   /**

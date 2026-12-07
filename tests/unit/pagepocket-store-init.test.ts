@@ -35,6 +35,17 @@ const restorePersistedSessionMock = vi.fn();
 const refreshTokenMock = vi.fn();
 const logoutMock = vi.fn();
 
+// (extension-auth-and-queue-reliability D1 / task 1.2) initializeFromStorage
+// no longer calls the client's refresh/restore paths directly — it asks the
+// service worker via the PAGEPOCKET_GET_ACCESS_TOKEN message. The client
+// mocks above are kept ONLY to assert they are NOT called.
+const sendMessageToBackgroundMock = vi.fn();
+
+vi.mock("../../src/client/message", () => ({
+  sendMessageToBackground: (...args: unknown[]) =>
+    sendMessageToBackgroundMock(...args),
+}));
+
 // pagepocketStore now sends messages via client/message → common/chrome →
 // background/message, which transitively loads background/jobs → download.ts;
 // download.ts calls initializeDownloadListener() at module init, which needs
@@ -119,10 +130,21 @@ const { usePagePocketStore } = await import("../../src/stores/pagepocketStore");
 const { PagePocketUploadError, PagePocketAuthError, isTransientAuthError } =
   await import("../../src/background/pagepocket-client");
 
+import { messageActions } from "../../src/common/message";
 import {
+  PAGEPOCKET_AUTH_PERSISTED_KEY,
   PAGEPOCKET_AUTH_STORAGE_KEY,
   PAGEPOCKET_CLOUD_ENABLED_KEY,
 } from "../../src/types/authTypes";
+
+/** A successful PAGEPOCKET_GET_ACCESS_TOKEN reply (worker → panel). */
+function tokenReply(user: Record<string, unknown>) {
+  return {
+    accessToken: "fresh-access",
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    user,
+  };
+}
 
 /** Reset store + both storage areas between scenarios. */
 function resetStoreAndStorage(): void {
@@ -148,13 +170,13 @@ describe("pagepocketStore.initializeFromStorage (single-flight)", () => {
   });
 
   it("concurrent calls share one init promise — the restore effect runs once", async () => {
-    // Hold the restore in flight so the second caller arrives while the
-    // first is still pending.
+    // Hold the worker token request in flight so the second caller
+    // arrives while the first is still pending.
     let releaseRestore: ((value: unknown) => void) | undefined;
     const restoreGate = new Promise((resolve) => {
       releaseRestore = resolve;
     });
-    restorePersistedSessionMock.mockImplementation(() => restoreGate);
+    sendMessageToBackgroundMock.mockImplementation(() => restoreGate);
 
     const store = usePagePocketStore.getState();
     const p1 = store.initializeFromStorage();
@@ -164,10 +186,10 @@ describe("pagepocketStore.initializeFromStorage (single-flight)", () => {
     // restore (that was the double-refresh race).
     expect(p2).toBe(p1);
 
-    releaseRestore!({ user: { id: "user-1", email: "user@example.com" } });
+    releaseRestore!(tokenReply({ id: "user-1", email: "user@example.com" }));
     await p1;
 
-    expect(restorePersistedSessionMock).toHaveBeenCalledTimes(1);
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(1);
     expect(usePagePocketStore.getState().isAuthenticated).toBe(true);
     expect(usePagePocketStore.getState().authUser).toMatchObject({
       id: "user-1",
@@ -175,9 +197,9 @@ describe("pagepocketStore.initializeFromStorage (single-flight)", () => {
   });
 
   it("clears the guard on completion — a later mount initializes afresh", async () => {
-    restorePersistedSessionMock.mockResolvedValue({
-      user: { id: "user-2", email: "user2@example.com" },
-    });
+    sendMessageToBackgroundMock.mockResolvedValue(
+      tokenReply({ id: "user-2", email: "user2@example.com" }),
+    );
 
     const first = usePagePocketStore.getState().initializeFromStorage();
     await first;
@@ -186,7 +208,7 @@ describe("pagepocketStore.initializeFromStorage (single-flight)", () => {
     expect(second).not.toBe(first);
     await second;
 
-    expect(restorePersistedSessionMock).toHaveBeenCalledTimes(2);
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(2);
   });
 
   it("the shared promise surfaces the restored user to both callers", async () => {
@@ -194,15 +216,15 @@ describe("pagepocketStore.initializeFromStorage (single-flight)", () => {
     const restoreGate = new Promise((resolve) => {
       releaseRestore = resolve;
     });
-    restorePersistedSessionMock.mockImplementation(() => restoreGate);
+    sendMessageToBackgroundMock.mockImplementation(() => restoreGate);
 
     const p1 = usePagePocketStore.getState().initializeFromStorage();
     const p2 = usePagePocketStore.getState().initializeFromStorage();
 
-    releaseRestore!({ user: { id: "user-3", email: "user3@example.com" } });
+    releaseRestore!(tokenReply({ id: "user-3", email: "user3@example.com" }));
     await Promise.all([p1, p2]);
 
-    expect(restorePersistedSessionMock).toHaveBeenCalledTimes(1);
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(1);
     expect(usePagePocketStore.getState().authUser).toMatchObject({
       id: "user-3",
     });
@@ -255,15 +277,42 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     expect(isTransientAuthError(new Error("boom"))).toBe(false);
   });
 
-  it("a transient refresh failure sets authUnreachable and keeps the state unknown", async () => {
-    // Session auth exists but the access token is expired → refresh path.
+  it("8.10a: an expired access token is refreshed via the message path — never a direct client refresh", async () => {
+    // Session auth exists but the access token is expired → message path.
     sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
       user: { id: "user-1", email: "u@x.io" },
       expiresAt: Math.floor(Date.now() / 1000) - 120, // expired
     };
-    refreshTokenMock.mockRejectedValue(
-      new PagePocketUploadError("Network error: offline"),
+    sendMessageToBackgroundMock.mockResolvedValue(
+      tokenReply({ id: "user-1", email: "u@x.io" }),
     );
+
+    await usePagePocketStore.getState().initializeFromStorage();
+
+    const state = usePagePocketStore.getState();
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledWith(
+      messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+      { forceRefresh: true },
+    );
+    // The panel NEVER drives the client's refresh/restore paths itself.
+    expect(refreshTokenMock).not.toHaveBeenCalled();
+    expect(restorePersistedSessionMock).not.toHaveBeenCalled();
+    expect(state.isAuthenticated).toBe(true);
+    expect(state.authUser).toMatchObject({ id: "user-1" });
+    expect(state.authUnreachable).toBe(false);
+  });
+
+  it("a transient token error keeps the user out of the login form (authUnreachable, no sign-out)", async () => {
+    sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
+      user: { id: "user-1", email: "u@x.io" },
+      expiresAt: Math.floor(Date.now() / 1000) - 120, // expired
+    };
+    // The worker classified the refresh failure (network / 429 / 5xx) as
+    // transient — the store keeps the state unknown + unreachable.
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "transient",
+      message: "offline",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -273,14 +322,15 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     expect(state.authInitPromise).toBeNull();
   });
 
-  it("a 429 refresh failure also sets authUnreachable", async () => {
+  it("a 429-classified transient reply also sets authUnreachable", async () => {
     sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
       user: { id: "user-1", email: "u@x.io" },
       expiresAt: Math.floor(Date.now() / 1000) - 120,
     };
-    refreshTokenMock.mockRejectedValue(
-      new PagePocketAuthError("Token refresh failed", 429),
-    );
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "transient",
+      message: "rate limited",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -288,14 +338,17 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     expect(usePagePocketStore.getState().isAuthenticated).toBeUndefined();
   });
 
-  it("a 401 refresh failure is definitive — no authUnreachable, plain sign-out", async () => {
+  it("an auth-classified reply is definitive — no authUnreachable, plain sign-out", async () => {
     sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
       user: { id: "user-1", email: "u@x.io" },
       expiresAt: Math.floor(Date.now() / 1000) - 120,
     };
-    refreshTokenMock.mockRejectedValue(
-      new PagePocketAuthError("Token refresh failed", 401),
-    );
+    // 400/401 from /auth/refresh: the worker already cleared both storage
+    // areas and reports the definitive verdict.
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "auth",
+      message: "Token refresh failed",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -305,24 +358,28 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     expect(state.authInitPromise).toBeNull();
   });
 
-  it("a transient restore failure sets authUnreachable and keeps the persisted binding", async () => {
-    // restorePersistedSession rethrows transient failures (the real client
-    // does since D1) — the keep-signed-in slice stays on disk for Retry.
-    restorePersistedSessionMock.mockRejectedValue(
-      new PagePocketUploadError("Network error: offline"),
-    );
+  it("a transient restore reply sets authUnreachable and keeps the persisted binding", async () => {
+    // No session auth → keep-signed-in restore branch. The worker reports
+    // a transient failure — the keep-signed-in slice stays on disk for
+    // Retry, and the binding must NOT be dropped on a network blip.
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "transient",
+      message: "offline",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
     const state = usePagePocketStore.getState();
     expect(state.authUnreachable).toBe(true);
     expect(state.isAuthenticated).toBeUndefined();
-    // Never drop the binding on a network blip — Retry may still restore.
     expect(clearCloudBindingMock).not.toHaveBeenCalled();
   });
 
-  it("a definitive restore failure resolves to signed-out without authUnreachable", async () => {
-    restorePersistedSessionMock.mockResolvedValue(null);
+  it("an auth-classified restore reply resolves to signed-out and drops the stale binding", async () => {
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "auth",
+      message: "No refresh token available",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -333,24 +390,38 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     expect(clearCloudBindingMock).toHaveBeenCalled();
   });
 
-  it("retryAuthInit clears the flag and re-runs initialization", async () => {
-    restorePersistedSessionMock.mockRejectedValue(
-      new PagePocketUploadError("Network error: offline"),
+  it("8.10b: a rejected message call is treated as transient — the session is never destroyed by a channel hiccup", async () => {
+    sendMessageToBackgroundMock.mockRejectedValue(
+      new Error("Could not establish connection"),
     );
+
+    await usePagePocketStore.getState().initializeFromStorage();
+
+    const state = usePagePocketStore.getState();
+    expect(state.authUnreachable).toBe(true);
+    expect(state.isAuthenticated).toBeUndefined();
+    expect(state.isAuthenticated).not.toBe(false);
+  });
+
+  it("retryAuthInit clears the flag and re-runs initialization", async () => {
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "transient",
+      message: "offline",
+    });
     await usePagePocketStore.getState().initializeFromStorage();
     expect(usePagePocketStore.getState().authUnreachable).toBe(true);
 
     // The network came back — Retry restores the session.
-    restorePersistedSessionMock.mockResolvedValue({
-      user: { id: "user-9", email: "back@x.io" },
-    });
+    sendMessageToBackgroundMock.mockResolvedValue(
+      tokenReply({ id: "user-9", email: "back@x.io" }),
+    );
     await usePagePocketStore.getState().retryAuthInit();
 
     const state = usePagePocketStore.getState();
     expect(state.authUnreachable).toBe(false);
     expect(state.isAuthenticated).toBe(true);
     expect(state.authUser).toMatchObject({ id: "user-9" });
-    expect(restorePersistedSessionMock).toHaveBeenCalledTimes(2);
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(2);
   });
 
   it("exposes the in-flight init promise on the store and clears it when settled", async () => {
@@ -358,12 +429,12 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     const restoreGate = new Promise((resolve) => {
       releaseRestore = resolve;
     });
-    restorePersistedSessionMock.mockImplementation(() => restoreGate);
+    sendMessageToBackgroundMock.mockImplementation(() => restoreGate);
 
     const p1 = usePagePocketStore.getState().initializeFromStorage();
     expect(usePagePocketStore.getState().authInitPromise).toBe(p1);
 
-    releaseRestore!({ user: { id: "user-4", email: "u4@x.io" } });
+    releaseRestore!(tokenReply({ id: "user-4", email: "u4@x.io" }));
     await p1;
 
     expect(usePagePocketStore.getState().authInitPromise).toBeNull();
@@ -396,10 +467,11 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
     localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
     // Browser restart: chrome.storage.session is wiped…
     Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
-    // …but the keep-signed-in slice survives and restores successfully.
-    restorePersistedSessionMock.mockResolvedValue({
-      user: { id: "user-5", email: "keep@x.io" },
-    });
+    // …but the keep-signed-in slice survives and restores successfully
+    // (worker reports a fresh token via the message reply).
+    sendMessageToBackgroundMock.mockResolvedValue(
+      tokenReply({ id: "user-5", email: "keep@x.io" }),
+    );
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -413,7 +485,11 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
   it("6.4c: a legacy session-only toggle is migrated to local and removed from session", async () => {
     // Pre-§6 build: the toggle was written to chrome.storage.session.
     sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
-    restorePersistedSessionMock.mockResolvedValue(null);
+    // Nothing to restore — the worker reports a definitive auth error.
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "auth",
+      message: "No refresh token available",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -425,7 +501,10 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
   it("a local value wins over a stale legacy session value (no re-migration)", async () => {
     localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = false;
     sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
-    restorePersistedSessionMock.mockResolvedValue(null);
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "auth",
+      message: "No refresh token available",
+    });
 
     await usePagePocketStore.getState().initializeFromStorage();
 
@@ -452,5 +531,50 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
     expect(localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBe(true);
     expect(usePagePocketStore.getState().cloudStorageEnabled).toBe(true);
     expect(usePagePocketStore.getState().isAuthenticated).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (extension-auth-and-queue-reliability D4 / task 3.1 / test task 8.10c)
+// Undecryptable keep-signed-in record. The store init itself only sees the
+// worker's message reply; the cleanup happens in the worker's restore flow,
+// so this exercises the REAL client (the same class the service worker
+// singleton uses) against this file's chrome.storage mocks.
+// ---------------------------------------------------------------------------
+
+describe("undecryptable keep-signed-in record is cleaned up once (D4)", () => {
+  it("8.10c: unreadable record is removed once with a single warning; the next restore attempts nothing", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => {
+        throw new Error("no network allowed in this test");
+      });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // A record whose user field survives but whose token is unusable
+      // (decrypt failed / malformed → no usable refresh token).
+      localStore()[PAGEPOCKET_AUTH_PERSISTED_KEY] = {
+        user: { id: "user-x", email: "x@x.io" },
+      };
+
+      const { PagePocketClient } =
+        await import("../../src/background/pagepocket-client");
+      const client = new PagePocketClient();
+
+      // First restore: record found but unreadable → removed once,
+      // single warning, treated as signed out.
+      expect(await client.restorePersistedSession()).toBeNull();
+      expect(localStore()[PAGEPOCKET_AUTH_PERSISTED_KEY]).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // Next init/restore: nothing persisted → no restore attempt at all
+      // (no network, no second warning).
+      expect(await client.restorePersistedSession()).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 });

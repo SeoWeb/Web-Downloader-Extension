@@ -34,200 +34,17 @@ const MAX_SCHEDULE_DELAY_MS = 30_000;
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-// ---------------------------------------------------------------------------
-// Fetch security policy (credentialed cross-origin / intranet exfiltration)
-//
-// Resource URLs are chosen by the archived page. With <all_urls> host
-// permissions every response is readable by the extension, and the archive is
-// uploaded — so a hostile page could otherwise pull the user's logged-in
-// responses from other sites, or intranet/router pages, into its archive.
-//   (a) only http/https is ever fetched;
-//   (b) loopback / private / link-local / CGNAT / unique-local IP literals and
-//       localhost / *.local / *.internal / single-label hosts are refused
-//       unless the archived document is itself on such a host;
-//   (c) cookies are only sent to the archived document's own origin / site.
-// When the request carries no `documentUrl` the safe behaviour applies
-// (credentials omitted, private hosts refused).
-// Limitation: a public hostname that DNS-resolves to a private address
-// cannot be detected from an extension (no resolver API).
-// ---------------------------------------------------------------------------
+import { getFetchPolicyViolation, policyFetch } from "./policyFetch";
 
-/** Hostname suffixes that only resolve inside a local network. */
-const INTERNAL_HOST_SUFFIXES = [
-  ".localhost",
-  ".local",
-  ".internal",
-  ".intranet",
-  ".lan",
-  ".home.arpa",
-] as const;
-
-function parseIPv4(host: string): number[] | null {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return null;
-  const octets = match.slice(1).map(Number);
-  return octets.every((o) => o <= 255) ? octets : null;
-}
-
-function isPrivateIPv4([a, b]: number[]): boolean {
-  return (
-    a === 0 || // "this network"
-    a === 10 || // RFC 1918
-    a === 127 || // loopback
-    (a === 100 && b >= 64 && b <= 127) || // CGNAT (RFC 6598)
-    (a === 169 && b === 254) || // link-local
-    (a === 172 && b >= 16 && b <= 31) || // RFC 1918
-    (a === 192 && b === 168) || // RFC 1918
-    (a === 192 && b === 0) || // IETF protocol assignments (192.0.0/24 + 192.0.2/24)
-    (a === 198 && (b === 18 || b === 19)) || // benchmarking
-    a >= 224 // multicast + reserved + broadcast
-  );
-}
-
-/** Expand an IPv6 literal (no brackets) into 8 hextets, or null. */
-function parseIPv6(host: string): number[] | null {
-  let text = host;
-  const tail: number[] = [];
-  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
-  if (v4) {
-    const octets = parseIPv4(v4[1]);
-    if (!octets) return null;
-    tail.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
-    text = text.slice(0, -v4[1].length);
-    if (text.endsWith(":") && !text.endsWith("::")) text = text.slice(0, -1);
-  }
-  const halves = text.split("::");
-  if (halves.length > 2) return null;
-  const toHextets = (part: string): number[] | null => {
-    if (!part) return [];
-    const out: number[] = [];
-    for (const piece of part.split(":")) {
-      if (!/^[0-9a-f]{1,4}$/i.test(piece)) return null;
-      out.push(parseInt(piece, 16));
-    }
-    return out;
-  };
-  const head = toHextets(halves[0]);
-  const rest = halves.length === 2 ? toHextets(halves[1]) : [];
-  if (!head || !rest) return null;
-  const explicit = head.length + rest.length + tail.length;
-  if (halves.length === 1) {
-    return explicit === 8 ? [...head, ...tail] : null;
-  }
-  if (explicit > 7) return null;
-  return [...head, ...new Array(8 - explicit).fill(0), ...rest, ...tail];
-}
-
-function isPrivateIPv6(h: number[]): boolean {
-  const allZeroPrefix = (n: number) => h.slice(0, n).every((x) => x === 0);
-  if (allZeroPrefix(8)) return true; // ::
-  if (allZeroPrefix(7) && h[7] === 1) return true; // ::1
-  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
-  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
-  if ((h[0] & 0xff00) === 0xff00) return true; // multicast
-  const embedded = [h[6] >> 8, h[6] & 0xff, h[7] >> 8, h[7] & 0xff];
-  // IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96)
-  if (allZeroPrefix(5) && (h[5] === 0xffff || h[5] === 0)) {
-    return isPrivateIPv4(embedded);
-  }
-  if (h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) {
-    return isPrivateIPv4(embedded);
-  }
-  return false;
-}
-
-/** Whether a host is an IP literal (as normalized by the URL parser). */
-function isIpLiteral(hostname: string): boolean {
-  return hostname.startsWith("[") || parseIPv4(hostname) !== null;
-}
-
-/**
- * Whether a URL hostname (as normalized by `new URL()`: lower-case, IPv4
- * shorthand/hex canonicalized, IPv6 bracketed) is loopback, private,
- * link-local, CGNAT, unique-local, or an intranet-only name.
- */
-export function isPrivateOrInternalHost(rawHostname: string): boolean {
-  const hostname = rawHostname.toLowerCase().replace(/\.+$/, "");
-  if (!hostname) return true;
-  if (hostname.startsWith("[")) {
-    const hextets = parseIPv6(hostname.slice(1, -1));
-    return hextets === null ? true : isPrivateIPv6(hextets);
-  }
-  const ipv4 = parseIPv4(hostname);
-  if (ipv4) return isPrivateIPv4(ipv4);
-  if (hostname === "localhost") return true;
-  if (INTERNAL_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) {
-    return true;
-  }
-  // Single-label names ("router", "intranet") resolve via local search domains.
-  return !hostname.includes(".");
-}
-
-function parseHttpUrl(url: string | undefined): URL | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:"
-      ? parsed
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Policy check for a resource URL chosen by an archived page. Returns a
- * human-readable refusal reason, or null when the fetch is allowed.
- */
-export function getFetchPolicyViolation(
-  resourceUrl: string,
-  documentUrl?: string,
-): string | null {
-  const resource = parseHttpUrl(resourceUrl);
-  if (!resource) {
-    return "only http(s) resource URLs may be fetched";
-  }
-  if (!isPrivateOrInternalHost(resource.hostname)) return null;
-  const document = parseHttpUrl(documentUrl);
-  if (
-    document &&
-    (document.hostname === resource.hostname ||
-      isPrivateOrInternalHost(document.hostname))
-  ) {
-    // The user is deliberately archiving a page on this local network.
-    return null;
-  }
-  return `private/intranet host ${resource.hostname} is not fetched for a public page`;
-}
-
-/**
- * Whether cookies may be sent with a resource fetch: only when the resource
- * is same-origin with the archived document, or same-site in the narrow
- * sense of being the document's host (minus a leading `www.`) or one of its
- * subdomains — never to a third-party origin chosen by the page, and never
- * downgraded from https to http. Without a document URL: never.
- */
-export function shouldSendCredentials(
-  resourceUrl: string,
-  documentUrl?: string,
-): boolean {
-  const resource = parseHttpUrl(resourceUrl);
-  const document = parseHttpUrl(documentUrl);
-  if (!resource || !document) return false;
-  if (resource.origin === document.origin) return true;
-  if (document.protocol === "https:" && resource.protocol !== "https:") {
-    return false;
-  }
-  if (isIpLiteral(resource.hostname) || isIpLiteral(document.hostname)) {
-    return false; // IP literals: exact origin match only
-  }
-  const docHost = document.hostname.replace(/\.$/, "");
-  const resHost = resource.hostname.replace(/\.$/, "");
-  const base = docHost.startsWith("www.") ? docHost.slice(4) : docHost;
-  if (!base.includes(".")) return false;
-  return resHost === base || resHost.endsWith("." + base);
-}
+// Backward-compatible re-exports: the fetch-security-policy primitives moved
+// beside this file into policyFetch.ts (design D9 — the resume loop and the
+// message handler enforce the same policy without importing the queue's
+// module graph). All previous import sites keep working.
+export {
+  getFetchPolicyViolation,
+  isPrivateOrInternalHost,
+  shouldSendCredentials,
+} from "./policyFetch";
 
 /** Composite abort handle: the download's own signal OR the per-request timeout. */
 interface CompositeAbort {
@@ -409,11 +226,15 @@ export class RequestQueue {
     const priority =
       request.priority || getPriorityForResourceType(resourceType);
 
-    // Check for duplicates — the cached result is a snapshot-backed
-    // RequestResult whose response is independently readable per consumer.
-    if (this.throttlingManager.isDuplicateRequest(request.url)) {
-      const cachedResult = this.throttlingManager.getCachedResult(request.url);
-      if (cachedResult && request.onComplete) {
+    // Check for a cached duplicate — a single atomic read (design D7). A hit
+    // settles the request through onComplete with the snapshot-backed result
+    // (independently readable per consumer); a miss — including an entry
+    // that expired between checks — falls through to a normal enqueue, so a
+    // request with a completion callback is always either settled or
+    // enqueued, never left pending.
+    const cachedResult = this.throttlingManager.getCachedResult(request.url);
+    if (cachedResult) {
+      if (request.onComplete) {
         request.onComplete(cachedResult);
       }
       return id;
@@ -494,6 +315,21 @@ export class RequestQueue {
       return true;
     }
 
+    // A request whose detached retry is pending is neither active nor
+    // queued: cancel the backoff timer and settle the handler (design D5) —
+    // otherwise it would hang until the timer fired an orphan re-enqueue.
+    const retryEntry = this.retryTimers.get(requestId);
+    if (retryEntry) {
+      clearTimeout(retryEntry.timer);
+      this.retryTimers.delete(requestId);
+      if (retryEntry.request.onError) {
+        retryEntry.request.onError(
+          new RequestQueueError("Request cancelled", "cancelled"),
+        );
+      }
+      return true;
+    }
+
     // Try to cancel in scheduler (still-queued requests)
     return this.scheduler.cancelRequest(requestId);
   }
@@ -532,13 +368,6 @@ export class RequestQueue {
    * in-flight request and drops every queued request of ALL downloads.
    */
   public clear(): void {
-    // Cancel pending detached retries first — a cleared request must never
-    // re-enqueue itself after teardown (orphan fetch).
-    for (const entry of this.retryTimers.values()) {
-      clearTimeout(entry.timer);
-    }
-    this.retryTimers.clear();
-
     // Design D2 — settle before dropping. Settle every in-flight request
     // BEFORE removing its map entry, and release the domain-limiter slot it
     // holds. Each aborted fetch rejects later, but its failRequest /
@@ -547,6 +376,23 @@ export class RequestQueue {
     // double-settlement guard, so a late rejection can neither re-fire
     // onError nor re-release the limiter slot.
     const settledIds = new Set<string>();
+
+    // Cancel pending detached retries first — a cleared request must never
+    // re-enqueue itself after teardown (orphan fetch). Design D5: each
+    // cancelled retry-pending request settles through onError exactly once —
+    // its id joins settledIds so the scheduler-drop loop below cannot settle
+    // it a second time.
+    for (const entry of this.retryTimers.values()) {
+      clearTimeout(entry.timer);
+      settledIds.add(entry.request.id);
+      if (entry.request.onError) {
+        entry.request.onError(
+          new RequestQueueError("Request queue cleared", "cancelled"),
+        );
+      }
+    }
+    this.retryTimers.clear();
+
     for (const activeRequest of this.activeRequests.values()) {
       settledIds.add(activeRequest.request.id);
       activeRequest.controller.abort();
@@ -600,11 +446,22 @@ export class RequestQueue {
       return;
     }
 
-    // 1. Cancel this download's pending detached retries.
+    // 1. Cancel this download's pending detached retries. Design D5: each
+    //    cancelled retry settles through onError exactly once — a
+    //    retry-pending id is neither queued nor active while its timer runs,
+    //    so the purge loops below never see it; settledIds is defense in
+    //    depth for that invariant.
+    const settledIds = new Set<string>();
     for (const [requestId, entry] of this.retryTimers) {
       if (entry.request.downloadId === downloadId) {
         clearTimeout(entry.timer);
         this.retryTimers.delete(requestId);
+        settledIds.add(requestId);
+        if (entry.request.onError) {
+          entry.request.onError(
+            new RequestQueueError("Download finished", "cancelled"),
+          );
+        }
       }
     }
 
@@ -617,9 +474,14 @@ export class RequestQueue {
     }
 
     // 3. Purge this download's still-queued requests, settling their error
-    //    callbacks so awaiting handlers resolve instead of hanging.
+    //    callbacks so awaiting handlers resolve instead of hanging. The
+    //    settledIds guard keeps a retry-pending id (settled in step 1) from
+    //    ever settling twice.
     const purged = this.scheduler.removeQueuedForDownload(downloadId);
     for (const request of purged) {
+      if (settledIds.has(request.id)) {
+        continue;
+      }
       if (request.onError) {
         request.onError(
           new RequestQueueError("Download finished", "cancelled"),
@@ -994,10 +856,12 @@ export class RequestQueue {
    * - Credentials (cookies) are sent only when the resource is same-origin /
    *   same-site with the archived document (`request.documentUrl`); otherwise
    *   and when no document URL is known, `credentials: "omit"`. A credentialed
-   *   4xx is retried once cookieless; a credentialed redirect is not followed
-   *   with cookies but re-requested cookieless.
-   * - A response whose final (redirected) URL violates the fetch policy
-   *   (non-http(s) / private host for a public page) is refused unread.
+   *   4xx is retried once cookieless; a credentialed redirect is never
+   *   followed with cookies (policyFetch re-requests redirects cookieless).
+   * - The fetch security policy is enforced by `policyFetch` (design D9) for
+   *   the initial URL AND every redirect hop; a response whose final
+   *   (redirected) URL violates the policy is additionally refused unread
+   *   here (defense in depth).
    * - Opaque (`no-cors`) responses are flagged on the result, never read.
    * - The no-cors fallback is kept only for images (cacheable/usable); the
    *   spec-illegal navigate-mode fallback has been removed.
@@ -1040,20 +904,25 @@ export class RequestQueue {
       DEFAULT_THROTTLING_CONFIG.requestTimeout;
     const composite = createCompositeAbort(controller.signal, timeoutMs);
 
+    const buildHeaders = (): Record<string, string> => ({
+      "User-Agent": DEFAULT_USER_AGENT,
+      Accept: this.getAcceptHeader(request.resourceType),
+      "Cache-Control": "no-cache",
+      Referer: referer,
+      Origin: referer ? referer.replace(/\/$/, "") : "",
+      ...userHeaders,
+    });
+
+    // Only the no-cors image fallback still issues a direct fetch — every
+    // policy-checked attempt goes through policyFetch (design D9), which
+    // fixes method (GET), mode ("cors") and redirect handling internally.
     const buildInit = (
       credentials: RequestCredentials,
       mode: RequestMode,
       redirect: RequestRedirect = "follow",
     ): RequestInit => ({
       method: "GET",
-      headers: {
-        "User-Agent": DEFAULT_USER_AGENT,
-        Accept: this.getAcceptHeader(request.resourceType),
-        "Cache-Control": "no-cache",
-        Referer: referer,
-        Origin: referer ? referer.replace(/\/$/, "") : "",
-        ...userHeaders,
-      },
+      headers: buildHeaders(),
       ...requestFetchOptions,
       // Security-relevant init always wins over caller fetch options: the
       // credentials policy, mode/redirect handling, and the composite signal
@@ -1063,13 +932,6 @@ export class RequestQueue {
       credentials,
       signal: composite.signal,
     });
-
-    // Cookies only for the archived document's own origin/site (security
-    // policy (c)); third-party and document-less requests go cookieless.
-    const credentialed = shouldSendCredentials(
-      request.url,
-      request.documentUrl,
-    );
 
     /** Refuse a response whose final (post-redirect) URL violates policy. */
     const assertFinalUrlAllowed = (res: Response): void => {
@@ -1091,32 +953,43 @@ export class RequestQueue {
 
     try {
       try {
-        if (credentialed) {
-          usedCredentials = true;
-          // Credentialed fetch so session cookies reach the archived site's
-          // own logged-in/private assets. Redirects are NOT followed with
-          // cookies attached (a same-site open redirect must not carry them
-          // to another site): a redirect is re-requested cookieless below.
-          response = await fetch(
-            request.url,
-            buildInit("include", "cors", "manual"),
-          );
-          if (response.type === "opaqueredirect") {
-            usedCredentials = false;
-            response = await fetch(request.url, buildInit("omit", "cors"));
-          } else if (
-            !response.ok &&
-            response.status >= 400 &&
-            response.status < 500
-          ) {
-            // One cookieless retry — some servers reject requests that
-            // carry cookies they do not recognize.
-            usedCredentials = false;
-            response = await fetch(request.url, buildInit("omit", "cors"));
-          }
-        } else {
-          response = await fetch(request.url, buildInit("omit", "cors"));
+        // (design D9 / task 6.3) policyFetch enforces the fetch security
+        // policy for the initial URL AND every redirect hop: non-http(s) and
+        // private/intranet refusals are "blocked" errors raised BEFORE any
+        // request touches the violating host; the credentials decision for
+        // this document URL, the 5-hop limit, and — on the MV3 service
+        // worker's opaqueredirect manual responses — the documented
+        // cookieless follow-fallback with final-URL validation all live
+        // there too.
+        const primary = await policyFetch(request.url, {
+          documentUrl: request.documentUrl,
+          signal: composite.signal,
+          headers: buildHeaders(),
+          resourceType: request.resourceType,
+        });
+        response = primary.response;
+        usedCredentials = primary.usedCredentials;
+
+        if (
+          usedCredentials &&
+          !response.ok &&
+          response.status >= 400 &&
+          response.status < 500
+        ) {
+          // One cookieless retry — some servers reject requests that carry
+          // cookies they do not recognize. (Redirects are already re-requested
+          // cookieless inside policyFetch.)
+          const retry = await policyFetch(request.url, {
+            documentUrl: request.documentUrl,
+            signal: composite.signal,
+            credentials: "omit",
+            headers: buildHeaders(),
+            resourceType: request.resourceType,
+          });
+          response = retry.response;
+          usedCredentials = retry.usedCredentials;
         }
+
         assertFinalUrlAllowed(response);
 
         if (!response.ok) {
@@ -1185,9 +1058,20 @@ export class RequestQueue {
       // Read the body exactly once and keep an immutable snapshot; every
       // consumer gets an independently readable result. Opaque bodies are
       // never read — they are flagged instead.
+      //
+      // Design D6 — body-read aborts are terminal: an abort during the read
+      // maps to `cancelled`, a timeout to `timeout` (neither is retried);
+      // any other read failure is a network error.
       let bytes: Uint8Array | null = null;
       if (!opaque) {
-        bytes = new Uint8Array(await response.arrayBuffer());
+        try {
+          bytes = new Uint8Array(await response.arrayBuffer());
+        } catch (error) {
+          throw (
+            classifyAbort(error, controller.signal, timeoutMs) ??
+            toRequestQueueError(error, "network")
+          );
+        }
       }
 
       const snapshot: ResponseSnapshot = createResponseSnapshot(
@@ -1344,6 +1228,16 @@ export class RequestQueue {
           // Timeouts and network failures are transient.
           return true;
       }
+    }
+
+    // Defense in depth (design D6): a raw AbortError/TimeoutError reaching
+    // the classifier from any layer is terminal — AbortError is a user
+    // cancellation, TimeoutError means a full requestTimeout already elapsed
+    // on this attempt. The message-based legacy classification below would
+    // otherwise treat them as transient network failures.
+    const name = (error as { name?: string }).name;
+    if (name === "AbortError" || name === "TimeoutError") {
+      return false;
     }
 
     // Legacy message-based classification for errors from other layers

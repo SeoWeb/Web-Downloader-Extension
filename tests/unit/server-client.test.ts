@@ -1052,6 +1052,200 @@ describe("ServerClient", () => {
   });
 
   // -----------------------------------------------------------------------
+  // 7.1 / D10 — Cryptographic instance id minting
+  //
+  // Every minting path (initial creation, storage-unavailable fallback,
+  // storage-error fallback, rotation) must draw from Web Crypto —
+  // crypto.randomUUID(), or 128-bit crypto.getRandomValues() when
+  // randomUUID is unavailable — and never from Math.random
+  // (spec: extension-identity-lifecycle).
+  // -----------------------------------------------------------------------
+  describe("instance id minting (7.1 / D10)", () => {
+    /** Session body shared by the success paths below. */
+    const SESSION_CREATED = {
+      id: "sess-crypto",
+      url: "",
+      status: "scraping",
+      html_chunks: 0,
+      resources_discovered: null,
+      resources_received: 0,
+      created_at: "",
+      expires_at: "",
+      api_version: "v1",
+    };
+
+    /** Register-mock recording the instance id sent as client_id. */
+    function mockRegisterCapture(): { clientIds: string[] } {
+      const clientIds: string[] = [];
+      fetchSpy.mockImplementation(
+        async (url: string | URL | Request, init?: RequestInit) => {
+          const urlStr = typeof url === "string" ? url : url.toString();
+          if (urlStr.includes("/auth/register")) {
+            const body = JSON.parse((init?.body as string) ?? "{}");
+            clientIds.push(body.client_id);
+            return mockResponse(200, {
+              api_key: "crypto-key",
+              client_id: body.client_id,
+            });
+          }
+          if (urlStr.includes("/sessions") && init?.method === "POST") {
+            return mockResponse(201, SESSION_CREATED);
+          }
+          return mockResponse(404, {});
+        },
+      );
+      return { clientIds };
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    // Scenario: a fresh instance id is unguessable (Web Crypto, ≥128 bits)
+    it("mints the initial instance id from crypto.randomUUID (spy)", async () => {
+      const randomUUIDSpy = vi.fn(() => "123e4567-e89b-12d3-a456-426614174000");
+      vi.stubGlobal("crypto", {
+        randomUUID: randomUUIDSpy,
+        // randomUUID exists — getRandomValues must not be consulted
+        getRandomValues: vi.fn(() => {
+          throw new Error("getRandomValues used despite randomUUID");
+        }),
+      });
+      const mathRandomSpy = vi.spyOn(Math, "random");
+
+      const server = mockRegisterCapture();
+      const client = createClient();
+      await client.createSession("https://example.com");
+
+      expect(randomUUIDSpy).toHaveBeenCalled();
+      expect(server.clientIds).toEqual([
+        "ext-123e4567-e89b-12d3-a456-426614174000",
+      ]);
+      expect(sessionStore[EXTENSION_INSTANCE_ID_KEY]).toBe(
+        "ext-123e4567-e89b-12d3-a456-426614174000",
+      );
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+    });
+
+    // Scenario: unguessable id when randomUUID is unavailable —
+    // 16 bytes (≥128 bits) from getRandomValues, hex-encoded
+    it("falls back to 128-bit crypto.getRandomValues when randomUUID is unavailable", async () => {
+      const realCrypto = globalThis.crypto;
+      const getRandomValuesSpy = vi.fn(
+        <T extends ArrayBufferView>(array: T): T =>
+          realCrypto.getRandomValues(array),
+      );
+      vi.stubGlobal("crypto", { getRandomValues: getRandomValuesSpy });
+      const mathRandomSpy = vi.spyOn(Math, "random");
+
+      const server = mockRegisterCapture();
+      const client = createClient();
+      await client.createSession("https://example.com");
+
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+      const bytes = getRandomValuesSpy.mock.calls[0][0] as Uint8Array;
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      expect(bytes.length).toBe(16);
+      expect(server.clientIds[0]).toMatch(/^ext-[0-9a-f]{32}$/);
+      expect(sessionStore[EXTENSION_INSTANCE_ID_KEY]).toBe(server.clientIds[0]);
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+    });
+
+    // Scenario: no Math.random in identifier minting on the
+    // storage-unavailable fallback path
+    it("mints from Web Crypto when chrome.storage.session is unavailable", async () => {
+      const mathRandomSpy = vi.spyOn(Math, "random");
+      const originalSession = globalThis.chrome.storage?.session;
+      (globalThis.chrome.storage as Record<string, unknown>).session =
+        undefined;
+
+      try {
+        const server = mockRegisterCapture();
+        const client = createClient();
+        await client.createSession("https://example.com");
+
+        // randomUUID in this environment: a UUID-shaped ext- id
+        expect(server.clientIds[0]).toMatch(
+          /^ext-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^ext-[0-9a-f]{32}$/,
+        );
+      } finally {
+        (globalThis.chrome.storage as Record<string, unknown>).session =
+          originalSession;
+      }
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+    });
+
+    // Scenario: no Math.random in identifier minting when storage errors
+    it("mints from Web Crypto when chrome.storage.session throws", async () => {
+      const mathRandomSpy = vi.spyOn(Math, "random");
+      const originalSession = globalThis.chrome.storage?.session;
+      (globalThis.chrome.storage as Record<string, unknown>).session = {
+        get: async () => {
+          throw new Error("storage broken");
+        },
+        set: async () => {},
+        remove: async () => {},
+      };
+
+      try {
+        const server = mockRegisterCapture();
+        const client = createClient();
+        await client.createSession("https://example.com");
+        expect(server.clientIds[0]).toMatch(/^ext-/);
+      } finally {
+        (globalThis.chrome.storage as Record<string, unknown>).session =
+          originalSession;
+      }
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+    });
+
+    // Scenario: no Math.random in identifier minting on the rotation path
+    it("never calls Math.random when rotating the instance id (revoked-identity recovery)", async () => {
+      const mathRandomSpy = vi.spyOn(Math, "random");
+      // Only the instance id is held — the register gate answers the stored
+      // identity with 409 reauth_required, forcing a fresh-instance rotation
+      sessionStore[EXTENSION_INSTANCE_ID_KEY] = "ext-stored";
+
+      const registerIds: string[] = [];
+      fetchSpy.mockImplementation(
+        async (url: string | URL | Request, init?: RequestInit) => {
+          const urlStr = typeof url === "string" ? url : url.toString();
+          if (urlStr.includes("/auth/register")) {
+            const body = JSON.parse((init?.body as string) ?? "{}");
+            registerIds.push(body.client_id);
+            if (body.client_id === "ext-stored") {
+              return mockResponse(409, { error: "reauth_required" });
+            }
+            return mockResponse(200, {
+              api_key: "key-fresh",
+              client_id: body.client_id,
+            });
+          }
+          if (urlStr.includes("/sessions") && init?.method === "POST") {
+            const key = new Headers(init?.headers).get("X-API-Key");
+            if (key === "key-fresh") {
+              return mockResponse(201, SESSION_CREATED);
+            }
+            return mockResponse(401, { detail: { error: "invalid_api_key" } });
+          }
+          return mockResponse(404, {});
+        },
+      );
+
+      const client = createClient();
+      await client.createSession("https://example.com");
+
+      // The stored id was rotated to a fresh cryptographic one and persisted
+      expect(registerIds).toHaveLength(2);
+      expect(registerIds[0]).toBe("ext-stored");
+      expect(registerIds[1]).not.toBe("ext-stored");
+      expect(registerIds[1]).toMatch(/^ext-/);
+      expect(sessionStore[EXTENSION_INSTANCE_ID_KEY]).toBe(registerIds[1]);
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // -----------------------------------------------------------------------
   // 8.12 — Error classes
   // -----------------------------------------------------------------------
   describe("error classes", () => {

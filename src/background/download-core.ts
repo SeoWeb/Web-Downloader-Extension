@@ -1,6 +1,8 @@
 import { getResources } from "./resources";
 import { memoryManager } from "../utils/MemoryManager";
 import { requestQueue } from "../utils/RequestQueue";
+import { policyFetch } from "../utils/policyFetch";
+import { allSettledWithBound } from "../utils/allSettledWithBound";
 import { cleanupAfterDownload } from "./cleanupHandlers";
 import { FilterOptions } from "../types/filterTypes";
 import {
@@ -82,66 +84,15 @@ const EMPTY_MAP: Map<string, string> = new Map();
 /**
  * (D7 / task 1.3) Promise.allSettled with a safety bound.
  *
- * Behaves like Promise.allSettled while every promise settles within
- * `boundMs`. If the bound elapses first, the wait is RELEASED: categories
- * that already settled keep their real outcome, categories that have not
- * settled are reported as REJECTED with a synthetic timeout error, so a
- * single stalled category (e.g. a request queue paused forever) cannot hold
- * finalization hostage. Late settle/reject of an abandoned category is
- * recorded into the local array and otherwise ignored (no unhandled
- * rejection). The timer is cleared in `finally` — no stray timer outlives
- * the wait. Exported for unit testing (download-liveness.test.ts).
+ * Now the SHARED helper from ../utils/allSettledWithBound (imported above for
+ * internal use here and re-exported below for download-liveness.test.ts). The
+ * shared default label "Asset-category" reproduces this module's exact
+ * synthetic timeout message ("Asset-category wait exceeded its safety
+ * bound"). The previous local copy is gone — it could not simply be imported
+ * earlier because the linked-page scraper needs the same helper and imports
+ * it from the shared module to avoid a cycle with download-core.
  */
-export async function allSettledWithBound<T>(
-  promises: Promise<T>[],
-  boundMs: number,
-): Promise<PromiseSettledResult<T>[]> {
-  const results: Array<PromiseSettledResult<T> | undefined> = new Array(
-    promises.length,
-  );
-  const trackers = promises.map((promise, index) =>
-    promise.then(
-      (value) => {
-        results[index] = { status: "fulfilled", value };
-      },
-      (reason) => {
-        results[index] = { status: "rejected", reason };
-      },
-    ),
-  );
-
-  let boundTimer: ReturnType<typeof setTimeout> | undefined;
-  const bound = new Promise<PromiseSettledResult<T>[]>((resolve) => {
-    boundTimer = setTimeout(() => {
-      // NB: build the output from the INDICES — a plain results.map() would
-      // preserve the empty slots of the sparse array as holes instead of
-      // running the fallback for them.
-      resolve(
-        promises.map((_promise, index) => {
-          const result: PromiseSettledResult<T> | undefined = results[index];
-          return (
-            result ?? {
-              status: "rejected",
-              reason: new Error(
-                "Asset-category wait exceeded its safety bound",
-              ),
-            }
-          );
-        }),
-      );
-    }, boundMs);
-  });
-
-  const allSettled = Promise.all(trackers).then(
-    () => results as PromiseSettledResult<T>[],
-  );
-
-  try {
-    return await Promise.race([allSettled, bound]);
-  } finally {
-    clearTimeout(boundTimer);
-  }
-}
+export { allSettledWithBound };
 
 /**
  * Awaited checkpoint phase update that never fails the download: the
@@ -2075,10 +2026,20 @@ export async function resumeServerDownload(
     for (const entry of resourceUrls) {
       if (resumeAbort?.signal.aborted) break;
       try {
-        const response = await fetch(entry.url, {
+        // (extension-auth-and-queue-reliability §6.4 / design D9) The resume
+        // re-fetch applies the same fetch security policy as the RequestQueue:
+        // the checkpoint's tabUrl is the document URL, so a policy refusal
+        // (non-http(s) scheme, private/intranet host for a public page,
+        // violating redirect hop) throws a "blocked" error BEFORE any request
+        // is made to the offending host, and credentials ride only when the
+        // policy permits them for this document URL. The 60-second per-resource
+        // bound still applies to the whole policyFetch (every hop).
+        const { response } = await policyFetch(entry.url, {
+          documentUrl: tabUrl,
           signal: resumeAbort
             ? AbortSignal.any([resumeAbort.signal, AbortSignal.timeout(60_000)])
             : AbortSignal.timeout(60_000),
+          resourceType: "resume",
         });
         if (!response.ok) continue;
         const blob = await response.blob();
@@ -2097,10 +2058,16 @@ export async function resumeServerDownload(
         // mid-fetch (the 60s timeout rejects with "TimeoutError" instead —
         // see isRetryableError in upload-queue) — break the loop and let
         // the wait/finalize below run the salvage. Individual per-resource
-        // failures keep the skip-and-log behavior.
+        // failures — including fetch-policy refusals (design D9), which are
+        // ordinary non-abort errors — keep the skip-and-log behavior and are
+        // never counted as aborts.
         if (isAbortError(err)) break;
-        // Skip resources that can no longer be fetched
-        console.warn(`[Resume] Failed to fetch resource: ${entry.url}`);
+        // Skip resources that can no longer be fetched or that the fetch
+        // security policy refuses.
+        console.warn(
+          `[Resume] Failed to fetch resource: ${entry.url}`,
+          err instanceof Error ? err.message : err,
+        );
       }
     }
 

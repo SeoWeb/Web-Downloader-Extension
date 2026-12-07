@@ -96,6 +96,10 @@ vi.mock("../../src/background/download-state", () => ({
   setSessionUploadQueue: vi.fn(),
   setSessionPhase: vi.fn(),
   setSessionLastError: vi.fn(),
+  // Exports the REAL message.ts (imported via vi.importActual in the
+  // message-supplied resourceUrls filter test below) needs.
+  abortActiveDownload: vi.fn(),
+  buildLiveSnapshot: vi.fn().mockResolvedValue({ live: false }),
 }));
 
 vi.mock("../../src/common/storage/filterStorage", () => ({
@@ -120,6 +124,8 @@ vi.mock("../../src/background/download-checkpoint", () => ({
   updateCheckpointResourceUrls: vi.fn(),
   clearCheckpoint: vi.fn(),
   readCheckpoint: vi.fn().mockResolvedValue(null),
+  // Used by the REAL message.ts (importActual below).
+  readAllCheckpoints: vi.fn().mockResolvedValue([]),
   // (multipage-download-fixes D2 / task 4.4) Paused-phase helpers the
   // linked-page scraper calls while a pause is held / lifted.
   pauseCheckpoint: vi.fn(async () => {}),
@@ -129,6 +135,9 @@ vi.mock("../../src/background/download-checkpoint", () => ({
 vi.mock("../../src/background/scraper-state", () => ({
   setCurrentScraper: vi.fn(),
   stopScraping: vi.fn(),
+  // Used by the REAL message.ts (importActual below).
+  pauseScraping: vi.fn(),
+  resumeScraping: vi.fn(),
 }));
 
 // Mock heavy modules with side effects that crash in test env
@@ -249,9 +258,18 @@ vi.mock("../../src/background/fileHandlers", () => ({
   addContentText: vi.fn(),
 }));
 
-vi.mock("../../src/background/urlUtils", () => ({
-  fixFilename: vi.fn((s: string) => s),
-}));
+vi.mock("../../src/background/urlUtils", async () => {
+  const actual = await vi.importActual<
+    typeof import("../../src/background/urlUtils")
+  >("../../src/background/urlUtils");
+  return {
+    // fixFilename stays stubbed (identity) for the path assertions;
+    // isHttpUrl is the real policy primitive the message.ts resourceUrls
+    // filter uses (§6.5) — must behave like production.
+    fixFilename: vi.fn((s: string) => s),
+    isHttpUrl: actual.isHttpUrl,
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Import after mocks
@@ -879,3 +897,145 @@ describe("resumeServerDownload", () => {
 function fetchUrlsFetched(mockFetch: vi.Mock): string[] {
   return mockFetch.mock.calls.map((call) => call[0]);
 }
+
+// -----------------------------------------------------------------------------
+// Fetch policy on the resume path (extension-auth-and-queue-reliability, D9)
+//
+// §6.4 — the resume re-fetch loop goes through policyFetch with the
+// checkpoint's tabUrl as documentUrl: non-http(s) URLs and disallowed
+// private/intranet hosts are refused BEFORE any request, third-party hosts
+// (relative to tabUrl) are fetched cookieless, violating hops are validated.
+// §6.5 — message-supplied resourceUrls are filtered through isHttpUrl +
+// getFetchPolicyViolation in the RESUME_SERVER_DOWNLOAD fallback checkpoint.
+// -----------------------------------------------------------------------------
+
+/** One valid entry + every policy-violating scenario URL from the spec. */
+const policyManifest = [
+  {
+    url: "https://example.com/ok.png",
+    path: "images/ok.png",
+    contentType: "image/png",
+  },
+  {
+    url: "file:///etc/passwd",
+    path: "etc/passwd",
+    contentType: "text/plain",
+  },
+  {
+    url: "chrome-extension://abcdef/x.js",
+    path: "scripts/x.js",
+    contentType: "application/javascript",
+  },
+  {
+    url: "http://127.0.0.1:8080/x",
+    path: "x",
+    contentType: "text/html",
+  },
+  {
+    url: "http://192.168.1.1/admin.png",
+    path: "admin.png",
+    contentType: "image/png",
+  },
+];
+
+/** Fetch stub that records each call's credentials decision per URL. */
+function stubFetchRecording(credentialsByUrl: Map<string, string>): vi.Mock {
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    credentialsByUrl.set(
+      String(url),
+      (init as RequestInit | undefined)?.credentials as string,
+    );
+    return {
+      ok: true,
+      headers: new Headers({ "content-type": "image/png" }),
+      blob: () => Promise.resolve(new Blob(["x"])),
+    };
+  });
+}
+
+describe("resume fetch policy (design D9)", () => {
+  it("skips policy-violating and non-http(s) checkpoint URLs without fetching them (§6.4)", async () => {
+    mockSessionStatus({ status: "scraping" });
+    const stub = stubFetchRecording(new Map());
+    globalThis.fetch = stub as unknown as typeof fetch;
+
+    await resumeServerDownload(
+      createCheckpoint({ resourceUrls: policyManifest }),
+      sendMessage,
+    );
+
+    // Only the public http(s) URL was fetched — file:, chrome-extension:,
+    // loopback and intranet entries were refused by policyFetch BEFORE any
+    // request touched their hosts, and the resume was not aborted.
+    expect(fetchUrlsFetched(stub)).toEqual(["https://example.com/ok.png"]);
+    expect(sc("finalizeSession")).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-fetches third-party resources cookieless and same-site ones with credentials (§6.4)", async () => {
+    mockSessionStatus({ status: "scraping" });
+    const credentialsByUrl = new Map<string, string>();
+    globalThis.fetch = stubFetchRecording(
+      credentialsByUrl,
+    ) as unknown as typeof fetch;
+
+    await resumeServerDownload(
+      createCheckpoint({
+        tabUrl: "https://example.com/page",
+        resourceUrls: [
+          {
+            url: "https://example.com/local.png",
+            path: "images/local.png",
+            contentType: "image/png",
+          },
+          {
+            url: "https://cdn.other.test/remote.png",
+            path: "remote.png",
+            contentType: "image/png",
+          },
+        ],
+      }),
+      sendMessage,
+    );
+
+    expect(credentialsByUrl.get("https://example.com/local.png")).toBe(
+      "include",
+    );
+    expect(credentialsByUrl.get("https://cdn.other.test/remote.png")).toBe(
+      "omit",
+    );
+  });
+
+  it("filters message-supplied resourceUrls in the RESUME_SERVER_DOWNLOAD fallback checkpoint (§6.5)", async () => {
+    // The REAL message handler: the file-level vi.mock above replaces
+    // background/message for download-core's import; importActual yields the
+    // unmocked module so the filter inside the handler itself is exercised.
+    const { messageWorker } = await vi.importActual<
+      typeof import("../../src/background/message")
+    >("../../src/background/message");
+    const { messageActions } = await vi.importActual<
+      typeof import("../../src/common/message")
+    >("../../src/common/message");
+
+    mockSessionStatus({ status: "scraping" });
+    const stub = stubFetchRecording(new Map());
+    globalThis.fetch = stub as unknown as typeof fetch;
+
+    await messageWorker(
+      messageActions.RESUME_SERVER_DOWNLOAD,
+      {
+        serverSessionId: "sess-resume-test",
+        tabUrl: "https://example.com/page",
+        tabId: undefined,
+        resourceUrls: policyManifest,
+      },
+      vi.fn(), // addMessage
+    );
+
+    // The fallback checkpoint only ever saw the policy-passing URL: the
+    // file:, chrome-extension:, loopback and intranet entries were dropped
+    // and logged BEFORE resumeServerDownload ran.
+    expect(fetchUrlsFetched(stub)).toEqual(["https://example.com/ok.png"]);
+    // scrapeComplete carries the FILTERED count (1), not the message count (5).
+    expect(sc("scrapeComplete")).toHaveBeenCalledWith("sess-resume-test", 1);
+  });
+});

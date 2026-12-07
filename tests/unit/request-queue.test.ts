@@ -890,4 +890,435 @@ describe("RequestQueue", () => {
       expect(assetCallsOf(fetchMock)).toHaveLength(1);
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Queue-reliability cluster (extension-auth-and-queue-reliability, §4/§5/§8)
+  // Design D5 — teardown settles retry-pending requests; D6 — body-read
+  // aborts are terminal; D7 — dedup lookup is a single atomic read.
+  // -------------------------------------------------------------------------
+
+  describe("teardown settles retry-pending requests (D5)", () => {
+    interface TrackedAsset {
+      id: Promise<string>;
+      result: Promise<RequestResult>;
+      failure: Promise<Error>;
+      /** onComplete + onError invocation count — must stay at exactly 1. */
+      readonly settlementCount: number;
+    }
+
+    const enqueueTrackedAsset = (
+      queue: RequestQueue,
+      url: string,
+      downloadId?: string,
+    ): TrackedAsset => {
+      let completions = 0;
+      let failures = 0;
+      let resolveResult!: (result: RequestResult) => void;
+      let resolveFailure!: (error: Error) => void;
+      const result = new Promise<RequestResult>((resolve) => {
+        resolveResult = resolve;
+      });
+      const failure = new Promise<Error>((resolve) => {
+        resolveFailure = resolve;
+      });
+
+      const id = queue.enqueue({
+        url,
+        resourceType: ResourceType.IMAGE,
+        priority: RequestPriority.NORMAL,
+        domain: "",
+        dependencies: [],
+        retryCount: 0,
+        estimatedSize: 0,
+        downloadId,
+        onComplete: (completed) => {
+          completions++;
+          resolveResult(completed);
+        },
+        onError: (error) => {
+          failures++;
+          resolveFailure(error);
+        },
+      });
+
+      return {
+        id,
+        result,
+        failure,
+        get settlementCount() {
+          return completions + failures;
+        },
+      };
+    };
+
+    it("clearDownload settles each retry-pending request exactly once and leaves a peer download's retry intact", async () => {
+      const failAttempts = new Map<string, number>();
+      let bAttempts = 0;
+      stubFetch((url) => {
+        const target = String(url);
+        if (target.includes("/robots.txt")) {
+          return new Response(ROBOTS_OK, { status: 200 });
+        }
+        if (target.includes("b-retry")) {
+          bAttempts++;
+          return bAttempts === 1
+            ? new Response("boom", { status: 503 })
+            : new Response("RECOVERED", {
+                status: 200,
+                headers: { "Content-Type": "image/png" },
+              });
+        }
+        if (target.includes("a-fail")) {
+          failAttempts.set(target, (failAttempts.get(target) ?? 0) + 1);
+          return new Response("boom", { status: 503 });
+        }
+        return new Response("DATA", { status: 200 });
+      });
+
+      const queue = createQueue({
+        maxRetries: 2,
+        maxConcurrentRequests: 4,
+      });
+
+      // 5 requests for download-A (2 failing with 503 into retry backoff,
+      // 3 succeeding) plus 1 failing request for download-B.
+      const aFail1 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/a-fail-1.png",
+        "download-A",
+      );
+      const aFail2 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/a-fail-2.png",
+        "download-A",
+      );
+      const aOk1 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/a-ok-1.png",
+        "download-A",
+      );
+      const aOk2 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/a-ok-2.png",
+        "download-A",
+      );
+      const aOk3 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/a-ok-3.png",
+        "download-A",
+      );
+      const bRetry = enqueueTrackedAsset(
+        queue,
+        "https://b.test/b-retry.png",
+        "download-B",
+      );
+      await Promise.all([
+        aFail1.id,
+        aFail2.id,
+        aOk1.id,
+        aOk2.id,
+        aOk3.id,
+        bRetry.id,
+      ]);
+
+      // Attempt 1: aFail1/aFail2/bRetry failed 503 → detached retries armed
+      // (~1s backoff); the freed slots let the remaining A requests finish.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(failAttempts.get("https://a.test/a-fail-1.png")).toBe(1);
+      expect(failAttempts.get("https://a.test/a-fail-2.png")).toBe(1);
+      expect(bAttempts).toBe(1);
+      expect(aFail1.settlementCount).toBe(0);
+      expect(aFail2.settlementCount).toBe(0);
+      expect(bRetry.settlementCount).toBe(0);
+      await aOk1.result;
+      await aOk2.result;
+      await aOk3.result;
+
+      // Download A finishes while aFail1/aFail2 sit in retry backoff.
+      queue.clearDownload("download-A");
+
+      // Both retry-pending A handlers settle promptly with `cancelled` —
+      // without waiting for any backoff window.
+      const [e1, e2] = await Promise.all([aFail1.failure, aFail2.failure]);
+      expect(e1).toBeInstanceOf(RequestQueueError);
+      expect((e1 as RequestQueueError).category).toBe("cancelled");
+      expect(e2).toBeInstanceOf(RequestQueueError);
+      expect((e2 as RequestQueueError).category).toBe("cancelled");
+      expect(aFail1.settlementCount).toBe(1);
+      expect(aFail2.settlementCount).toBe(1);
+
+      // Sweeping every backoff window starts NO retry fetch for download A.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(failAttempts.get("https://a.test/a-fail-1.png")).toBe(1);
+      expect(failAttempts.get("https://a.test/a-fail-2.png")).toBe(1);
+
+      // Download B's retry was untouched: it fires, re-fetches, and the
+      // handler settles once with success.
+      const bResult = await bRetry.result;
+      expect(bResult.snapshot.status).toBe(200);
+      expect(bAttempts).toBe(2);
+      expect(bRetry.settlementCount).toBe(1);
+
+      // The completed A requests were never re-settled by the teardown.
+      expect(aOk1.settlementCount).toBe(1);
+      expect(aOk2.settlementCount).toBe(1);
+      expect(aOk3.settlementCount).toBe(1);
+    });
+
+    it("clear() settles ALL retry-pending requests across downloads exactly once", async () => {
+      let attempts = 0;
+      stubFetch((url) => {
+        if (url.includes("/robots.txt")) {
+          return new Response(ROBOTS_OK, { status: 200 });
+        }
+        attempts++;
+        return new Response("boom", { status: 503 });
+      });
+
+      const queue = createQueue({ maxRetries: 3 });
+      const a1 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/f1.png",
+        "download-A",
+      );
+      const a2 = enqueueTrackedAsset(
+        queue,
+        "https://a.test/f2.png",
+        "download-A",
+      );
+      const b1 = enqueueTrackedAsset(
+        queue,
+        "https://b.test/f3.png",
+        "download-B",
+      );
+      await Promise.all([a1.id, a2.id, b1.id]);
+
+      // Attempt 1 fails for all three → all detached retries armed, no
+      // handler settled yet.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(attempts).toBe(3);
+      expect(a1.settlementCount).toBe(0);
+      expect(a2.settlementCount).toBe(0);
+      expect(b1.settlementCount).toBe(0);
+
+      // Last download finishes → global teardown.
+      queue.clear();
+
+      const [e1, e2, e3] = await Promise.all([
+        a1.failure,
+        a2.failure,
+        b1.failure,
+      ]);
+      for (const error of [e1, e2, e3]) {
+        expect(error).toBeInstanceOf(RequestQueueError);
+        expect((error as RequestQueueError).category).toBe("cancelled");
+      }
+      expect(a1.settlementCount).toBe(1);
+      expect(a2.settlementCount).toBe(1);
+      expect(b1.settlementCount).toBe(1);
+
+      // No retry re-fetch fires after the teardown (all timers cancelled).
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(attempts).toBe(3);
+      expect(queue.getQueuedRequests()).toHaveLength(0);
+    });
+
+    it("cancelRequest settles a retry-pending request exactly once and cancels its retry", async () => {
+      const fetchMock = stubFetch((url) => {
+        if (url.includes("/robots.txt")) {
+          return new Response(ROBOTS_OK, { status: 200 });
+        }
+        return new Response("boom", { status: 503 });
+      });
+
+      const queue = createQueue({ maxRetries: 2 });
+      const asset = enqueueTrackedAsset(
+        queue,
+        "https://flaky.test/cancel-retry.png",
+      );
+      const requestId = await asset.id;
+
+      // Attempt 1 fails → detached retry armed; handler still pending.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(asset.settlementCount).toBe(0);
+
+      expect(queue.cancelRequest(requestId)).toBe(true);
+      const error = await asset.failure;
+      expect(error).toBeInstanceOf(RequestQueueError);
+      expect((error as RequestQueueError).category).toBe("cancelled");
+      expect(asset.settlementCount).toBe(1);
+
+      // The backoff timer is gone: sweeping every window adds no fetch.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(assetCallsOf(fetchMock)).toHaveLength(1);
+      expect(asset.settlementCount).toBe(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Design D6 — body-read aborts are terminal
+  // -------------------------------------------------------------------------
+
+  describe("body-read aborts are terminal (D6)", () => {
+    /**
+     * A 200 response whose body never arrives: `arrayBuffer()` rejects with
+     * the composite signal's abort reason (AbortError on cancel, TimeoutError
+     * on the request timeout), simulating an aborted body stream.
+     */
+    const bodyHangHandler: FetchHandler = (url, init) => {
+      if (url.includes("/robots.txt")) {
+        return new Response(ROBOTS_OK, { status: 200 });
+      }
+      const signal = init.signal as AbortSignal;
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        type: "basic",
+        headers: new Headers({ "Content-Type": "image/png" }),
+        arrayBuffer: () =>
+          new Promise<ArrayBuffer>((_resolve, reject) => {
+            const rejectAbort = () =>
+              reject(
+                signal.reason ?? new DOMException("Aborted", "AbortError"),
+              );
+            if (signal.aborted) {
+              rejectAbort();
+              return;
+            }
+            signal.addEventListener("abort", rejectAbort, { once: true });
+          }),
+      } as unknown as Response;
+    };
+
+    it("settles a download-cancel abort during body read as cancelled with no retry", async () => {
+      const fetchMock = stubFetch(bodyHangHandler);
+      const queue = createQueue({ requestTimeout: 5000, maxRetries: 2 });
+      let settlements = 0;
+      let resolveFailure!: (error: Error) => void;
+      const failure = new Promise<Error>((resolve) => {
+        resolveFailure = resolve;
+      });
+
+      const requestId = await queue.enqueue({
+        url: "https://body.test/hang.png",
+        resourceType: ResourceType.IMAGE,
+        priority: RequestPriority.NORMAL,
+        domain: "",
+        dependencies: [],
+        retryCount: 0,
+        estimatedSize: 0,
+        onComplete: () => {
+          settlements++;
+        },
+        onError: (error) => {
+          settlements++;
+          resolveFailure(error);
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(queue.getActiveRequests()).toHaveLength(1);
+
+      // Abort the download while the body read is hanging.
+      queue.cancelRequest(requestId);
+
+      const error = await failure;
+      expect(error).toBeInstanceOf(RequestQueueError);
+      expect((error as RequestQueueError).category).toBe("cancelled");
+      expect(settlements).toBe(1);
+
+      // Terminal: no retry timer fires, no second fetch.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(assetCallsOf(fetchMock)).toHaveLength(1);
+      expect(settlements).toBe(1);
+    });
+
+    it("settles a timeout during body read as timeout with no retry", async () => {
+      const fetchMock = stubFetch(bodyHangHandler);
+      const queue = createQueue({ requestTimeout: 1000, maxRetries: 2 });
+      let settlements = 0;
+      let resolveFailure!: (error: Error) => void;
+      const failure = new Promise<Error>((resolve) => {
+        resolveFailure = resolve;
+      });
+
+      await queue.enqueue({
+        url: "https://body.test/slow-body.png",
+        resourceType: ResourceType.IMAGE,
+        priority: RequestPriority.NORMAL,
+        domain: "",
+        dependencies: [],
+        retryCount: 0,
+        estimatedSize: 0,
+        onComplete: () => {
+          settlements++;
+        },
+        onError: (error) => {
+          settlements++;
+          resolveFailure(error);
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(queue.getActiveRequests()).toHaveLength(1);
+
+      // The composite timeout fires mid-body-read.
+      await vi.advanceTimersByTimeAsync(1000);
+      const error = await failure;
+      expect(error).toBeInstanceOf(RequestQueueError);
+      expect((error as RequestQueueError).category).toBe("timeout");
+      expect(error.message).toContain("timed out");
+      expect(settlements).toBe(1);
+
+      // Terminal: no retry timer fires, no second fetch.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(assetCallsOf(fetchMock)).toHaveLength(1);
+      expect(settlements).toBe(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Design D7 — dedup lookup is a single atomic read (TTL boundary)
+  // -------------------------------------------------------------------------
+
+  it("re-fetches and still settles when the dedup entry expired (TTL boundary)", async () => {
+    const fetchMock = stubFetch((url) => {
+      if (url.includes("/robots.txt")) {
+        return new Response(ROBOTS_OK, { status: 200 });
+      }
+      return new Response("DATA", {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      });
+    });
+
+    const queue = createQueue();
+    const first = enqueueAsset(queue, "https://ttl.test/img.png");
+    await first.id;
+    await vi.advanceTimersByTimeAsync(50);
+    await first.result;
+    expect(assetCallsOf(fetchMock)).toHaveLength(1);
+
+    // Well within the TTL (age ≈ 30s of 60s): cache hit, no new fetch, the
+    // handler settles synchronously through onComplete.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const withinTtl = enqueueAsset(queue, "https://ttl.test/img.png");
+    await withinTtl.id;
+    const r2 = await withinTtl.result;
+    expect(assetCallsOf(fetchMock)).toHaveLength(1);
+    await expect(r2.response.text()).resolves.toBe("DATA");
+
+    // Cross the TTL boundary (age ≈ 61s > 60s TTL): the single dedup read
+    // misses, the request falls through to a normal enqueue, is fetched
+    // fresh, and settles — never left pending.
+    await vi.advanceTimersByTimeAsync(31_000);
+    const afterTtl = enqueueAsset(queue, "https://ttl.test/img.png");
+    await afterTtl.id;
+    await vi.advanceTimersByTimeAsync(50);
+    const r3 = await afterTtl.result;
+    expect(assetCallsOf(fetchMock)).toHaveLength(2);
+    await expect(r3.response.text()).resolves.toBe("DATA");
+    expect(queue.getStats().completed).toBe(2);
+  });
 });

@@ -31,6 +31,8 @@
 
 import { serverClient } from "./server-client";
 import { pagepocketClient } from "./pagepocket-client";
+import { sendMessageToBackground } from "../client/message";
+import { messageActions } from "../common/message";
 import {
   PAGEPOCKET_AUTH_PERSISTED_KEY,
   PAGEPOCKET_AUTH_STORAGE_KEY,
@@ -172,6 +174,40 @@ export async function clearServerBinding(): Promise<void> {
 }
 
 /**
+ * (extension-auth-and-queue-reliability D1 / task 1.4) Obtain a fresh
+ * access token from the SINGLE refresh owner — never by calling
+ * /api/v1/auth/refresh from this context:
+ * - in the service worker, the local `pagepocketClient` runs the request
+ *   through its single-flight refresh mutex (`getValidAccessToken`);
+ * - from panel/extension-page code, the same request is sent to the
+ *   worker via the PAGEPOCKET_GET_ACCESS_TOKEN message instead, so a
+ *   second context can never present the refresh token itself.
+ * Returns null when the owner could not produce a token.
+ */
+async function obtainTokenFromRefreshOwner(): Promise<string | null> {
+  if (typeof window === "undefined") {
+    // Service worker context — the local client owns the refresh mutex.
+    try {
+      return await pagepocketClient.getValidAccessToken();
+    } catch (err) {
+      console.warn("[CloudBinding] token refresh failed:", err);
+      return null;
+    }
+  }
+  // Panel / extension page — ask the service worker.
+  try {
+    const reply = await sendMessageToBackground(
+      messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+      { forceRefresh: true },
+    );
+    return typeof reply?.accessToken === "string" ? reply.accessToken : null;
+  } catch (err) {
+    console.warn("[CloudBinding] token refresh message failed:", err);
+    return null;
+  }
+}
+
+/**
  * Run the binding flow. Uses the supplied access token, or the stored PagePocket
  * auth state (refreshing an expired token first so a stale session doesn't fail
  * the link). Persists the result: `bound` / `unsupported` states are stored;
@@ -188,11 +224,11 @@ export async function linkCloudAccount(
   }
 
   // Access tokens are short-lived (1 h since the TTL change) — refresh an
-  // expired one so a valid refresh session isn't reported as a bad token.
+  // expired one through the single refresh owner (task 1.4) so a valid
+  // refresh session isn't reported as a bad token.
   if (auth && token && Date.now() >= auth.expiresAt * 1000) {
-    try {
-      token = await pagepocketClient.refreshToken(auth.refreshToken);
-    } catch {
+    token = await obtainTokenFromRefreshOwner();
+    if (!token) {
       return { outcome: "invalid_token", binding: null };
     }
   }

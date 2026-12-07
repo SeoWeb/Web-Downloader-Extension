@@ -8,6 +8,30 @@ import { DomainLimiter as IDomainLimiter } from "../types/queue";
 /** Bounded backoff while the per-domain connection pool is saturated. */
 const POOL_SATURATION_BACKOFF_MS = 100;
 
+/** Crawl delays from robots.txt are honored only up to this cap (design D8). */
+const MAX_CRAWL_DELAY_MS = 2000;
+
+/** Raw Crawl-delay values above this many seconds are treated as invalid. */
+const MAX_VALID_CRAWL_DELAY_SECONDS = 60;
+
+/**
+ * Normalize a robots.txt crawl delay (milliseconds) to the effective pacing
+ * value: non-finite, negative, or absurd (> 60 s) inputs are ignored —
+ * treated as "no crawl delay" — and valid values are capped at
+ * MAX_CRAWL_DELAY_MS so a hostile robots.txt cannot stall the queue.
+ * Applied wherever `crawlDelay` is assigned, including cached values (D8).
+ */
+function normalizeCrawlDelay(delayMs: number): number {
+  if (
+    !Number.isFinite(delayMs) ||
+    delayMs < 0 ||
+    delayMs > MAX_VALID_CRAWL_DELAY_SECONDS * 1000
+  ) {
+    return 0;
+  }
+  return Math.min(delayMs, MAX_CRAWL_DELAY_MS);
+}
+
 export class DomainLimiter implements IDomainLimiter {
   public readonly domain: string;
   public maxRequestsPerSecond: number;
@@ -216,7 +240,7 @@ export class DomainLimiter implements IDomainLimiter {
     if (cachedTime && now - cachedTime < this.ROBOTS_CACHE_TTL) {
       const cachedDelay = this.robotsTxtCache.get(this.domain);
       if (cachedDelay !== undefined) {
-        this.crawlDelay = cachedDelay;
+        this.crawlDelay = normalizeCrawlDelay(cachedDelay);
         return;
       }
     }
@@ -241,7 +265,7 @@ export class DomainLimiter implements IDomainLimiter {
         const robotsText = await response.text();
         const crawlDelay = this.parseCrawlDelay(robotsText);
 
-        this.crawlDelay = crawlDelay;
+        this.crawlDelay = normalizeCrawlDelay(crawlDelay);
         this.robotsTxtCache.set(this.domain, crawlDelay);
         this.robotsTxtCacheTime.set(this.domain, Date.now());
       }
@@ -254,7 +278,9 @@ export class DomainLimiter implements IDomainLimiter {
    * Parse crawl delay from robots.txt content.
    *
    * Only the `*` (wildcard) user-agent group is honored — a Crawl-delay for a
-   * specific bot (e.g. Googlebot) does not apply to us.
+   * specific bot (e.g. Googlebot) does not apply to us. Values that are
+   * non-finite, negative, or absurd (> 60 s) are ignored, and the result is
+   * capped at MAX_CRAWL_DELAY_MS (design D8).
    */
   public parseCrawlDelay(robotsText: string): number {
     const lines = robotsText.split("\n");
@@ -300,14 +326,20 @@ export class DomainLimiter implements IDomainLimiter {
         starGroupDelay === null
       ) {
         const delay = parseFloat(value);
-        if (!isNaN(delay)) {
+        // Non-finite, negative, or absurd (> 60 s) values are ignored —
+        // treated as no crawl delay (design D8).
+        if (
+          Number.isFinite(delay) &&
+          delay >= 0 &&
+          delay <= MAX_VALID_CRAWL_DELAY_SECONDS
+        ) {
           // Convert to milliseconds
           starGroupDelay = Math.floor(delay * 1000);
         }
       }
     }
 
-    return starGroupDelay ?? 0;
+    return normalizeCrawlDelay(starGroupDelay ?? 0);
   }
 
   /**

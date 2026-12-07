@@ -9,11 +9,17 @@
  * after a 403 cloud_not_linked, and cleanup on logout / rejected tokens.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // ---------------------------------------------------------------------------
-// Module mocks — the ServerClient/PagePocketClient HTTP contracts are tested
-// elsewhere; here we control their outcomes directly.
+// Module mocks — the ServerClient HTTP contract is tested in
+// server-client.test.ts; here we control its outcomes directly.
+//
+// (extension-auth-and-queue-reliability D1 / task 1.4) The REAL
+// pagepocket-client module is used (no mock): linkCloudAccount's expired-
+// token path must be proven to run through the client's single-flight
+// refresh mutex, so the refresh network calls are observed via a fetch spy
+// instead.
 // ---------------------------------------------------------------------------
 
 const linkCloudAccountMock = vi.fn();
@@ -24,14 +30,33 @@ vi.mock("../../src/background/server-client", () => ({
     linkCloudAccount: (...args: unknown[]) => linkCloudAccountMock(...args),
     unbindCloudAccount: (...args: unknown[]) => unbindCloudAccountMock(...args),
   },
+  // pagepocket-client imports this at module load (the real server-client
+  // module is replaced above).
+  assertSecureBaseUrl: vi.fn(),
 }));
 
-const refreshTokenMock = vi.fn();
+// cloud-binding now imports client/message → common/chrome →
+// background/message → jobs → download.ts, which calls
+// initializeDownloadListener() at module init and needs chrome.downloads
+// (not in the setup.cjs mock). Keep that graph out — same pattern as
+// message-handler.test.ts / pagepocket-store-init.test.ts.
+vi.mock("../../src/background/jobs", () => ({
+  scrollDownAndScrape: vi.fn(),
+  startDownload: vi.fn(),
+}));
 
-vi.mock("../../src/background/pagepocket-client", () => ({
-  pagepocketClient: {
-    refreshToken: (...args: unknown[]) => refreshTokenMock(...args),
-  },
+vi.mock("../../src/background/download", () => ({
+  downloadResourcesWithIncrementalAssembly: vi.fn(),
+}));
+
+vi.mock("../../src/background/merge-html", () => ({
+  mergeHtmlIncremental: vi.fn(),
+}));
+
+vi.mock("../../src/background/scraper-state", () => ({
+  pauseScraping: vi.fn(),
+  resumeScraping: vi.fn(),
+  stopScraping: vi.fn(),
 }));
 
 // ---------------------------------------------------------------------------
@@ -73,6 +98,7 @@ import {
   getCloudBinding,
   linkCloudAccount,
 } from "../../src/background/cloud-binding";
+import { pagepocketClient } from "../../src/background/pagepocket-client";
 import {
   PAGEPOCKET_AUTH_STORAGE_KEY,
   PAGEPOCKET_CLOUD_BINDING_KEY,
@@ -81,6 +107,22 @@ import {
 
 const AUTH_KEY = PAGEPOCKET_AUTH_STORAGE_KEY;
 const BINDING_KEY = PAGEPOCKET_CLOUD_BINDING_KEY;
+
+function mockResponse(status: number, body: unknown = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
+ * The link flow uses the pagepocketClient SINGLETON; its in-memory auth
+ * state must be reset between tests (storage alone is not enough — a
+ * previous test's rotation would otherwise be served from memory).
+ */
+function resetClientMemory(): void {
+  (pagepocketClient as unknown as { authState: unknown }).authState = null;
+}
 
 function seedAuth(
   overrides: Partial<PagePocketAuthState> = {},
@@ -97,11 +139,19 @@ function seedAuth(
 }
 
 describe("cloud binding (6.5 / D4)", () => {
+  let fetchSpy: vi.SpiedFunction<typeof globalThis.fetch>;
+
   beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementation(async () => mockResponse(404, {}));
     Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
     linkCloudAccountMock.mockReset();
-    refreshTokenMock.mockReset();
     unbindCloudAccountMock.mockReset();
+    resetClientMemory();
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
   });
 
   describe("linkCloudAccount", () => {
@@ -140,9 +190,23 @@ describe("cloud binding (6.5 / D4)", () => {
       expect(linkCloudAccountMock).toHaveBeenCalledWith("pp-access-token");
     });
 
-    it("refreshes an expired access token before linking", async () => {
+    it("1.4: refreshes an expired access token through the single-flight mutex before linking", async () => {
       seedAuth({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
-      refreshTokenMock.mockResolvedValue("refreshed-token");
+      const refreshBodies: string[] = [];
+      fetchSpy.mockImplementation(
+        async (url: string | URL | Request, init?: RequestInit) => {
+          const urlStr = typeof url === "string" ? url.toString() : String(url);
+          if (urlStr.includes("/auth/refresh")) {
+            refreshBodies.push(JSON.parse(init?.body as string).refresh_token);
+            return mockResponse(200, {
+              access_token: "refreshed-token",
+              refresh_token: "rotated-refresh",
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            });
+          }
+          return mockResponse(404, {});
+        },
+      );
       linkCloudAccountMock.mockResolvedValue({
         outcome: "bound",
         pagepocketUserId: "pp-user-1",
@@ -152,8 +216,75 @@ describe("cloud binding (6.5 / D4)", () => {
       const { outcome } = await linkCloudAccount();
 
       expect(outcome).toBe("bound");
-      expect(refreshTokenMock).toHaveBeenCalledWith("pp-refresh-token");
+      // The stored refresh token was presented exactly once — through the
+      // client's single-flight mutex (never a bare refreshToken() call).
+      expect(refreshBodies).toEqual(["pp-refresh-token"]);
       expect(linkCloudAccountMock).toHaveBeenCalledWith("refreshed-token");
+    });
+
+    it("8.11: concurrent link calls with an expired token share ONE refresh through the mutex", async () => {
+      seedAuth({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
+      const refreshBodies: string[] = [];
+      fetchSpy.mockImplementation(
+        async (url: string | URL | Request, init?: RequestInit) => {
+          const urlStr = typeof url === "string" ? url.toString() : String(url);
+          if (urlStr.includes("/auth/refresh")) {
+            refreshBodies.push(JSON.parse(init?.body as string).refresh_token);
+            if (refreshBodies.length > 1) {
+              // Reuse detection would revoke the whole family.
+              return mockResponse(401, { detail: "Token reused or revoked" });
+            }
+            return mockResponse(200, {
+              access_token: "refreshed-token",
+              refresh_token: "rotated-refresh",
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            });
+          }
+          return mockResponse(404, {});
+        },
+      );
+      linkCloudAccountMock.mockResolvedValue({
+        outcome: "bound",
+        pagepocketUserId: "pp-user-1",
+        plan: "free",
+      });
+
+      const [a, b] = await Promise.all([
+        linkCloudAccount(),
+        linkCloudAccount(),
+      ]);
+
+      // Both links succeeded with the SAME refreshed token, and exactly
+      // ONE refresh request hit the wire — the second caller joined the
+      // in-flight mutex (or adopted the rotated token via the in-lock
+      // re-read) instead of presenting the spent token.
+      expect(a.outcome).toBe("bound");
+      expect(b.outcome).toBe("bound");
+      expect(refreshBodies).toEqual(["pp-refresh-token"]);
+      expect(linkCloudAccountMock).toHaveBeenCalledWith("refreshed-token");
+    });
+
+    it("1.4b: a failed refresh through the mutex reports invalid_token and clears the binding", async () => {
+      seedAuth({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
+      sessionStore[BINDING_KEY] = {
+        status: "bound",
+        pagepocketUserId: "pp-old",
+        plan: "free",
+        linkedAt: 1,
+      };
+      fetchSpy.mockImplementation(async (url: string | URL | Request) => {
+        const urlStr = typeof url === "string" ? url.toString() : String(url);
+        if (urlStr.includes("/auth/refresh")) {
+          return mockResponse(401, { detail: "Token reused or revoked" });
+        }
+        return mockResponse(404, {});
+      });
+
+      const { outcome, binding } = await linkCloudAccount();
+
+      expect(outcome).toBe("invalid_token");
+      expect(binding).toBeNull();
+      expect(sessionStore[BINDING_KEY]).toBeUndefined();
     });
 
     it("persists the unsupported state for older servers (404/501/503)", async () => {

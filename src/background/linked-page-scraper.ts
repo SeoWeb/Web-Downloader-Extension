@@ -34,6 +34,7 @@ import {
   readCheckpoint,
 } from "./download-checkpoint";
 import { logger } from "../common/logger";
+import { allSettledWithBound } from "../utils/allSettledWithBound";
 
 export interface LinkedPageJob {
   url: string;
@@ -1379,9 +1380,20 @@ export class LinkedPageScraper {
     // only run fetches no assets at all while images-only and documents-
     // only modes stay intact. The gates use the press-time snapshot passed
     // via the constructor options (never re-read live mid-run).
-    const cssMap =
+    //
+    // (Asset-wait safety bound / task 4.4) The gated categories run
+    // CONCURRENTLY behind ONE bounded wait — the same shape as the main
+    // page's category wait in download-core (D7): 30 s of budget per
+    // remaining resource, capped at 30 minutes. After a user stop this
+    // wait resolves promptly on its own — the RequestQueue settles this
+    // download's dropped/retry-pending requests as cancelled
+    // (requestQueue.clearDownload) and the handlers enqueue nothing new
+    // (they observe the same stop signal) — so the bound is only a net
+    // for unforeseen defects: a never-settling handler can no longer hold
+    // the crawl hostage.
+    const cssPromise =
       this.options.downloadAssets && newCss.length > 0
-        ? await addCssFiles(
+        ? addCssFiles(
             newCss,
             storage,
             pageUrl,
@@ -1389,11 +1401,11 @@ export class LinkedPageScraper {
             context?.downloadId,
             handlerOptions,
           )
-        : undefined;
+        : Promise.resolve<Map<string, string>>(new Map());
 
-    const jsMap =
+    const jsPromise =
       this.options.downloadAssets && newJs.length > 0
-        ? await addJsFiles(
+        ? addJsFiles(
             newJs,
             storage,
             pageUrl,
@@ -1401,11 +1413,11 @@ export class LinkedPageScraper {
             context?.downloadId,
             handlerOptions,
           )
-        : undefined;
+        : Promise.resolve<Map<string, string>>(new Map());
 
-    const downloadedMap =
+    const imagesPromise =
       this.options.downloadImages && newImages.length > 0
-        ? await addImageFiles(
+        ? addImageFiles(
             newImages,
             storage,
             pageUrl,
@@ -1413,11 +1425,11 @@ export class LinkedPageScraper {
             context?.downloadId,
             handlerOptions,
           )
-        : undefined;
+        : Promise.resolve<Map<string, string>>(new Map());
 
-    const docsMap =
+    const docsPromise =
       this.options.downloadDocuments && newDocuments.length > 0
-        ? await addDocumentFiles(
+        ? addDocumentFiles(
             newDocuments,
             storage,
             pageUrl,
@@ -1425,7 +1437,56 @@ export class LinkedPageScraper {
             context?.downloadId,
             handlerOptions,
           )
-        : undefined;
+        : Promise.resolve<Map<string, string>>(new Map());
+
+    const remainingAssets =
+      newCss.length + newJs.length + newImages.length + newDocuments.length;
+    const assetWaitBoundMs = Math.min(
+      Math.max(remainingAssets, 1) * 30 * 1000,
+      30 * 60 * 1000,
+    );
+    const [cssResult, jsResult, imagesResult, docsResult] =
+      await allSettledWithBound(
+        [cssPromise, jsPromise, imagesPromise, docsPromise],
+        assetWaitBoundMs,
+        "Linked-page asset",
+      );
+
+    // Bound expiry (or an unexpected handler rejection): the handler only
+    // feeds the failure tally at the END of its run, so a released category
+    // has recorded NOTHING — compensate here by counting its whole
+    // remaining batch as failed, then continue the crawl. A stalled
+    // category must neither fail the page nor hang the queue walk.
+    const unwrapCategory = (
+      category: "css" | "js" | "images" | "documents",
+      remaining: number,
+      result: PromiseSettledResult<Map<string, string>>,
+    ): Map<string, string> | undefined => {
+      if (result.status === "fulfilled") return result.value;
+      if (remaining > 0 && context?.failureTally) {
+        context.failureTally[category] =
+          (context.failureTally[category] ?? 0) + remaining;
+      }
+      logger.warn(
+        `[LinkedPageScraper] ${category} wait released at the safety bound — ` +
+          `${remaining} remaining asset(s) recorded as failed:`,
+        result.reason instanceof Error ? result.reason.message : result.reason,
+      );
+      return undefined;
+    };
+
+    const cssMap = unwrapCategory("css", newCss.length, cssResult);
+    const jsMap = unwrapCategory("js", newJs.length, jsResult);
+    const downloadedMap = unwrapCategory(
+      "images",
+      newImages.length,
+      imagesResult,
+    );
+    const docsMap = unwrapCategory(
+      "documents",
+      newDocuments.length,
+      docsResult,
+    );
 
     // Merge into this page's local map and the per-download shared map.
     // Image entries first and never overwritten, then css/js/documents —

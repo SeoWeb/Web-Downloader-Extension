@@ -5,11 +5,7 @@ import {
   PAGEPOCKET_AUTH_STORAGE_KEY,
   PAGEPOCKET_CLOUD_ENABLED_KEY,
 } from "../types/authTypes";
-import {
-  pagepocketClient,
-  PagePocketAuthError,
-  isTransientAuthError,
-} from "../background/pagepocket-client";
+import { pagepocketClient } from "../background/pagepocket-client";
 import {
   GoogleSignInError,
   type GoogleSignInErrorCode,
@@ -246,22 +242,23 @@ export const usePagePocketStore = create<PagePocketState>()(
     initializeFromStorage: () => {
       // Single-flight: SidePanel and PagePocketAnnouncement each mount
       // usePagePocket(), and every mount called this action. Two concurrent
-      // runs both reached restorePersistedSession(), which (before the
-      // refresh mutex covered that path) refreshed with the SAME refresh
-      // token twice → backend reuse detection revoked the token family →
-      // clearAuth() → logged out after every restart. Share one in-flight
-      // promise instead; cleared in finally so a later mount re-initializes.
-      // The promise is exposed on the store (authInitPromise) so callers
-      // such as onClickStartDownload's 5 s deadline can await it.
+      // runs used to refresh with the SAME refresh token twice (backend
+      // reuse detection revoked the token family → logged out after every
+      // restart); the panel-side single-flight guard AND the worker-side
+      // refresh mutex now both prevent that. Share one in-flight promise,
+      // cleared in finally so a later mount re-initializes. The promise is
+      // exposed on the store (authInitPromise) so callers such as
+      // onClickStartDownload's 5 s deadline can await it.
       const inFlight = get().authInitPromise;
       if (inFlight) return inFlight;
       const promise = (async () => {
         let enabled = false;
         let authenticated = false;
         let user: PagePocketUser | null = null;
-        // (D1 / task 1.2) Set when refresh/restore fails with a TRANSIENT
-        // error — the sign-in state stays unknown instead of resolving to
-        // `false`, and `authUnreachable` keeps the download form in front.
+        // (D1 / task 1.2) Set when the worker reports a TRANSIENT error
+        // (network, timeout, 429, 5xx) — the sign-in state stays unknown
+        // instead of resolving to `false`, and `authUnreachable` keeps the
+        // download form in front.
         let transientFailure = false;
         try {
           // (§6.1/§6.2) The toggle lives in chrome.storage.local; auth
@@ -305,44 +302,51 @@ export const usePagePocketStore = create<PagePocketState>()(
               authenticated = true;
               user = auth.user;
             } else {
-              // Try refreshing the token
-              try {
-                await pagepocketClient.refreshToken();
+              // (extension-auth-and-queue-reliability D1 / task 1.2) The
+              // access token expired — ask the SERVICE WORKER (the single
+              // refresh owner) for a fresh token. The panel never calls
+              // /api/v1/auth/refresh itself; the structured reply is
+              // {accessToken, expiresAt, user} | {error: "auth"|"transient"}.
+              const reply = await sendMessageToBackground(
+                messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+                { forceRefresh: true },
+              );
+              if (typeof reply?.accessToken === "string") {
                 authenticated = true;
-                // Re-read updated auth from session storage after refresh
-                const updated = await chrome.storage.session.get(
-                  PAGEPOCKET_AUTH_STORAGE_KEY,
-                );
-                const updatedAuth = updated[PAGEPOCKET_AUTH_STORAGE_KEY] as {
-                  user?: PagePocketUser;
-                } | null;
-                user = updatedAuth?.user ?? auth.user;
-              } catch (err) {
-                // (D1 / task 1.2) A transient refresh failure (network,
-                // timeout, 429, 5xx) means "could not ask PagePocket" —
-                // mark unreachable and keep the state unknown. A 400/401
-                // (definitive) stays a plain sign-out; the client already
-                // cleared both storage areas for those.
-                if (isTransientAuthError(err)) transientFailure = true;
+                user = reply.user ?? auth.user;
+              } else if (reply?.error === "transient") {
+                // (D3 / task 2.4) Network/429/5xx — the worker kept every
+                // stored token; do NOT show the login form.
+                transientFailure = true;
               }
+              // reply.error === "auth" → definitive (HTTP 400/401 from
+              // /auth/refresh): the worker already cleared session +
+              // persisted storage, so this stays a plain sign-out below.
             }
           } else {
-            // easier-auth D1 (task 1.4): session store empty — a keep-signed-in
-            // session may be persisted on disk. Restore the refresh token +
-            // user from chrome.storage.local and mint an access token via the
-            // normal proactive refresh flow. On a definitive failure the
-            // client already cleared both storage areas (D3) and returns
-            // null; a transient failure is rethrown by restorePersistedSession
-            // so it can be classified below. Drop any stale binding only on
-            // the definitive path — never on a network blip.
-            const restored = await pagepocketClient.restorePersistedSession();
-            if (restored) {
+            // (extension-auth-and-queue-reliability D1 / task 1.3) Session
+            // store empty — a keep-signed-in session may be persisted on
+            // disk. The RESTORE also runs in the service worker (it
+            // hydrates chrome.storage.local and refreshes inside the
+            // single-flight mutex), so the panel never presents a refresh
+            // token. On a definitive failure the worker cleared BOTH
+            // storage areas (D3: only HTTP 400/401 clear — a transient
+            // failure keeps every token for the banner's Retry).
+            const reply = await sendMessageToBackground(
+              messageActions.PAGEPOCKET_GET_ACCESS_TOKEN,
+              {},
+            );
+            if (typeof reply?.accessToken === "string") {
               authenticated = true;
-              user = restored.user;
+              user = reply.user ?? null;
               // D8: bring the mirrored cloud binding back into session
               // storage alongside the restored refresh token.
               await restoreCloudBindingFromLocal();
+            } else if (reply?.error === "transient") {
+              transientFailure = true;
             } else {
+              // Definitive "nothing to restore" / refresh rejected — drop
+              // the stale binding. Never on a network blip.
               await clearCloudBinding();
             }
           }
@@ -362,20 +366,18 @@ export const usePagePocketStore = create<PagePocketState>()(
             });
           }
         } catch (err) {
-          if (isTransientAuthError(err)) {
-            // (D1) Restore path raised a transient failure (e.g. network
-            // down on restart): keep the download form in front with the
-            // amber banner; the persisted keep-signed-in slice stays on
-            // disk for the banner's Retry to use.
-            set({
-              cloudStorageEnabled: enabled,
-              authUnreachable: true,
-              isAuthenticated: undefined,
-              authUser: null,
-            });
-          } else if (err instanceof PagePocketAuthError) {
-            set({ isAuthenticated: false, authUser: null });
-          }
+          // (D3 / task 2.4) A rejection here is a message-channel /
+          // infrastructure failure — the worker itself classifies auth vs
+          // transient in its structured reply and never throws. Treat it
+          // as transient so a hiccup never destroys the session or shows
+          // the login form.
+          console.warn("[PagePocketStore] auth init failed:", err);
+          set({
+            cloudStorageEnabled: enabled,
+            authUnreachable: true,
+            isAuthenticated: undefined,
+            authUser: null,
+          });
         } finally {
           set({ authInitPromise: null });
         }

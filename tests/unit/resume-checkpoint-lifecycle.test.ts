@@ -57,6 +57,9 @@ vi.mock("../../src/background/scraper-state", () => ({
 }));
 
 vi.mock("../../src/background/server-client", () => ({
+  // Auth-reliability change: message.ts now transitively loads
+  // pagepocket-client, whose module-level singleton calls this at construction.
+  assertSecureBaseUrl: vi.fn(),
   serverClient: {
     createSession: vi.fn(),
     uploadHtmlChunk: vi.fn(),
