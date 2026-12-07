@@ -2,23 +2,9 @@
 
 ## Purpose
 
-Defines how the side panel communicates download outcomes: local fallback on server failure, a persistent per-category failure summary on completion, persistent announcement dismissal, explicit cancellation states, accessibility conformance, and distinct failure explanations instead of silent retry loops.
+Defines how the side panel communicates download outcomes: a persistent per-category failure summary on completion, persistent announcement dismissal, explicit cancellation states, accessibility conformance, and distinct failure explanations instead of silent retry loops.
 
 ## Requirements
-
-### Requirement: Local fallback on server failure
-
-When server assembly or finalization fails, the completion/error state SHALL offer a translated "Download locally instead" action (in addition to Retry) when a fallback deliverable is obtainable. The action SHALL use the existing localized strings for label and warning.
-
-#### Scenario: Server down offers local fallback
-
-- **WHEN** assembly polling fails and a fallback path exists
-- **THEN** the panel shows both Retry and "Download locally instead" with the localized warning text
-
-#### Scenario: No fallback available shows retry only
-
-- **WHEN** no fallback deliverable exists for the failed session
-- **THEN** only Retry is offered
 
 ### Requirement: Persistent failure summary on completion
 
@@ -78,23 +64,24 @@ Interactive UI SHALL have unique element IDs, expanded/collapsed disclosure cont
 
 ### Requirement: Server failure is never a silent retry loop
 
-If every retry of session finalization fails, the panel SHALL surface a distinct failure explanation (with server-unavailable wording) rather than looping generic "Download failed" states.
+If every retry of session finalization fails, the panel SHALL surface a distinct failure explanation (with server-unavailable wording) rather than looping generic "Download failed" states. The failure state SHALL offer Retry as its only recovery action and SHALL NOT offer or mention any local or offline download mode.
 
 #### Scenario: Finalization retries exhaust into a distinct server state
 
 - **WHEN** every retry of session finalization fails with `ServerUnavailableError`
 - **THEN** the panel shows the dedicated server-unavailable explanation (`status.serverUnavailable`), not the generic failure state
-- **AND** the failure message carries `canFallback: true`, so the UI offers "Retry" and "Download locally" instead of looping
+- **AND** the panel offers a Retry action instead of looping
 
 #### Scenario: Each terminal server failure class reports its own reason
 
 - **WHEN** the terminal error is an assembly timeout, assembly failure, or authentication failure
 - **THEN** the failure message carries the matching reason (`assembly_timeout`, `assembly_failed`, `auth_failed`) so the panel wording is specific, never the generic loop
 
-#### Scenario: Concrete fallback URL survives the failure
+#### Scenario: No local fallback is offered
 
-- **WHEN** the server already produced a download URL for the session before the terminal failure
-- **THEN** the failure message includes that URL (`fallbackUrl`) so the user can still retrieve the artifact
+- **WHEN** any server error state is displayed
+- **THEN** no "Download locally" action and no "Falling back to local mode" text is rendered
+- **AND** server error messages carry no `canFallback` flag
 
 ### Requirement: Terminal upload failures are logged
 

@@ -31,7 +31,7 @@ The extension SHALL automatically register with the server on first use, obtaini
 
 ### Requirement: Server URL from Build Configuration
 
-The extension SHALL read the server URL from the build environment configuration (Vite env variable or manifest), not from user input. The server URL is set in the server's `.env` file and injected at build time.
+The extension SHALL read the server URL from the build environment configuration (Vite env variable or manifest), not from user input. The server URL is set in the `.env` file and injected at build time. Production builds SHALL fail when `VITE_SERVER_URL` is empty, because the extension has no local download pipeline.
 
 #### Scenario: Server URL available at runtime
 
@@ -39,62 +39,58 @@ The extension SHALL read the server URL from the build environment configuration
 - **THEN** the server URL is available at runtime via `import.meta.env.VITE_SERVER_URL`
 - **AND** no user-facing configuration is needed for the server URL
 
-#### Scenario: Server URL not configured
+#### Scenario: Production build without a server URL fails
 
-- **WHEN** the extension is built without a `VITE_SERVER_URL`
-- **THEN** the extension operates in local-only mode
-- **AND** no server communication is attempted
+- **WHEN** a production build runs with `VITE_SERVER_URL` empty or unset
+- **THEN** the build fails with an error naming `VITE_SERVER_URL`
+
+#### Scenario: Non-production build without a server URL
+
+- **WHEN** a development or test build without `VITE_SERVER_URL` is loaded
+- **THEN** the side panel shows a "Download service not configured" state with the Download action disabled
+- **AND** no download is started and no server communication is attempted
 
 ### Requirement: Server Mode Determined by Configuration
 
-Whether the extension uses server mode or local mode SHALL be determined by the `.env` configuration, not by user action. The user cannot toggle between modes.
+All downloads SHALL use the server-side pipeline. There is no local mode and no user-facing mode switch. The PagePocket cloud toggle only controls whether the server additionally stores the archive in the user's PagePocket account.
 
 #### Scenario: Server mode active
 
 - **WHEN** the extension is built with a valid `VITE_SERVER_URL`
 - **THEN** all downloads use the server-side pipeline
-- **AND** a visual indicator shows "Server mode" in the filter panel
 
-#### Scenario: Local mode active
+#### Scenario: No local mode exists
 
-- **WHEN** the extension is built without a `VITE_SERVER_URL`
-- **THEN** all downloads use the existing local pipeline
-- **AND** no server communication occurs
+- **WHEN** the user views any panel state
+- **THEN** no option, warning, or action refers to a local or offline download mode
 
 ### Requirement: Server Unavailable Error Handling
 
-When the server is configured but unreachable, the extension SHALL display an error message with an option to fall back to local mode.
+When the server is configured but unreachable, the extension SHALL display a clear error state with a Retry action. The extension SHALL NOT offer a local-mode fallback. A pre-flight health check SHALL run when the panel opens, so the user learns the service is unreachable before starting a download.
+
+#### Scenario: Server unreachable when the panel opens
+
+- **WHEN** the side panel opens and the server health check fails
+- **THEN** a non-blocking notice states that the download service is unreachable and offers Retry
+- **AND** the Download action remains available
 
 #### Scenario: Server unreachable at download start
 
-- **WHEN** server mode is active and the server is unreachable when the user initiates a download
-- **THEN** the extension displays "Server is unavailable. Try again or download locally."
-- **AND** the user can choose to retry the server or fall back to local mode
-- **AND** if the user chooses local mode, a warning is displayed: "Local mode requires re-scraping the page from scratch."
-- **AND** if the user confirms, the download proceeds using the existing local pipeline
+- **WHEN** the user initiates a download and the server is unreachable
+- **THEN** the extension displays a server-unavailable error state with a Retry action
+- **AND** no local-mode option or warning is shown
 
 #### Scenario: Server becomes unreachable during download
 
-- **WHEN** server mode is active and the server becomes unreachable during an active download
-- **THEN** the extension displays "Server connection lost. Try again or download locally."
-- **AND** the download is stopped
+- **WHEN** the server becomes unreachable during an active download
+- **THEN** the download is stopped and the extension displays a "Server connection lost" error state
 - **AND** the user can retry when the server is available again
-- **AND** the user can choose to restart the download in local mode
-- **AND** a warning is displayed that local mode requires re-scraping the page from scratch
 
 #### Scenario: Server unreachable during registration
 
 - **WHEN** the extension attempts to register with the server and the server is unreachable
 - **THEN** the extension displays "Cannot connect to server. Please check your network connection."
 - **AND** retries registration automatically when the extension is next used
-
-#### Scenario: User chooses local fallback
-
-- **WHEN** the user selects the local fallback option after a server error
-- **THEN** the current download is cancelled on the server side (if a session was created)
-- **AND** the user is warned that re-scraping is required since HTML and resources were streamed to the server
-- **AND** the server mode indicator remains active for future downloads
-- **AND** a notification indicates the download is proceeding in local mode
 
 ### Requirement: HTTPS Enforcement Warning
 
