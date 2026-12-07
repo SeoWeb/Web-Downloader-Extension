@@ -1,0 +1,10 @@
+# deploy-pipeline-hardening D5 / task 2.2: every `uses:` in
+# .github/workflows/*.yml is pinned to a full commit SHA with a
+# `# vX.Y.Z` version comment — Dependabot is what keeps those pins
+# current (weekly PRs when an action publishes a newer version).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

@@ -13,6 +13,7 @@ import os
 logger = logging.getLogger(__name__)
 
 ENVIRONMENT = "ENVIRONMENT"
+JWT_SECRET = "JWT_SECRET"
 GOOGLE_CLIENT_ID = "GOOGLE_CLIENT_ID"
 GOOGLE_CLIENT_SECRET = "GOOGLE_CLIENT_SECRET"
 
@@ -32,20 +33,41 @@ def is_production() -> bool:
 def validate_prod_config(
     *,
     environment: str,
+    jwt_secret: str | None,
     google_client_id: str | None,
     google_client_secret: str | None,
 ) -> None:
     """Refuse unsafe production configurations.
 
-    Raises ConfigError when running with ENVIRONMENT=production while the
-    Google OAuth client credentials are unset or blank — GoogleAuth could
-    never succeed and the endpoint would be a dead 401 surface. Non-production
-    environments pass unvalidated (dev keeps working without any Google
-    credentials; GoogleAuth just rejects sign-ins and logs a warning).
+    Raises ConfigError when running with ENVIRONMENT=production while JWT_SECRET
+    is unset or still the well-known development default (D7/3.2 — the rule is
+    canonical in shared/jwt_utils.py so EVERY consumer enforces it; auth-service
+    signs the tokens it issues, so it must never run on the public dev
+    default), or while the Google OAuth client credentials are unset or blank —
+    GoogleAuth could never succeed and the endpoint would be a dead 401
+    surface. Non-production environments pass unvalidated (dev keeps working
+    with compose defaults; GoogleAuth just rejects sign-ins and logs a
+    warning).
+
+    The jwt_utils import is deliberately function-local (same rationale as the
+    api-gateway's config module): a module-level import would run jwt_utils'
+    import-time net during main.py's `from config import ...` — BEFORE
+    enforce_startup_config() — turning the clean SystemExit into a raw
+    traceback. The shared error is re-wrapped as this module's ConfigError.
     """
     env = (environment or "").strip().lower()
     if env != "production":
         return
+
+    try:
+        from jwt_utils import validate_jwt_secret
+
+        validate_jwt_secret(environment=env, jwt_secret=jwt_secret)
+    except RuntimeError as exc:
+        # RuntimeError, not ConfigError: the shared jwt_utils.ConfigError is a
+        # different class, and the from-import above can itself raise it via
+        # jwt_utils' import-time net before any local binding exists.
+        raise ConfigError(str(exc)) from exc
 
     for name, value in (
         (GOOGLE_CLIENT_ID, google_client_id),
@@ -84,6 +106,7 @@ def enforce_startup_config() -> None:
     try:
         validate_prod_config(
             environment=os.environ.get(ENVIRONMENT, "development"),
+            jwt_secret=os.environ.get(JWT_SECRET),
             google_client_id=os.environ.get(GOOGLE_CLIENT_ID),
             google_client_secret=os.environ.get(GOOGLE_CLIENT_SECRET),
         )

@@ -26,8 +26,9 @@ jobs:
       extension: ${{ steps.filter.outputs.extension }}
       frontend: ${{ steps.filter.outputs.frontend }}
       backend: ${{ steps.filter.outputs.backend }}
+      monolith: ${{ steps.filter.outputs.monolith }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3.0.4
@@ -64,6 +65,8 @@ jobs:
               - 'scripts/prod/archive-maintenance/**'
               - 'pagepocket/requirements-dev.txt'
               - 'pagepocket/init.sql'
+            monolith:
+              - 'server/**'
 
   # ---------------------------------------------------------------------------
   # 5.8 + D13/4.3: a deploy must never run untested code. CI (ci.yml)
@@ -117,9 +120,9 @@ jobs:
     if: needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320  # v4.4.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: lts/*
           cache: pnpm
@@ -134,12 +137,31 @@ jobs:
           # it in the repo). ci.yml intentionally stays unwired: its
           # availability-guard test asserts the var is unset.
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: extension-zip
           path: zip/*.zip
           if-no-files-found: error
           retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 6.1/D4: changes under `server/**` (the monolith) are NEVER deployed by
+  # CI — but they must also never be silently forgotten. This job only
+  # emits a visible warning so the operator runs the §Monolith release
+  # checklist in scripts/prod/README.md (PREV_SHA, pre-migration backup,
+  # chown 10001, build, alembic 009/010 IRREVERSIBLE, up, health).
+  # Deliberately NO ci-gate in needs and NO ssh steps: it deploys nothing,
+  # so it stays out of the ci.yml ssh-action lint's scope (1.2). A
+  # deploy-monolith job was decided AGAINST for this release (checklist-
+  # only, see design D4 / tasks 6.3).
+  # ---------------------------------------------------------------------------
+  notify-monolith:
+    needs: [changes]
+    if: needs.changes.outputs.monolith == 'true' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Warn that a manual monolith release is required
+        run: echo "::warning::monolith changed — manual release required (scripts/prod/README.md §Monolith release)"
 
   # ---------------------------------------------------------------------------
   # Backend: deploy to Contabo via SSH. Order per deploy (5.6/5.8/5.11):
@@ -190,6 +212,10 @@ jobs:
               echo "::error::queue-race: origin/pagepocket is ${remote_tip} but this deploy is gated on ${DEPLOY_SHA}. Refusing to ship the ungated tip — re-run the deploy workflow (it will pick up the newer gated SHA)."
               exit 1
             fi
+            # 5.2/D3: remember what the host currently runs (pre-reset HEAD) —
+            # this is the rollback target if the new release fails.
+            PREV_SHA=$(git rev-parse HEAD)
+            echo "==> previous deployed SHA (rollback target): $PREV_SHA"
             git reset --hard "$DEPLOY_SHA"
             echo "==> host tree pinned at gated SHA $(git rev-parse HEAD)"
             cd pagepocket
@@ -206,6 +232,52 @@ jobs:
               sleep 2
             done
             if [ "$mysql_ok" != "1" ]; then echo "==> mysql not healthy in 90s"; docker logs --tail=30 pagepocket-mysql-1; exit 1; fi
+            # -----------------------------------------------------------------
+            # 5.2/D3: pre-migration backups — before ANY `alembic upgrade` runs,
+            # dump every DB whose alembic revision is behind head, using
+            # backup-mysql.sh's --tag/--db contract. A failed backup ABORTS the
+            # deploy here, so no schema change can happen without a dump.
+            # No pending revisions anywhere → no backups at all (spec).
+            # -----------------------------------------------------------------
+            set -o pipefail
+            # alembic_rev SVC current|heads → normalized revision string(s),
+            # same compose/ini invocation the upgrade loop below uses.
+            alembic_rev() {
+              $COMPOSE run --rm -T --no-deps "$1" python -m alembic -c /app/alembic.ini "$2" \
+                | sed -e 's/(head)//g' -e 's/(branchpoint)//g' | tr -d '[:space:]'
+            }
+            BACKUP_SCRIPT=/var/www/Web-Downloader-Extension/scripts/prod/backup-mysql.sh
+            if [ ! -f "$BACKUP_SCRIPT" ]; then
+              echo "::error::$BACKUP_SCRIPT not found on the host — refusing to run migrations without the pre-migration backup tool (fail-closed)"
+              exit 1
+            fi
+            backup_needed=0
+            for svc in auth-service archive-service library-service search-service share-service; do
+              case "$svc" in
+                auth-service)    db=auth_db ;;
+                archive-service) db=archive_db ;;
+                library-service) db=library_db ;;
+                search-service)  db=search_db ;;
+                share-service)   db=share_db ;;
+              esac
+              cur=$(alembic_rev "$svc" current) || { echo "::error::alembic current failed for $svc — aborting before any upgrade"; exit 1; }
+              hd=$(alembic_rev "$svc" heads) || { echo "::error::alembic heads failed for $svc — aborting before any upgrade"; exit 1; }
+              if [ "$cur" != "$hd" ]; then
+                backup_needed=1
+                tag="pre-deploy-${DEPLOY_SHA:0:12}"
+                echo "==> $svc ($db): alembic current='${cur:-<empty>}' vs heads='$hd' — pending revisions, taking pre-migration backup"
+                if ! bash "$BACKUP_SCRIPT" --tag "$tag" --db "$db"; then
+                  echo "::error::pre-migration backup of $db FAILED — ABORTING deploy before any alembic upgrade ran (no schema change has happened)"
+                  exit 1
+                fi
+                echo "==> backup for $db written as ${db}_${tag}_<timestamp>.sql.gz (exact path printed by backup-mysql.sh above)"
+              else
+                echo "==> $svc ($db): alembic already at head ('${cur:-<empty>}') — no backup needed"
+              fi
+            done
+            if [ "$backup_needed" = "0" ]; then
+              echo "==> all 5 DBs already at alembic head — no pre-migration backups taken (nothing pending)"
+            fi
             echo "==> Alembic upgrade head per service (5.6: authoritative schema mechanism)"
             for svc in auth-service archive-service library-service search-service share-service; do
               echo "---- alembic: $svc"
@@ -233,20 +305,32 @@ jobs:
               $COMPOSE logs --tail=50 api-gateway || true
               exit 1
             fi
+            # 5.2/D3: the health gate PASSED — only now record this SHA as the
+            # rollback pointer for the runbook. Never written on failure, so
+            # the file always holds the last deploy that PASSED its gate.
+            mkdir -p /var/www/Web-Downloader-Extension/.deploy
+            printf '%s\n' "$DEPLOY_SHA" > /var/www/Web-Downloader-Extension/.deploy/last-good-sha
+            echo "==> last-good-sha recorded: $DEPLOY_SHA (/var/www/Web-Downloader-Extension/.deploy/last-good-sha)"
 
   # ---------------------------------------------------------------------------
-  # Frontend: deploy to Contabo via SSH (hard reset, pnpm build in a
-  # staging copy while the old build keeps serving, then swap .next with
-  # the previous build kept as the single .next.bak-*, restart on
-  # 127.0.0.1, verify with curl, auto-rollback to the backup on failure). Process-manager reality per the
-  # 2026-10-15 spike: there is NO pm2 on the host — the server is a plain
-  # nohup `next start`. The pm2 branch below is kept (harmless if absent, in
-  # case pm2 returns) but the fallback now actually starts the server.
+  # Frontend: deploy to Contabo via SSH (0.6/4.2/4.3, D2/D9). Build a FULL
+  # release tree (source + node_modules + .next) at
+  # pagepocket/frontend-releases/<sha> with shared env/logs symlinked in,
+  # swap pagepocket/frontend-current (the systemd unit's WorkingDirectory)
+  # via `ln -sfn`, `sudo systemctl restart pagepocket-frontend`, run the
+  # three-probe health gate against 127.0.0.1:3000, and on failure roll
+  # back by re-pointing the symlink — the previous release's node_modules
+  # rolls back WITH its build output, so a dependency upgrade in a failed
+  # release cannot leak into the restored one. Process supervision is
+  # systemd (D9): the old bare-process start/stop branches of the
+  # pre-systemd script are gone; a failed unit is surfaced via journalctl
+  # in this job.
   # ---------------------------------------------------------------------------
   deploy-frontend:
-    # D13/4.3: CI-gated like the backend — the gate now always runs, so a
-    # frontend-only push (where the old backend-conditioned gate skipped)
-    # can no longer deploy with red or missing CI.
+    # 1.1/D1: CI-gated, fail-closed. `!cancelled()` alone replaces the
+    # implicit all-needs-succeeded check, so the gate is asserted BY VALUE:
+    # a red/missing CI run can never ship frontend code — not even when
+    # deploy-backend was merely SKIPPED because that same red run skipped it.
     # Serialized AFTER deploy-backend: both jobs git fetch/reset the SAME
     # host checkout (/var/www/Web-Downloader-Extension) — in parallel they
     # race on .git/index.lock (seen 2026-10-20, first dual-path push).
@@ -254,6 +338,7 @@ jobs:
     if: >-
       ${{
         !cancelled() &&
+        needs.ci-gate.result == 'success' &&
         needs.changes.outputs.frontend == 'true' &&
         (needs.deploy-backend.result == 'success' || needs.deploy-backend.result == 'skipped')
       }}
@@ -293,12 +378,32 @@ jobs:
             fi
             git reset --hard "$DEPLOY_SHA"
             echo "==> host tree pinned at gated SHA $(git rev-parse HEAD)"
-            LIVE=/var/www/Web-Downloader-Extension/pagepocket/frontend
-            # Staging build dir: same filesystem as LIVE (so the final `mv`
-            # is an atomic rename), outside every docker build context
-            # (pagepocket/ is the backend context) and outside LIVE.
-            STAGE=/var/www/Web-Downloader-Extension/.frontend-build
-            cd "$LIVE"
+
+            APP=/var/www/Web-Downloader-Extension/pagepocket/frontend
+            # 4.2/D2: release-directory layout. Each release is a FULL tree
+            # (source + node_modules + .next) at frontend-releases/<sha>;
+            # pagepocket/frontend-current -> frontend-releases/<sha> is the
+            # live pointer the systemd unit's WorkingDirectory resolves at
+            # exec time. Rollback = re-point the symlink: the previous
+            # release moves back as ONE unit (.next AND node_modules).
+            RELEASE_ROOT=/var/www/Web-Downloader-Extension/pagepocket/frontend-releases
+            SHARED=/var/www/Web-Downloader-Extension/pagepocket/frontend-shared
+            CURRENT=/var/www/Web-Downloader-Extension/pagepocket/frontend-current
+            NEW=$RELEASE_ROOT/$DEPLOY_SHA
+
+            # One-time host prep (runbook §4, user task) must already exist —
+            # fail here, early, with a clear message instead of mid-deploy.
+            for prep_dir in "$RELEASE_ROOT" "$SHARED" "$SHARED/logs"; do
+              if [ ! -d "$prep_dir" ]; then
+                echo "::error::host prep missing: $prep_dir does not exist. Create pagepocket/frontend-releases/ and pagepocket/frontend-shared/ (.env.production.local, logs/, next.log) and seed pagepocket/frontend-current first — see scripts/prod/README.md."
+                exit 1
+              fi
+            done
+            if [ ! -f "$SHARED/.env.production.local" ]; then
+              echo "::error::host prep missing: $SHARED/.env.production.local does not exist (shared frontend env file) — see scripts/prod/README.md."
+              exit 1
+            fi
+
             # node lives under nvm on the server and is absent from
             # non-interactive shells; sourcing nvm.sh activates the default.
             export NVM_DIR="$HOME/.nvm"
@@ -306,87 +411,140 @@ jobs:
             if ! command -v pnpm >/dev/null 2>&1; then
               corepack enable || npm install -g pnpm@10
             fi
-            # 1) Build OUT OF PLACE. The running server keeps serving the
-            #    untouched live .next (+ node_modules) for the whole build; a
+
+            # 1) Build the new release OUT OF PLACE. The running server keeps
+            #    serving the untouched live release for the whole build; a
             #    failed install/build exits here (set -e) with nothing swapped.
-            #    `next build` has no distDir flag/env and next.config is not
-            #    env-driven, so we build a copy of the tree instead.
-            rm -rf "$STAGE"
-            mkdir -p "$STAGE"
-            tar -C "$LIVE" --exclude=./node_modules --exclude=./.next \
+            #    Copy the gated source (without live artifacts) into NEW, then
+            #    symlink the shared files in and build there.
+            rm -rf "$NEW"
+            mkdir -p "$NEW"
+            tar -C "$APP" --exclude=./node_modules --exclude=./.next \
               --exclude='./.next.bak-*' --exclude=./next.log --exclude=./logs \
-              -cf - . | tar -C "$STAGE" -xf -
-            ( cd "$STAGE" && pnpm install --frozen-lockfile && pnpm build )
-            test -s "$STAGE/.next/BUILD_ID"
-            echo "==> new build OK in staging (BUILD_ID $(cat "$STAGE/.next/BUILD_ID"))"
-            # 2) Swap. Stop whatever serves :3000 first so it cannot respawn
-            #    mid-restart, clear any orphan squatters, then start again.
-            # NB: keep this script free of the literal patterns used by the
-            # pkill lines below - the whole script text is visible in this
-            # shell's cmdline and pkill -f would otherwise match it.
-            stop_frontend() {
-              if command -v pm2 >/dev/null 2>&1; then
-                pm2 stop pagepocket-frontend > /dev/null 2>&1 || true
-              fi
-              pkill -f 'next[-]server' || true
-              sleep 2
-            }
-            start_frontend() {
-              if command -v pm2 >/dev/null 2>&1 && pm2 describe pagepocket-frontend > /dev/null 2>&1; then
-                pm2 restart pagepocket-frontend --update-env > /dev/null 2>&1
-              else
-                # no-pm2 reality (spike): plain nohup start with a log file.
-                # Loopback only — nginx proxies 127.0.0.1:3000; never 0.0.0.0.
-                HOSTNAME=127.0.0.1 nohup npm run start -- -H 127.0.0.1 -p 3000 >> next.log 2>&1 &
-              fi
-              if command -v pm2 >/dev/null 2>&1; then pm2 save > /dev/null 2>&1 || true; fi
-            }
+              -cf - . | tar -C "$NEW" -xf -
+            # Shared, release-independent files (relative targets: NEW sits
+            # two levels below pagepocket/). `next start` auto-loads
+            # .env.production.local from the app dir; stdout goes to journald
+            # under systemd (D9), next.log/logs stay shared append-only files.
+            ln -sfn ../../frontend-shared/.env.production.local "$NEW/.env.production.local"
+            ln -sfn ../frontend-shared/logs "$NEW/logs"
+            ln -sfn ../frontend-shared/next.log "$NEW/next.log"
+            ( cd "$NEW" && pnpm install --frozen-lockfile && pnpm build )
+            test -s "$NEW/.next/BUILD_ID"
+            echo "==> new release built OK ($NEW, BUILD_ID $(cat "$NEW/.next/BUILD_ID"))"
+
+            # 4.3/D2: three-probe health gate — reusable, runs after deploy
+            # AND after any rollback; echoes one PASS/FAIL line per probe.
+            #   (a) GET /            -> any 2xx/3xx
+            #   (b) GET /login       -> 200 AND expected marker
+            #       Route verified: src/app/(marketing)/login/page.tsx serves
+            #       /login. Its form renders CLIENT-side (useSearchParams
+            #       inside <Suspense>; checked against the prerendered
+            #       .next/server/app/login.html — the server-rendered HTML
+            #       carries only the marketing shell), so the marker is the
+            #       stable server-rendered header string "Sign in"; the 200
+            #       itself proves the /login route + layout rendered without
+            #       a server-side error.
+            #   (c) GET /api/session -> 200 AND JSON containing key
+            #       `authenticated` — verified: src/app/api/session/route.ts:60
+            #       returns NextResponse.json({ authenticated }); GET is
+            #       CSRF-exempt (src/lib/api/csrf.ts SAFE_METHODS), so a plain
+            #       curl passes.
             health_frontend() {
-              code=000
+              hf_status=0
+              hf_home=000
               for i in $(seq 1 30); do
-                code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
-                if [ -n "$code" ] && [ "$code" != "000" ]; then break; fi
+                hf_home=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
+                if [ -n "$hf_home" ] && [ "$hf_home" != "000" ]; then break; fi
                 sleep 2
               done
-              echo "==> Frontend :3000 HTTP status: ${code:-none}"
-              case "$code" in 2*|3*) return 0 ;; *) return 1 ;; esac
+              case "$hf_home" in
+                2*|3*) echo "PASS  probe (a) GET /           -> HTTP $hf_home" ;;
+                *)     echo "FAIL  probe (a) GET /           -> HTTP ${hf_home:-none}"; hf_status=1 ;;
+              esac
+              hf_login=$(curl -s -o /tmp/pagepocket-probe-login.html -w '%{http_code}' http://127.0.0.1:3000/login || true)
+              if [ "$hf_login" = "200" ] && grep -q 'Sign in' /tmp/pagepocket-probe-login.html; then
+                echo "PASS  probe (b) GET /login       -> HTTP 200 with marker 'Sign in'"
+              else
+                echo "FAIL  probe (b) GET /login       -> HTTP ${hf_login:-none} (marker 'Sign in' not found)"; hf_status=1
+              fi
+              hf_sess=$(curl -s -o /tmp/pagepocket-probe-session.json -w '%{http_code}' http://127.0.0.1:3000/api/session || true)
+              hf_sess_ok=0
+              if [ "$hf_sess" = "200" ]; then
+                if command -v jq >/dev/null 2>&1; then
+                  jq -e 'type == "object" and has("authenticated")' /tmp/pagepocket-probe-session.json >/dev/null 2>&1 && hf_sess_ok=1
+                elif command -v python3 >/dev/null 2>&1; then
+                  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d,dict) and "authenticated" in d else 1)' /tmp/pagepocket-probe-session.json >/dev/null 2>&1 && hf_sess_ok=1
+                fi
+              fi
+              if [ "$hf_sess_ok" = "1" ]; then
+                echo "PASS  probe (c) GET /api/session -> HTTP 200, JSON has key 'authenticated'"
+              else
+                echo "FAIL  probe (c) GET /api/session -> HTTP ${hf_sess:-none}, body: $(head -c 200 /tmp/pagepocket-probe-session.json 2>/dev/null || echo '<empty>')"; hf_status=1
+              fi
+              return $hf_status
             }
-            stop_frontend
-            # Live node_modules must match the new lockfile; the server is
-            # stopped now, so it cannot lazy-load a half-updated module.
-            # If this fails, restart the untouched old build before exiting.
-            if ! pnpm install --frozen-lockfile; then
-              echo "::error::live pnpm install failed — restarting the previous build"
-              start_frontend; health_frontend || true
-              exit 1
+
+            # 2) Swap. 0.6/D9: systemd owns the process — the unit is
+            #    restarted (never killed ad-hoc).
+            #    A single `restart` AFTER the symlink swap re-execs the unit
+            #    with its WorkingDirectory resolved to the NEW release (the
+            #    NOPASSWD sudoers rule covers exactly restart+is-active for
+            #    this unit — there is no separate `stop` step).
+            PREV_TARGET=$(readlink "$CURRENT" 2>/dev/null || echo "")
+            echo "==> live release before swap: ${PREV_TARGET:-<none>}"
+            ln -sfn "frontend-releases/$DEPLOY_SHA" "$CURRENT"
+            swap_ok=0
+            if sudo systemctl restart pagepocket-frontend && systemctl is-active --quiet pagepocket-frontend; then
+              if health_frontend; then swap_ok=1; fi
+            else
+              echo "::error::pagepocket-frontend did not come back active after restart — journal excerpt:"
+              journalctl -u pagepocket-frontend -n 50 --no-pager || true
             fi
-            # Keep exactly one previous good build for rollback. Older backups
-            # are dropped only now, after the new build succeeded.
-            BAK=".next.bak-$(date +%s)"
-            rm -rf .next.bak-*
-            if [ -d .next ]; then mv .next "$BAK"; fi
-            mv "$STAGE/.next" .next
-            rm -rf "$STAGE"
-            start_frontend
-            if health_frontend; then
-              echo "==> frontend deployed; previous build kept as $BAK"
+
+            if [ "$swap_ok" = "1" ]; then
+              echo "==> frontend release $DEPLOY_SHA deployed and healthy at frontend-current -> frontend-releases/$DEPLOY_SHA"
+              # 4.2: keep the newest 3 releases (by mtime); NEVER delete the
+              # live target even if it somehow aged out of the newest 3.
+              echo "==> pruning $RELEASE_ROOT to the 3 newest releases"
+              current_real=$(readlink -f "$CURRENT" 2>/dev/null || true)
+              for old in $(ls -1t "$RELEASE_ROOT" | tail -n +4); do
+                old_path="$RELEASE_ROOT/$old"
+                if [ -n "$current_real" ] && [ "$old_path" = "$current_real" ]; then
+                  echo "==> keeping $old_path (live release despite age)"
+                  continue
+                fi
+                rm -rf "$old_path"
+                echo "==> pruned old release $old_path"
+              done
               exit 0
             fi
-            # 3) Roll back to the previous build (node_modules stays at the
-            #    new lockfile; see scripts/prod/README.md if that matters).
-            echo "::error::new frontend build failed its health check — rolling back to $BAK (check next.log on server)"
-            stop_frontend
-            if [ -d "$BAK" ]; then
-              rm -rf .next.failed
-              mv .next .next.failed
-              mv "$BAK" .next
-              start_frontend
+
+            # 3) Roll back: re-point the symlink to the previous release and
+            #    restart — the previous .next AND node_modules come back as
+            #    one unit (deployment-routing spec). Then re-run the SAME
+            #    probes and report BOTH results.
+            echo "::error::frontend release $DEPLOY_SHA failed its health gate (probe FAIL lines / journal above) — rolling back to ${PREV_TARGET:-<none>}"
+            if [ -z "$PREV_TARGET" ]; then
+              echo "::error::NO ROLLBACK TARGET: frontend-current pointed nowhere before this deploy — cannot roll back. Leaving $NEW in place; manual intervention required."
+              exit 1
+            fi
+            ln -sfn "$PREV_TARGET" "$CURRENT"
+            rb_ok=0
+            if sudo systemctl restart pagepocket-frontend && systemctl is-active --quiet pagepocket-frontend; then
               if health_frontend; then
-                echo "::error::rolled back to the previous build; failed build kept as .next.failed"
+                rb_ok=1
+                echo "==> rollback to $PREV_TARGET: PASSED all three probes"
               else
-                echo "::error::ROLLBACK ALSO UNHEALTHY — manual intervention needed"
+                echo "==> rollback to $PREV_TARGET: FAILED probes (FAIL lines above)"
               fi
             else
-              echo "::error::no previous build to roll back to"
+              echo "==> rollback to $PREV_TARGET: unit not active after restart — journal excerpt:"
+              journalctl -u pagepocket-frontend -n 50 --no-pager || true
+            fi
+            if [ "$rb_ok" = "1" ]; then
+              echo "::error::rolled back to the previous release ($PREV_TARGET); it is healthy. The failed release stays at $NEW for inspection."
+            else
+              echo "::error::ROLLBACK ALSO UNHEALTHY — manual intervention needed (journal excerpt above)"
             fi
             exit 1

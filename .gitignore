@@ -29,4 +29,9 @@ __pycache__/
 *.crx
 dist.pem
 dist.crx
+
+# Built release archives must never be tracked in any directory
+# (deploy-pipeline-hardening 7.1 / release-process spec: "Release Artifacts and Junk Are Not Tracked")
+zip_test/
+*.zip
 .frontend-build/

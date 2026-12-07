@@ -6,7 +6,7 @@ import warnings
 import common_pb2 as common__pb2
 import share_pb2 as share__pb2
 
-GRPC_GENERATED_VERSION = '1.78.0'
+GRPC_GENERATED_VERSION = '1.84.0'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -26,7 +26,7 @@ if _version_not_supported:
     )
 
 
-class ShareServiceStub(object):
+class ShareServiceStub:
     """Missing associated documentation comment in .proto file."""
 
     def __init__(self, channel):
@@ -67,7 +67,7 @@ class ShareServiceStub(object):
                 _registered_method=True)
 
 
-class ShareServiceServicer(object):
+class ShareServiceServicer:
     """Missing associated documentation comment in .proto file."""
 
     def CreateShareLink(self, request, context):
@@ -150,7 +150,7 @@ def add_ShareServiceServicer_to_server(servicer, server):
 
 
  # This class is part of an EXPERIMENTAL API.
-class ShareService(object):
+class ShareService:
     """Missing associated documentation comment in .proto file."""
 
     @staticmethod

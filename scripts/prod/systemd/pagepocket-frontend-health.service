@@ -1,0 +1,38 @@
+# pagepocket-frontend-health.service — one-shot three-probe health check
+# (deploy-pipeline-hardening 0.3, D9; triggered by pagepocket-frontend-health.timer)
+#
+# Runs scripts/prod/frontend-health.sh as ROOT (no User= here): root may
+# `systemctl restart pagepocket-frontend` directly, so the script's one
+# restart-on-failure needs no sudo.
+#
+# INSTALL (user, sudo):
+#
+#   sudo cp scripts/prod/systemd/pagepocket-frontend-health.service \
+#        scripts/prod/systemd/pagepocket-frontend-health.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now pagepocket-frontend-health.timer
+#   systemctl list-timers pagepocket-frontend-health.timer   # verify schedule
+#   sudo journalctl -t pagepocket-frontend-health -n 5       # probe results
+#
+# SUDOERS RULE (needed by the deploy workflow, which restarts the unit over
+# SSH as siim — the timer path above does NOT need it). Create
+# /etc/sudoers.d/pagepocket-frontend (0440) with BOTH lines — distros differ
+# on whether systemctl lives in /bin or /usr/bin; check on the host with
+# `which systemctl` and keep the line(s) that match (harmless to keep both):
+#
+#   siim ALL=(root) NOPASSWD: /usr/bin/systemctl restart pagepocket-frontend, /usr/bin/systemctl is-active pagepocket-frontend
+#   siim ALL=(root) NOPASSWD: /bin/systemctl restart pagepocket-frontend, /bin/systemctl is-active pagepocket-frontend
+#
+#   Validate before writing:  visudo -cf /etc/sudoers.d/pagepocket-frontend
+#
+# A failed probe run logs at err priority (syslog tag
+# pagepocket-frontend-health) and restarts the unit once — hook your
+# external alerting to that tag/priority.
+
+[Unit]
+Description=PagePocket frontend three-probe health check (/, /login, /api/session)
+After=pagepocket-frontend.service
+
+[Service]
+Type=oneshot
+ExecStart=/var/www/Web-Downloader-Extension/scripts/prod/frontend-health.sh

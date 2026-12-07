@@ -9,6 +9,15 @@ import grpc
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared", "proto_generated"))
 
+# Fail fast BEFORE importing servicer: a clean configuration error
+# (deploy-pipeline-hardening D7/3.2 — JWT_SECRET required in production, never
+# the dev default) beats a late traceback. archive-service receives the same
+# JWT_SECRET as the gateway and auth-service (docker-compose.yml), so it runs
+# the same shared check they do.
+from config import enforce_startup_config
+
+enforce_startup_config()
+
 import archive_pb2_grpc
 from grpc_mtls import require_certs, secure_server_credentials
 from logging_config import configure_logging

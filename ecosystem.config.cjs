@@ -1,3 +1,8 @@
+// DEV-ONLY — never used in production (deploy-pipeline-hardening 0.6/D9).
+// Production runs the frontend under the systemd unit
+// scripts/prod/systemd/pagepocket-frontend.service (Restart=always, journald);
+// pm2 (esp. its cluster mode) is banned in prod. This file stays only as a
+// local-dev convenience — do not delete (other-agent context), do not deploy.
 module.exports = {
   apps: [
     {

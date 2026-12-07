@@ -18,6 +18,10 @@ services:
       # MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD).
       - MYSQL_CONNECTION_STRING=mysql+aiomysql://${MYSQL_USER:?MYSQL_USER must be set in server/.env}:${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in server/.env}@db:3306/website_downloader
       - STORAGE_ROOT=/app/storage
+      # 4.4/D10: spool multipart temp files onto the guarded storage volume
+      # (created at startup by the app lifespan; the periodic cleanup removes
+      # leftover .tmp files older than 1 h).
+      - TMPDIR=/app/storage/.tmp
       - CORS_ALLOWED_ORIGINS=[]
       - ARCHIVE_SERVICE_ADDR=archive-service:50052
       - ARCHIVE_CA_CERT=/app/certs/ca.pem
@@ -32,6 +36,14 @@ services:
       - ./storage:/app/storage
       - ../pagepocket/shared/proto_generated:/app/proto_generated:ro
       - ../pagepocket/certs:/app/certs:ro
+    # D10/7A.2 (production-runtime "Private Key File Protection"): the certs
+    # the monolith mounts live in pagepocket/certs, whose host keys are
+    # chowned root:pagepocket-certs with mode 0640 — the container process
+    # (uid 10001 since the rootless image) supplements its groups with the
+    # fixed GID 10002 (`pagepocket-certs`, created by
+    # scripts/prod/fix-cert-perms.sh) so it can read the client keys.
+    group_add:
+      - "10002"
     command: ["sh", "-c", "i=0; until python -c 'import socket; socket.create_connection((\"db\",3306),timeout=1)' 2>/dev/null; do sleep 1; i=$$((i+1)); if [ $$i -ge 120 ]; then echo 'Timed out waiting for db:3306' >&2; exit 1; fi; done; exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     networks:
       - default
@@ -58,7 +70,6 @@ services:
         limits:
           memory: 2g
     mem_swappiness: 0
-    oom_kill_disable: true
 
   db:
     image: mysql:8.0
@@ -72,6 +83,12 @@ services:
       MYSQL_DATABASE: website_downloader
       MYSQL_USER: ${MYSQL_USER:?MYSQL_USER must be set in server/.env}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in server/.env}
+    # 7A.5/D11: the InnoDB buffer pool (--innodb-buffer-pool-size in the
+    # command below) MUST stay below the container memory limit — buffer
+    # pool + per-connection buffers + overhead all have to fit inside it,
+    # or mysqld gets OOM-killed (this host has no swap). Currently 256M
+    # pool inside a 1g limit; if you raise the pool, raise the limit to
+    # match (size both from `docker stats` peak + headroom).
     command: >
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
@@ -79,6 +96,13 @@ services:
       --max-allowed-packet=64M
     volumes:
       - mysql_data:/var/lib/mysql
+    # 7A.5/D11 (production-runtime "Memory Limits for Every Production
+    # Container"): server-db-1 was unlimited — one runaway mysqld could
+    # OOM-kill unrelated containers on the swapless host.
+    deploy:
+      resources:
+        limits:
+          memory: 1g
     # 5.11: :33060 is no longer published AT ALL — the spike found it OPEN to
     # the internet (0.0.0.0:33060->3306) with a committed root credential
     # (finding c). Host-side debugging: docker exec -it server-db-1 mysql -u root -p

@@ -7,12 +7,12 @@ workflow, never ad-hoc.**
 
 ## 1. Routing contract (spike, 2026-10-15 — authoritative topology)
 
-| Public name             | Path                                                                                                                                                          | Backend                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `server.pagepocket.app` | Cloudflare (proxied) → nginx :443 (`/etc/nginx/sites-enabled/server.pagepocket.app`) → `127.0.0.1:8000`                                                       | monolith (`server-app-1`)                         |
-| `pagepocket.app`        | Cloudflare → nginx :443 → `127.0.0.1:3000`                                                                                                                    | Next.js frontend (plain `next start`, **no pm2**) |
-| `app.pagepocket.app`    | falls through to the same frontend via nginx's implicit default-server block (works by accident — one explicit `server_name` block would make it intentional) | Next.js frontend                                  |
-| (none)                  | gateway `127.0.0.1:8090` — **no public hostname**; nginx does not front it today                                                                              | pagepocket api-gateway                            |
+| Public name             | Path                                                                                                                                                          | Backend                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `server.pagepocket.app` | Cloudflare (proxied) → nginx :443 (`/etc/nginx/sites-enabled/server.pagepocket.app`) → `127.0.0.1:8000`                                                       | monolith (`server-app-1`)                                                                    |
+| `pagepocket.app`        | Cloudflare → nginx :443 → `127.0.0.1:3000`                                                                                                                    | Next.js frontend — systemd unit `pagepocket-frontend` (`Restart=always`, journald logs; §4a) |
+| `app.pagepocket.app`    | falls through to the same frontend via nginx's implicit default-server block (works by accident — one explicit `server_name` block would make it intentional) | Next.js frontend                                                                             |
+| (none)                  | gateway `127.0.0.1:8090` — **no public hostname**; nginx does not front it today                                                                              | pagepocket api-gateway                                                                       |
 
 Header provenance:
 
@@ -175,7 +175,7 @@ and the compose changes interlock (prod compose requires `REDIS_PASSWORD`).
     record the output.
 12. **CI-gated deploys from here on.** Nothing deploys the monolith
     automatically — after step 3b it runs current code; subsequent monolith
-    rebuilds stay deliberate, operator-driven acts (see §10).
+    rebuilds stay deliberate, operator-driven acts (see §Monolith release).
 
 ### Restore-drill log (spec: recorded evidence)
 
@@ -195,32 +195,154 @@ and the compose changes interlock (prod compose requires `REDIS_PASSWORD`).
 > paths deploys ONLY the backend — the frontend keeps its last build. The new
 > frontend assumes the new gateway and vice-versa (share-validate schema,
 > by-id viewer route), so **pair backend+frontend changes in one push, or
-> hand-deploy the frontend immediately after** (`pagepocket/frontend`:
-> build in a staging copy, stop the server, `pnpm install --frozen-lockfile`,
-> `mv .next .next.bak-$(date +%s)`, move the staged `.next` in, restart
-> `next start -H 127.0.0.1`, `curl` :3000 — mirror of `deploy-frontend`).
+> hand-deploy the frontend immediately after** (build a fresh release dir
+> `pagepocket/frontend-releases/<sha>` and `ln -sfn`-swap
+> `pagepocket/frontend-current`, then restart the unit — mirror of
+> `deploy-frontend`, see §4a. The old staged-build/`.next`-swap recipe is
+> gone).
 
 `git push origin pagepocket` → CI (same SHA) must be green → `deploy.yml`:
 
 1. `git fetch origin` on the host, then **SHA pinning (D13/4.2)**: the job
    aborts unless `git rev-parse origin/pagepocket` equals the gated
    `DEPLOY_SHA` (a newer commit landing mid-queue is NOT shipped — re-run
-   the deploy for the newer SHA), then `git reset --hard "$DEPLOY_SHA"`.
-   The host tree is therefore always EXACTLY the commit CI gated.
+   the deploy for the newer SHA). Before resetting it records
+   `PREV_SHA=$(git rev-parse HEAD)` — the currently-deployed SHA, the
+   rollback target if this release fails — then
+   `git reset --hard "$DEPLOY_SHA"`. The host tree is therefore always
+   EXACTLY the commit CI gated.
 2. `docker compose -f docker-compose.yml -f docker-compose.prod.yml build <services>`
-3. `up -d --no-deps mysql redis` (idempotent)
-4. per service: `docker compose run --rm --no-deps <svc> python -m alembic -c /app/alembic.ini upgrade head`
+3. `up -d --no-deps mysql redis` (idempotent) + wait for mysql `healthy`
+4. **pre-migration backups (5.2/D3, fail-closed):** per service compare
+   `alembic current` vs `heads`; every DB with pending revisions is dumped
+   BEFORE any migration runs:
+   `scripts/prod/backup-mysql.sh --tag pre-deploy-${DEPLOY_SHA:0:12} --db <db>`
+   → `$BACKUP_DIR/pre-deploy/<db>_pre-deploy-<sha12>_<ts>.sql.gz`. A failed
+   backup ABORTS the deploy (no schema change has happened yet). DBs already
+   at head are skipped — no backup, no delay.
+5. per service: `docker compose run --rm --no-deps <svc> python -m alembic -c /app/alembic.ini upgrade head`
    — **Alembic is the single authoritative schema mechanism** (5.6);
-   `AUTO_CREATE=false` in prod means implicit `create_all` can never shape prod.
-5. recreate services + `archive-maintenance`
-6. `up -d --no-deps api-gateway` + `restart api-gateway`
+   `AUTO_CREATE=false` in prod means implicit `create_all` can never shape
+   prod. Migrations MUST keep release N-1 working (expand/contract — see
+   §Expand/contract migration rules); non-compliant ones carry an
+   `IRREVERSIBLE:` docstring marker.
+6. recreate services + `archive-maintenance`
+7. `up -d --no-deps api-gateway` + `restart api-gateway`
    (**gotcha:** stale gRPC channels to recreated services — the restart
    re-dials; do not skip it)
-7. poll `GET http://127.0.0.1:8090/api/v1/health` 30×2s — non-200 fails the job
+8. poll `GET http://127.0.0.1:8090/api/v1/health` 30×2s — non-200 fails the
+   job. Only AFTER the gate passes is the rollback pointer recorded:
+   `DEPLOY_SHA` → `/var/www/Web-Downloader-Extension/.deploy/last-good-sha`,
+   so that file always holds the last deploy that PASSED its health gate
+   (`scripts/prod/rollback-backend.sh` reads it — §10).
 
-Frontend deploys are CI-gated too (D13/4.3): `deploy-frontend` needs the
-same always-on `ci-gate` job, so a frontend-only push can no longer ship
-with red or missing CI.
+Frontend deploys are CI-gated too (D13/4.3 + 1.1/D1): `deploy-frontend`
+asserts `needs.ci-gate.result == 'success'` BY VALUE (plus backend
+success/skipped), so a frontend-only push can no longer ship with red or
+missing CI — not even when deploy-backend was merely SKIPPED by that same
+red run. The job itself is now the release-layout flow of §4a: build into
+`frontend-releases/<sha>`, swap the `frontend-current` symlink, three-probe
+health gate, automatic re-point rollback on failure.
+
+## 4a. Frontend: release layout, supervision and rollback (D2/D9)
+
+The frontend is no longer a bare `nohup next start`. Two pieces, both
+required:
+
+**Release layout (D2).** Each deploy builds a FULL tree (source +
+`node_modules` + `.next`) at `pagepocket/frontend-releases/<sha>`, then
+flips ONE symlink — `pagepocket/frontend-current ->
+frontend-releases/<sha>` — which the systemd unit's `WorkingDirectory`
+resolves at exec time. Release-independent files live in
+`pagepocket/frontend-shared/` (`.env.production.local`, `logs/`,
+`next.log`) and are symlinked into every release (`next start`
+auto-loads `.env.production.local` from the app dir; stdout/stderr go to
+journald, so `next.log`/`logs/` are shared append-only leftovers, not the
+primary log).
+
+One-time host prep (user, before the FIRST deploy under this layout — the
+deploy job fails fast with a `::error::` naming the missing dir):
+
+```bash
+cd /var/www/Web-Downloader-Extension/pagepocket
+mkdir -p frontend-releases frontend-shared/logs
+mv frontend/.env.production.local frontend-shared/.env.production.local
+ln -sfn ../frontend-shared/.env.production.local frontend/.env.production.local  # keep the seed build functional
+touch frontend-shared/next.log
+ln -sfn frontend frontend-current   # seed at the EXISTING build; also the first deploy's rollback target
+```
+
+Keep the old `pagepocket/frontend` dir until the first deploy under the new
+layout has passed its health gate (it is the seed source and fallback; the
+deploy prunes `frontend-releases/` to the newest 3 releases).
+
+**Supervision (D9) — systemd, not nohup/pm2.** Units live in
+`scripts/prod/systemd/`:
+
+- `pagepocket-frontend.service` — `User=siim`,
+  `WorkingDirectory=/var/www/Web-Downloader-Extension/pagepocket/frontend-current`,
+  `Environment=NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3000` (loopback
+  only — nginx is the sole public entry), `Restart=always`/`RestartSec=5`,
+  logs to journald, `WantedBy=multi-user.target` (auto-starts at boot).
+  `ExecStart` needs an ABSOLUTE node path
+  (`/home/siim/.nvm/versions/node/v22.PATCH/bin/node node_modules/next/dist/bin/next start`)
+  because systemd does not load nvm — **edit the patch version to the real
+  one before installing** (`ls /home/siim/.nvm/versions/node/`), and update
+  that line again on every node upgrade. CI pins node ≥22 for the frontend
+  (undici v8 crashes on Node 20 — do not go lower).
+- `pagepocket-frontend-health.timer` → `pagepocket-frontend-health.service`
+  — every 2 min (`OnBootSec=2min` is the boot-time check;
+  `OnUnitActiveSec=2min`), runs `scripts/prod/frontend-health.sh` as root.
+  Three probes against `127.0.0.1:3000`: (a) `GET /` → 2xx/3xx;
+  (b) `GET /login` → 200 AND body contains `>Sign in</a>` — the
+  server-rendered nav anchor (the login form itself is a `use client`
+  component inside `<Suspense>`, so its strings never reach SSR HTML;
+  verified byte-for-byte against the prerendered
+  `frontend/.next/server/app/login.html`; the deploy job's inline health
+  gate greps the SAME marker);
+  (c) `GET /api/session` → 200 JSON with an
+  `authenticated` key. On ANY failure: one `err`-priority log line
+  (`logger -t pagepocket-frontend-health` — hook external alerting to that
+  tag) and ONE `systemctl restart pagepocket-frontend`, then exit 1.
+
+Installer steps (user, sudo — once; the unit headers repeat them):
+
+```bash
+# 0. stop the stray nohup/pm2 process first (port 3000 must be free):
+pgrep -af "next-server|next start"; pkill -f "next start"; pkill -f next-server
+ss -ltnp | grep :3000 || echo "port 3000 free"
+# 1. EDIT ExecStart's node path in pagepocket-frontend.service (see above)
+sudo cp scripts/prod/systemd/pagepocket-frontend.service \
+     scripts/prod/systemd/pagepocket-frontend-health.service \
+     scripts/prod/systemd/pagepocket-frontend-health.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now pagepocket-frontend pagepocket-frontend-health.timer
+systemctl is-active pagepocket-frontend                      # expect: active
+systemctl list-timers pagepocket-frontend-health.timer       # expect: ~2min schedule
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # expect 2xx/3xx
+```
+
+Deploy-side sudo (one narrowly scoped rule): create
+`/etc/sudoers.d/pagepocket-frontend` (0440) allowing siim EXACTLY
+`systemctl restart pagepocket-frontend` and `systemctl is-active
+pagepocket-frontend` — the unit header carries both the `/bin/systemctl`
+and `/usr/bin/systemctl` variants; keep the line(s) matching
+`which systemctl` on the host and validate with
+`visudo -cf /etc/sudoers.d/pagepocket-frontend`. Without the rule the
+deploy fails closed at the restart step with a clear message.
+
+Reboot behavior: the unit auto-starts via `multi-user.target` (no `@reboot`
+cron line anymore); ~2 min after boot the health timer runs the three-probe
+check, so a running-but-broken frontend is caught and restarted once, with
+a journal `err` line as the alert hook. After any reboot verify:
+`systemctl is-active pagepocket-frontend` and
+`sudo journalctl -t pagepocket-frontend-health -n 5`.
+
+Logs: `journalctl -u pagepocket-frontend` (app output), `journalctl -t
+pagepocket-frontend-health` (probe results).
+
+pm2 is dev-only now: `ecosystem.config.cjs` carries a DEV-ONLY header and
+must never run in prod (its cluster mode is a correctness hazard besides).
 
 ## 5. TRUSTED_PROXIES rollout (DONE 2026-10-16 — verified)
 
@@ -342,6 +464,35 @@ identity on the host; archive-service verifies CA signatures, not CNs). A
 dedicated maintenance cert can replace it at the next coordinated cert
 rotation.
 
+## Memory limits & host swap (7A.5/7A.7, D11)
+
+Every prod container now carries `deploy.resources.limits.memory`: server
+`db` **1g** (its InnoDB buffer pool is pinned at 256M BELOW the limit —
+raise both together or mysqld gets OOM-killed inside its own limit), server
+`app` **2g**, and the pagepocket stack from **256M** (redis) through
+512M (services/gateway/archive-maintenance), 1G (archive-service) and 2G
+(mysql). CI enforces it (7A.6): the `compose-render`
+job (`.github/scripts/check_compose_render.py`) renders both prod compose
+configs and FAILS if any service lacks a memory limit (and if
+`${MYSQL_ROOT_PASSWORD:?}` lost its required-var guard).
+
+Host swap — RESOLVED (user decision 2026-12-07): a 2–4 GB swapfile WILL be
+added as the OOM safety net. **(user, sudo — pending execution):**
+
+```bash
+# 4 GB example (2 GB fine if disk is tight):
+sudo fallocate -l 4G /swapfile      # or: sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+free -h && swapon --show            # verify it is active
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-vm-swappiness.conf
+sudo sysctl --system                # apply; verify: sysctl vm.swappiness -> 10
+```
+
+Record the executed commands + `swapon --show` output in the deploy log.
+
 ## 9. Certificates (spike finding b — read before touching certs)
 
 - **Host PKI is authoritative.** Live certs (repo `pagepocket/certs/` is a
@@ -350,38 +501,117 @@ rotation.
 - The only cert on a sub-year horizon on the host: `extension-client.pem`
   (May 2027) — legacy naming; the monolith actually mounts
   `extension-server-key.pem`/`extension-server.pem`.
-- **Rootless containers (4.9) read these files as uid 999 (`app`)**: the
-  host copies must be readable beyond root (e.g. `chmod 0644` on `*.pem`)
-  or the services come up unable to load their identity — see §10.
+- **SUPERSEDED (7A.1/D10): the old advice "chmod 0644 the `*.pem` so
+  rootless uid 999 can read them" is RETIRED — it was the ROOT CAUSE of the
+  world-readable private keys.** The host now runs the group scheme of
+  §9's "Key-permission hardening" below: keys `0640
+root:pagepocket-certs`, certs `0644`, dir `0750`, containers get
+  `group_add: ["10002"]`, and `ca-key.pem` no longer lives in any
+  container-mounted directory at all.
 - `make certs` (7.3-fixed) generates the canonical `extension-server-*`
   names **for local dev only**. Regenerated local certs must NEVER be copied
   to prod — that would break every service's mTLS identity at once. Real
   rotation (7.4, only if ever needed before 2036) happens ON the host, in a
   coordinated sequence: CA → service certs → api-gateway → monolith client
-  cert, recreating the stack once.
+  cert, recreating the stack once. Rotation reads the CA key from
+  `/root/pagepocket-ca/ca-key.pem` (`PAGEPOCKET_CA_KEY` env override) and
+  fails loudly if it is absent.
+
+### Key-permission hardening (7A.1/7A.1a, D10) — supersedes the chmod 0644 guidance
+
+End state on the host, applied by `scripts/prod/fix-cert-perms.sh`:
+
+    pagepocket/certs/                 -> 0750  root:pagepocket-certs
+    pagepocket/certs/*-key.pem        -> 0640  root:pagepocket-certs
+    pagepocket/certs/*.pem (non-key)  -> 0644  root:pagepocket-certs
+    ca-key.pem                        -> MOVED to /root/pagepocket-ca/ca-key.pem
+                                         0600 root:root (dir 0700 root:root)
+
+- Group `pagepocket-certs`, FIXED GID **10002** — the prod compose files
+  pin `group_add: ["10002"]` on every service mounting `certs/` (the
+  pagepocket mTLS services + archive-maintenance in
+  `pagepocket/docker-compose.prod.yml`, and the monolith `app` in
+  `server/docker-compose.yml`). The `0750` DIRECTORY is the actual access
+  gate (group traverse); the `0644` certs are world-readable by design —
+  the group ownership on them is for uniformity, not access.
+- `ca-key.pem` leaves every container-mounted path (spec hard requirement).
+  Preferred long-term: offline encrypted backup; accepted now:
+  `/root/pagepocket-ca/` at `0600 root:root`.
+- Procedure — the script and the compose `group_add` MUST land TOGETHER,
+  followed by a container recreate (applying the script alone locks every
+  mTLS container out of its identity):
+  ```bash
+  sudo scripts/prod/fix-cert-perms.sh            # 1. DRY-RUN (default) — review the plan
+  # 2. confirm group_add: ["10002"] in pagepocket/docker-compose.prod.yml AND
+  #    server/docker-compose.yml (already in-repo — verify on the HOST checkout)
+  sudo scripts/prod/fix-cert-perms.sh --apply    # 3. apply (needs root)
+  cd /var/www/Web-Downloader-Extension/pagepocket
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate
+  cd ../server && docker compose up -d --force-recreate app   # 4. recreate monolith too
+  # 5. verify: stat -c '%a %U:%G %n' ../pagepocket/certs ../pagepocket/certs/*-key.pem
+  #    sudo ls -la /root/pagepocket-ca/
+  #    then gateway<->service mTLS + backend health gate + monolith client
+  #    cert round-trip (7A.4)
+  ```
+- Rotation failure mode: if `pagepocket/generate-certs.sh` ever errors
+  "CA key not found", the key was relocated, not lost — restore it to
+  `/root/pagepocket-ca/ca-key.pem` (`0600`) or point `PAGEPOCKET_CA_KEY` at
+  the offline copy.
+- Coordination: `server-runtime-reliability` depends on this host-side fix
+  (its containers read the same certs via the same group) — apply the host
+  script and the compose recreates in one window, never one without the
+  other.
 
 ## 10. Rollback notes
 
-- **Backend services:** `git reset --hard <previous-commit>` on the host,
-  then re-run the deploy sequence (build → alembic → up → gateway restart →
-  health gate). Images are content-addressed by build; the previous commit
-  rebuilds the previous behavior. If only the gateway is unhealthy:
-  `docker compose ... up -d --no-deps --force-recreate api-gateway` after
-  reverting the offending commit.
-- **Alembic:** deploys only ever run `upgrade head`; a rollback that needs a
-  downgrade must be deliberate (`alembic downgrade -1` per service) — never
-  automatic.
-- **Frontend:** `deploy-frontend` builds in a staging copy
-  (`/var/www/Web-Downloader-Extension/.frontend-build`) while the old build
-  keeps serving; a failed build leaves the live `.next` untouched. Only after
-  a successful build is the PREVIOUS live build moved to the single
-  `.next.bak-<ts>` (older backups dropped at that moment) and the new `.next`
-  swapped in. If the post-restart health check fails the job rolls back
-  automatically (failed build kept as `.next.failed`). Manual rollback =
-  `rm -rf .next && mv .next.bak-<ts> .next` + restart (`nohup npm run start --
--H 127.0.0.1 > next.log 2>&1 &`, or pm2 if it ever returns). Note:
-  `node_modules` is not rolled back (it tracks the new lockfile). The
-  frontend binds to **127.0.0.1 only** (nginx is the sole public entry).
+- **Backend services (code):** prefer the scripted path —
+  `BACKUP_DIR=/home/siim/backups/mysql scripts/prod/rollback-backend.sh`
+  (same `BACKUP_DIR` the backups were written with; `--dry-run` prints the
+  full plan first). It reads the rollback target from
+  `/var/www/Web-Downloader-Extension/.deploy/last-good-sha` — the last
+  deploy SHA that PASSED its health gate, written by deploy-backend —
+  refuses a dirty host tree, and FAILS CLOSED on the DB half: when
+  `$BACKUP_DIR/pre-deploy/*_pre-deploy-*_<ts>.sql.gz` dumps exist for the
+  failed release it prints the exact per-DB restore command for each dump
+  and exits 1 until re-run with `--i-restored-the-dumps`. Confirmed, it
+  resets to the good SHA, rebuilds + recreates the five services, restarts
+  the gateway (re-dials stale gRPC channels) and polls
+  `GET /api/v1/health` 30×2s. It never touches the frontend, the monolith,
+  or alembic. Manual equivalent: `git reset --hard <previous-commit>` on
+  the host, then re-run the deploy sequence (build → alembic → up →
+  gateway restart → health gate). Images are content-addressed by build;
+  the previous commit rebuilds the previous behavior. If only the gateway
+  is unhealthy: `docker compose ... up -d --no-deps --force-recreate
+api-gateway` after reverting the offending commit.
+- **Alembic / schema:** deploys only ever run `upgrade head`; a rollback
+  that needs a downgrade must be deliberate (`alembic downgrade -1` per
+  service) — never automatic, and `IRREVERSIBLE:`-marked migrations must
+  NOT be downgraded at all (§Expand/contract migration rules). Restore the
+  schema from the pre-deploy dumps instead — DB restore is always
+  operator-confirmed and destructive: run the exact per-DB restore commands
+  `rollback-backend.sh` prints, verify the restore like `restore-drill.sh`
+  does, and only then re-run the script with `--i-restored-the-dumps`.
+  A code-only rollback (no restore) is safe ONLY when release N's
+  migrations were backward-compatible (expand/contract held — release N-1
+  code runs against schema N).
+- **Frontend:** releases live at `pagepocket/frontend-releases/<sha>`
+  (FULL tree incl. `node_modules` + `.next`); `pagepocket/frontend-current`
+  is a symlink to the live one. Rollback = re-point the symlink to the
+  previous release and restart:
+  ```bash
+  cd /var/www/Web-Downloader-Extension/pagepocket
+  ln -sfn frontend-releases/<previous-sha> frontend-current
+  sudo systemctl restart pagepocket-frontend && systemctl is-active pagepocket-frontend
+  # then re-run the three probes (§4a) — deploy.yml re-runs them after its
+  # automatic rollback and fails the job if they still fail
+  ```
+  The whole release dir moves as ONE unit — `node_modules` rolls back WITH
+  the build output (the old caveat that node_modules was not restored is
+  obsolete). `deploy-frontend` does this automatically when the
+  post-restart three-probe health gate fails (re-point to the previous
+  target, restart, re-probe, report both results; releases are pruned to
+  the newest 3). The frontend binds to **127.0.0.1 only** (nginx is the
+  sole public entry).
 - **Redis password:** `pagepocket/.env.bak-<ts>` + re-run
   `roll-redis-password.sh --password "<old>"`.
 - **MySQL credentials:** `server/.env.bak-<ts>` / `pagepocket/.env.bak-<ts>`
@@ -390,12 +620,108 @@ rotation.
 - **DB users (D12/2.16):** `pagepocket/.env.bak-<ts>` holds the pre-run
   `DB_PASSWORD_*`; restore it, re-run `rotate-db-users.sh --yes` (re-grants
   - rotates back to those values), and the services come up as before.
-- **Rootless containers (4.9):** service images run as user `app` (uid 999).
-  If a recreated service cannot read its mTLS material, the mounted
-  `pagepocket/certs/*.pem` are too restrictive on the host — make them
-  group/other-readable (`chmod 0644 pagepocket/certs/*.pem`; the directory
-  is loopback-mounted only) and recreate. Rolling back to root containers =
-  rebuild from a pre-4.9 commit.
+- **mTLS key/cert permissions (7A.1/D10):** the old guidance here — make
+  the mounted `pagepocket/certs/*.pem` group/other-readable (`chmod 0644`)
+  for the rootless uid 999 — is SUPERSEDED and RETIRED: it was the root
+  cause of the world-readable private keys. The fix is the group scheme
+  (§9, "Key-permission hardening"): keys `0640 root:pagepocket-certs`,
+  certs `0644`, dir `0750`, every certs-mounting container
+  `group_add: ["10002"]`, applied via `scripts/prod/fix-cert-perms.sh`
+  (dry-run → `--apply`) TOGETHER with the compose change + container
+  recreate. If a recreated service still cannot read its mTLS material,
+  check the supplemental group landed in the container
+  (`docker exec <svc> id` must list gid 10002) before touching any file
+  mode. Rolling back to root containers = rebuild from a pre-4.9 commit.
+
+## Expand/contract migration rules (5.4, D3)
+
+deploy-backend runs `alembic upgrade head` BEFORE the new containers start
+serving — and a rollback runs release N-1 CODE afterwards — so schema N
+must work with BOTH release N-1 and release N code:
+
+- A migration in release N MUST keep release N-1 working: add nullable
+  columns / new tables FIRST; drop, rename or tighten (`NOT NULL`, narrowed
+  types, bulk NULL-outs) only in a LATER release, once N-1 code is gone.
+- A migration that cannot comply (data-destructive — e.g. NULLing the only
+  copy of a value, deleting duplicate rows) MUST carry an
+  `IRREVERSIBLE: <reason>` marker in its module docstring. Such a migration
+  REQUIRES the pre-migration backup — deploy-backend takes one
+  automatically for every DB where `alembic current != heads`
+  (`backup-mysql.sh --tag pre-deploy-<sha12>`, aborting the deploy on
+  failure) — and a release-checklist sign-off (§Monolith release step 5
+  records row counts; the deploy log records the migration for pagepocket
+  services).
+- CI enforces the marker: `.github/scripts/lint_workflows.py` (CI job
+  `workflow-lint`) diffs migration files CHANGED relative to the base ref
+  (`**/alembic/versions/*.py`, incl. `server/app/db/migrations/versions/`)
+  and FAILS when `op.drop_column`, `op.drop_table`,
+  `op.alter_column(..., nullable=False)` or a bulk NULL-out
+  (`op.update(...).values(... None)` / `SET col = NULL`) appears without
+  the `IRREVERSIBLE:` substring in the docstring.
+- NEVER `alembic downgrade` an `IRREVERSIBLE:`-marked migration (§10): the
+  downgrade of e.g. monolith 009 mints random placeholder keys and breaks
+  every registered client — restore the pre-deploy dump instead.
+
+## Monolith release
+
+The monolith (`server/`, `server.pagepocket.app`) is NEVER deployed by CI:
+`server/**` only triggers a `::warning::monolith changed — manual release
+required (scripts/prod/README.md §Monolith release)` (deploy.yml job
+`notify-monolith`). Releases are deliberate, operator-run, in this exact
+order; every evidence item goes into the deploy log (§13-style entry).
+
+1. **Record `PREV_SHA`**: `git rev-parse HEAD` on the host BEFORE any
+   change (plus the origin tip being released). This is the monolith's
+   rollback target — `.deploy/last-good-sha` does NOT cover the monolith
+   (it tracks the pagepocket services only).
+2. **Pre-migration backup** (monolith DB only):
+   `BACKUP_DIR=/home/siim/backups/mysql scripts/prod/backup-mysql.sh --tag
+pre-deploy-<sha12> --db website_downloader` (container `server-db-1`).
+   Record the exact dump path from the log
+   (`$BACKUP_DIR/pre-deploy/website_downloader_pre-deploy-<sha12>_<ts>.sql.gz`).
+   A non-zero exit = STOP, no release.
+3. **(user/sudo — ONE-TIME until ownership drifts)**
+   `sudo chown -R 10001:10001 server/storage` — the host dir is currently
+   `root:root 0755` while the new image runs uid 10001
+   (`server/Dockerfile`), which cannot write a root-owned bind mount.
+   Verify: `stat -c '%U:%G %a' server/storage` → `10001:10001`.
+   Also make the monolith's client key readable by uid 10001: after
+   `fix-cert-perms.sh` the keys are `0640 root:pagepocket-certs`, so the
+   container MUST carry the supplemental group —
+   `server/docker-compose.yml` `app` ALREADY has `group_add: ["10002"]`
+   (verified in-repo); the actual requirement is therefore that the §9
+   cert hardening was applied on the host AND the app container is
+   recreated after it (step 6 does that). Spot-check in step 7:
+   `docker exec server-app-1 id` must include group `10002` and
+   `docker exec server-app-1 ls -l /app/certs/extension-server-key.pem`
+   must succeed.
+4. `docker compose -f docker-compose.yml build app`
+5. `docker compose -f docker-compose.yml run --rm app alembic upgrade head`
+   — **this release carries `009_client_api_key_hash_only` (IRREVERSIBLE:
+   plaintext API keys are NULLed; a downgrade mints random placeholder
+   keys and breaks every registered client) and
+   `010_html_chunks_page_scroll_unique` (dedup DELETES legacy duplicate
+   html_chunks rows before the unique index). RECORD row counts before and
+   after**:
+   `docker exec server-db-1 sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" website_downloader -N -e "SELECT COUNT(*) FROM clients; SELECT COUNT(*) FROM html_chunks;"'`
+   — both numbers go into the log. The step-2 dump is the only way back.
+6. `docker compose -f docker-compose.yml up -d` (recreates `app` with the
+   current compose: uid 10001, `group_add`, confinement network, limits).
+7. **Health + round-trip:** `curl -s https://server.pagepocket.app/api/v1/health`
+   → `{"status":"ok","mysql":"ok",...}`, then ONE register →
+   authenticated-write round-trip with a scratch client (register → create
+   session → one chunk upload), then delete the probe rows (zero residue,
+   §13 style). Re-run the §7 confinement checks after a recreate
+   (archive/auth OK; search/library/share blocked).
+8. **Deploy-log entry:** SHAs (PREV_SHA → released SHA), backup path, row
+   counts before/after, who ran the checks.
+
+CI aid: any push touching `server/**` makes the deploy workflow emit the
+warning above — treat it as a release OBLIGATION, not noise (it exists
+because a server-only push deploys NOTHING: deploy-backend's path filter
+excludes `server/**`, so the host checkout also needs `git fetch` +
+`git reset --hard origin/pagepocket` before step 4 — the §13 stale-tree
+lesson).
 
 ## 11. Ops actions requiring user confirmation (from the spike — checklist)
 
@@ -418,27 +744,38 @@ rotation.
       verification (§7 / D12/2.17)
 - [ ] Roll out the narrowed `TRUSTED_PROXIES` after verifying the host's
       real bridge gateway address (§5 / D3/1.9)
-- [ ] Make the mounted mTLS material readable by the rootless service
-      containers (`chmod 0644 pagepocket/certs/*.pem` on the host — §10)
+- [ ] Apply the cert/key permission hardening (7A.1/D10) — SUPERSEDES the
+      retired `chmod 0644` advice: `sudo scripts/prod/fix-cert-perms.sh`
+      (dry-run, review) → `--apply`, TOGETHER with the compose
+      `group_add: ["10002"]` (already in both prod compose files) + a
+      container recreate, then verify per §9 "Key-permission hardening".
+      Never run the script without the compose group + recreate landing in
+      the same window.
 - [ ] Cert expiry work is NOT needed (valid to 2036); the `make certs` rename
       (7.3) only affects local dev naming — no coordinated prod cert change
       required for this change
 - [ ] First monolith redeploy (~4 months of accumulated commits) — schedule
       and smoke-test deliberately; nothing deploys it automatically
 - [ ] Deploy-gate runs `git reset --hard origin/pagepocket` on the host —
-      confirmed safe (tree clean apart from untracked `pagepocket/frontend/
-.next.bak-*` and `next.log`)
+      confirmed safe: only TRACKED changes are clobbered; the untracked
+      host artifacts (`frontend-releases/`, `frontend-shared/`,
+      `frontend-current`, old `frontend/.next.bak-*`, `next.log`) survive
+      the reset
 
 ## 12. Script inventory (`scripts/prod/`)
 
-| Script                        | Purpose                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backup-mysql.sh`             | nightly per-DB `--single-transaction` dumps (5 pagepocket DBs + monolith) → `BACKUP_DIR` (default `/var/backups/mysql`; **prod uses `/home/siim/backups/mysql`** — user decision 2026-10-16, no sudo), log + freshness marker, 14-day pruning, optional rclone off-host copy. Dumps carry NO `CREATE DATABASE`/`USE` (D13/4.1) — restores must target an explicitly created scratch DB |
-| `restore-drill.sh`            | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                              |
-| `rotate-credentials.sh`       | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default)                                                                                                                                                                                                                                      |
-| `rotate-db-users.sh`          | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                        |
-| `roll-redis-password.sh`      | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                         |
-| `archive-maintenance/loop.py` | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                           |
+| Script                         | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backup-mysql.sh`              | nightly per-DB `--single-transaction` dumps (5 pagepocket DBs + monolith) → `BACKUP_DIR` (default `/var/backups/mysql`; **prod uses `/home/siim/backups/mysql`** — user decision 2026-10-16, no sudo), log + freshness marker, 14-day pruning, optional rclone off-host copy. Dumps carry NO `CREATE DATABASE`/`USE` (D13/4.1) — restores must target an explicitly created scratch DB. **TAGGED mode (5.1/D3)**: `--tag <label> [--db NAME]... [--keep N] [--dry-run]` dumps to `$BACKUP_DIR/pre-deploy/<db>_<label>_<ts>.sql.gz` with COUNT-based retention (default keep 20 newest, `TAGGED_KEEP_COUNT`), rclone copy only if `BACKUP_RCLONE_REMOTE` is set, non-zero exit when a dump fails; tags must NOT contain `_` (filename `<db>_<tag>_<ts>` must stay parseable). Used by deploy-backend (`--tag pre-deploy-<sha12>`) and the §Monolith release checklist. Nightly mode unchanged |
+| `frontend-health.sh`           | three-probe frontend health check against `127.0.0.1:3000` (GET / → 2xx/3xx; GET /login → 200 + `>Sign in</a>` marker; GET /api/session → 200 JSON with an `authenticated` key); on any failure logs one `err` line (`logger -t pagepocket-frontend-health`) and restarts `pagepocket-frontend` ONCE, then exit 1. Run by the systemd timer every 2 min (§4a)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `rollback-backend.sh`          | backend CODE rollback (§10): reads `.deploy/last-good-sha` (last health-gate-passed deploy), refuses a dirty host tree, fail-closed DB gate — prints the exact per-dump restore commands from `$BACKUP_DIR/pre-deploy/` and exits 1 without `--i-restored-the-dumps` — then reset → build → up → gateway restart → health poll 30×2s. Flags: `--tag`, `--dry-run`, `--i-restored-the-dumps`. Never touches frontend/monolith/alembic                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `fix-cert-perms.sh`            | one-shot host cert/key hardening (7A.1/D10): group `pagepocket-certs` fixed GID 10002, keys `0640`, non-key certs `0644`, dir `0750`, `ca-key.pem` moved to `/root/pagepocket-ca/` `0600` (DRY-RUN by default; `--apply` needs root). MUST be applied together with the compose `group_add: ["10002"]` + container recreate (§9)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `systemd/pagepocket-frontend*` | the supervised-frontend units (`pagepocket-frontend.service`, `-frontend-health.service`, `-frontend-health.timer`): User=siim, WorkingDirectory=`pagepocket/frontend-current`, absolute-node ExecStart, Restart=always, journald; 2-min three-probe health timer (§4a — install steps in the unit headers)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `restore-drill.sh`             | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `rotate-credentials.sh`        | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `rotate-db-users.sh`           | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `roll-redis-password.sh`       | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `archive-maintenance/loop.py`  | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## 13. close-cloud-lifecycle-gaps deploy record (2026-10-16)
 
@@ -735,8 +1072,12 @@ drift:`DB*USER*_`were never in`.env`, and old containers predated the
 - Host (pre-push, authorized like §15): `GOOGLE_CLIENT_ID` +
   `GOOGLE_OAUTH_REDIRECT_URI` appended to
   `pagepocket/frontend/.env.production.local`; picked up by the deploy's
-  `nohup next start` restart (no pm2-managed process on host — pm2 branch
-  in deploy.yml is a dormant fallback), so no manual restart was needed.
+  `nohup next start` restart (the host ran no process manager then — the
+  pm2 branch in deploy.yml was a dormant fallback), so no manual restart
+  was needed.
+  (Historical — superseded 2026-12-07: the frontend runs under the
+  systemd unit, §4a; env-file changes now need
+  `sudo systemctl restart pagepocket-frontend` or a deploy.)
 - Post-deploy E2E through the public URL (all pass): start → 302 to
   accounts.google.com with client_id/redirect_uri/response_type/scope=
   openid+email+profile/S256/state/code_challenge/prompt=select_account +
@@ -953,7 +1294,13 @@ code)` in both SW and panel consoles so any residual failure names itself).
   dry-run → nvm.sh sources under cron's `/bin/sh`, npm resolves
   (`~/.nvm/versions/node/v24.15.0/bin/npm`), start path armed. Also
   supersedes §8's spike-era "no user crontab" note.
-- **Final supervision (same day, user-approved): systemd user unit.** The
+- **Final supervision (same day, user-approved): systemd user unit.**
+  (SUPERSEDED by the repo's system units —
+  `scripts/prod/systemd/pagepocket-frontend.service` + the health timer,
+  §4a: system-level `Restart=always` under `multi-user.target`, absolute
+  node path, journald, 2-min three-probe health. Replace the user unit
+  below on the host when installing the repo units; kept here as the
+  cutover record.) The
   @reboot line above was removed from siim's crontab when the unit cutover
   landed 15:53 CET; the 03:15 MySQL backup entry was kept and the
   pre-change crontab saved on the host to

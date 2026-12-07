@@ -1,0 +1,72 @@
+# pagepocket-frontend.service — supervised Next.js frontend (deploy-pipeline-hardening 0.2, D9)
+#
+# Replaces the bare `nohup npm run start` (and the pm2 branch): systemd owns
+# the process, restarts it on exit (Restart=always) and at boot
+# (WantedBy=multi-user.target), binds it to 127.0.0.1 only (nginx is the sole
+# public entry) and logs to journald instead of next.log.
+#
+# ---------------------------------------------------------------------------
+# INSTALL (user, sudo — see scripts/prod/README.md):
+#
+#   # 0. stop the stray nohup/pm2 process first (port 3000 must be free):
+#   pgrep -af "next-server|next start"          # find it
+#   pkill -f "next start" ; pkill -f next-server # (as needed) then confirm nothing listens:
+#   ss -ltnp | grep :3000 || echo "port 3000 free"
+#
+#   # 1. VERIFY AND EDIT ExecStart below BEFORE installing:
+#   #    systemd does NOT load nvm, so the node binary must be an absolute
+#   #    path. Confirm the nvm node versions installed for siim and which one
+#   #    the frontend is built/run with (CI pins node 22 for the frontend job:
+#   #    undici v8 crashes on Node 20 — do not go below 22):
+#   getent passwd siim | cut -d: -f6        # siim's real home (README suggests /home/siim)
+#   ls  /home/siim/.nvm/versions/node/      # or use the home printed above
+#   sudo -u siim bash -lc 'which node; node --version'
+#   #    -> write the full path of that node binary into ExecStart below.
+#   #    Node upgrades (nvm install <new>) CHANGE this path — updating this
+#   #    unit line is part of every node upgrade (see README runbook).
+#
+#   # 2. install + enable:
+#   sudo cp scripts/prod/systemd/pagepocket-frontend.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now pagepocket-frontend
+#   systemctl is-active pagepocket-frontend
+#   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # expect 2xx/3xx
+#
+#   # 3. reboot test (0.5): the unit must come back without operator action.
+#
+# Deploys restart this unit via `sudo systemctl restart pagepocket-frontend`
+# (narrow NOPASSWD sudoers rule — see pagepocket-frontend-health.service for
+# the exact rule text).
+#
+# NOTE on WorkingDirectory: points at the release-layout symlink
+# pagepocket/frontend-current (deploy-pipeline-hardening D2). UNTIL that
+# one-time host prep is done (frontend-releases/ + seeding frontend-current),
+# change this line to:
+#     WorkingDirectory=/var/www/Web-Downloader-Extension/pagepocket/frontend
+# ---------------------------------------------------------------------------
+
+[Unit]
+Description=PagePocket frontend (Next.js on 127.0.0.1:3000)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=siim
+Group=siim
+# D2 release layout: frontend-current -> frontend-releases/<sha>.
+# Until that host prep is done, point this at pagepocket/frontend instead.
+WorkingDirectory=/var/www/Web-Downloader-Extension/pagepocket/frontend-current
+Environment=NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3000
+# ABSOLUTE node path (systemd does not load nvm). VERIFY on the host and edit
+# (see install header): CI pins node 22 for the frontend; the exact patch
+# version depends on what nvm has installed for siim.
+# Relative `node_modules/...` resolves against WorkingDirectory.
+ExecStart=/home/siim/.nvm/versions/node/v22.PATCH/bin/node node_modules/next/dist/bin/next start
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

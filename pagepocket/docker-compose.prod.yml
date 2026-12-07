@@ -3,8 +3,12 @@
 #
 # Env vars REQUIRED in the host pagepocket/.env before any deploy:
 #   REDIS_PASSWORD      prod compose refuses to render without it (5.10)
-#   JWT_SECRET          gateway refuses to boot with the dev default (4.6)
-#   MYSQL_ROOT_PASSWORD no committed default may survive in prod (5.12 rotates)
+#   JWT_SECRET          prod compose refuses to render without it (D7/3.1);
+#                       every consumer — gateway, auth-service,
+#                       archive-service — ALSO refuses to boot with the dev
+#                       default via the shared jwt_utils check (4.6/D7/3.2)
+#   MYSQL_ROOT_PASSWORD prod compose refuses to render without it (D7/3.1) —
+#                       no committed default may survive in prod (5.12 rotates)
 #   BASE_URL            share-service refuses to boot without it once
 #                       ENVIRONMENT=production is armed here (4.8/D13-a)
 #   DB_PASSWORD_AUTH / DB_PASSWORD_ARCHIVE / DB_PASSWORD_LIBRARY /
@@ -28,6 +32,12 @@
 services:
   mysql:
     restart: always
+    environment:
+      # D7/3.1 (deployment-routing "Production Secrets Have No Committed
+      # Defaults"): the base file's `pagepocket` default must never survive
+      # here — prod refuses to RENDER without the real root password, same
+      # ${VAR:?} guard as REDIS_PASSWORD/DB_PASSWORD_* below.
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in pagepocket/.env - no committed default may survive in prod}
     deploy:
       resources:
         limits:
@@ -56,6 +66,12 @@ services:
       # pagepocket/.env (the :? guards below make an unprovisioned render
       # fail fast instead of falling back to root).
       DB_URL: mysql+pymysql://pagepocket_auth:${DB_PASSWORD_AUTH:?DB_PASSWORD_AUTH must be set in pagepocket/.env - run scripts/prod/rotate-db-users.sh first}@mysql:3306/auth_db
+      # D7/3.1: required + no committed default in prod — the render fails
+      # without it. With ENVIRONMENT=production (below), shared/jwt_utils.py
+      # additionally refuses the well-known dev default at boot (D7/3.2):
+      # auth-service SIGNS the tokens, so it enforces the same rule the
+      # gateway always has.
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in pagepocket/.env}
       # easier-auth: Google OAuth client credentials — env passthrough ONLY
       # (no default, no committed secret; the value lives in the host
       # pagepocket/.env). Required for GoogleAuth to work; the fail-fast
@@ -76,6 +92,16 @@ services:
       SERVER_CERT: /certs/auth-service.pem
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2 (production-runtime "Private Key File Protection"): host cert
+    # keys are root:pagepocket-certs 0640 — the container process (root or
+    # uid-10001) supplements its groups with the fixed GID 10002
+    # (`pagepocket-certs`, created by scripts/prod/fix-cert-perms.sh) so it
+    # can read its own key and nothing world-readable leaks. Applies to
+    # EVERY service mounting ./certs, this file's mTLS services and
+    # archive-maintenance alike (and the monolith's app in
+    # server/docker-compose.yml).
+    group_add:
+      - "10002"
     deploy:
       resources:
         limits:
@@ -86,6 +112,14 @@ services:
     restart: always
     environment:
       DB_URL: mysql+pymysql://pagepocket_archive:${DB_PASSWORD_ARCHIVE:?DB_PASSWORD_ARCHIVE must be set in pagepocket/.env - run scripts/prod/rotate-db-users.sh first}@mysql:3306/archive_db
+      # D7/3.2: archive-service receives JWT_SECRET too (base compose), so it
+      # arms the shared jwt_utils fail-fast exactly like auth-service —
+      # without ENVIRONMENT=production the dev-default rejection would stay
+      # dead code here.
+      ENVIRONMENT: production
+      # D7/3.1: required + no committed default in prod (render fails without
+      # it); the shared jwt_utils check refuses the dev default at boot.
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in pagepocket/.env}
       AUTO_CREATE: "false"
       MTLS_ENABLED: "true"
       CA_CERT: /certs/ca.pem
@@ -93,6 +127,9 @@ services:
       SERVER_CERT: /certs/archive-service.pem
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2: pagepocket-certs group (see auth-service above).
+    group_add:
+      - "10002"
     deploy:
       resources:
         limits:
@@ -110,6 +147,9 @@ services:
       SERVER_CERT: /certs/library-service.pem
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2: pagepocket-certs group (see auth-service above).
+    group_add:
+      - "10002"
     deploy:
       resources:
         limits:
@@ -127,6 +167,9 @@ services:
       SERVER_CERT: /certs/search-service.pem
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2: pagepocket-certs group (see auth-service above).
+    group_add:
+      - "10002"
     deploy:
       resources:
         limits:
@@ -153,6 +196,9 @@ services:
       SERVER_CERT: /certs/share-service.pem
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2: pagepocket-certs group (see auth-service above).
+    group_add:
+      - "10002"
     deploy:
       resources:
         limits:
@@ -165,6 +211,11 @@ services:
       AUTO_CREATE: "false"
       # 4.6: prod fail-fast on dev-default JWT_SECRET needs this to be set.
       ENVIRONMENT: production
+      # D7/3.1: required + no committed default in prod — the render fails
+      # without it (the gateway used to be the ONLY service checking the
+      # dev default at boot; auth-/archive-service now enforce the same
+      # shared rule, D7/3.2).
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in pagepocket/.env}
       # easier-auth: passthrough only — required by the gateway's production
       # fail-fast (D7); the actual exchange happens in auth-service.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
@@ -189,6 +240,9 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.18.0.1,172.17.0.1}
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2: pagepocket-certs group (see auth-service above).
+    group_add:
+      - "10002"
     deploy:
       resources:
         limits:
@@ -217,5 +271,19 @@ services:
       CLIENT_CERT: /certs/api-gateway.pem
     volumes:
       - ./certs:/certs:ro
+    # D10/7A.2: pagepocket-certs group (see auth-service above) — this
+    # sidecar mounts ./certs for its mTLS client identity like the services.
+    group_add:
+      - "10002"
+    # D11/7A.5 (production-runtime "Memory Limits for Every Production
+    # Container"): the scheduler loop was the last prod service without a
+    # memory limit — one runaway sweep must OOM only this container. Defined
+    # in the overlay because base compose has no deploy key for this service;
+    # compose merges deploy.resources.limits.memory across files, so the
+    # base file needs no change.
+    deploy:
+      resources:
+        limits:
+          memory: 512M
 
 # deploy pipeline probe (2026-10-02): exercises the deploy-backend changes gate.

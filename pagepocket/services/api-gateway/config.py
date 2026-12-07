@@ -28,10 +28,6 @@ GATEWAY_WORKERS = "GATEWAY_WORKERS"
 # are Redis-backed, not in-process memory.
 DEFAULT_GATEWAY_WORKERS = 2
 
-# The development default baked into docker-compose.yml — must never reach
-# production.
-DEV_JWT_SECRET_DEFAULT = "dev-secret-change-me"
-
 # Pinned by default; chrome-extension:// origins of published extensions can
 # be appended via CORS_ALLOW_ORIGINS (comma-separated).
 DEFAULT_ALLOWED_ORIGINS = ("https://pagepocket.app", "https://app.pagepocket.app")
@@ -79,21 +75,29 @@ def validate_prod_config(
     though the secret never passes through the gateway) are unset or blank.
     Non-production environments pass unvalidated (dev must keep working with
     compose defaults).
+
+    D7/3.2: the JWT_SECRET rule is canonical in shared/jwt_utils.py
+    (validate_jwt_secret) so auth-/archive-service enforce the identical check.
+    The import is deliberately function-local: a module-level import would run
+    jwt_utils' import-time net during main.py's `from config import ...` —
+    BEFORE enforce_startup_config() — turning the clean SystemExit into a raw
+    traceback. The shared error is re-wrapped as this module's ConfigError so
+    the gateway's public surface and the SystemExit message stay identical.
     """
     env = (environment or "").strip().lower()
     if env != "production":
         return
 
-    if not jwt_secret or not jwt_secret.strip():
-        raise ConfigError(
-            "JWT_SECRET must be set when ENVIRONMENT=production — refusing to boot "
-            "with a missing signing secret"
-        )
-    if jwt_secret.strip() == DEV_JWT_SECRET_DEFAULT:
-        raise ConfigError(
-            "JWT_SECRET is still the well-known development default; refusing to boot "
-            "with ENVIRONMENT=production. Generate a real secret before deploying."
-        )
+    try:
+        from jwt_utils import validate_jwt_secret
+
+        validate_jwt_secret(environment=env, jwt_secret=jwt_secret)
+    except RuntimeError as exc:
+        # jwt_utils.ConfigError subclasses RuntimeError — RuntimeError (not
+        # ConfigError) is caught because the from-import above can itself
+        # raise the shared error before any local name binding exists (the
+        # import-time net in shared/jwt_utils.py).
+        raise ConfigError(str(exc)) from exc
 
     for name, value in (
         (GOOGLE_CLIENT_ID, google_client_id),

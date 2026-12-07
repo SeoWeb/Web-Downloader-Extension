@@ -21,8 +21,13 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       backend: ${{ steps.filter.outputs.backend }}
       server: ${{ steps.filter.outputs.server }}
+      # deploy-pipeline-hardening 1.2/5.4 + 7A.6: inputs for the workflow-lint
+      # and compose-render jobs below. `workflows` also covers migration
+      # directories so a migration-only PR still runs the IRREVERSIBLE lint.
+      workflows: ${{ steps.filter.outputs.workflows }}
+      compose: ${{ steps.filter.outputs.compose }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3.0.4
@@ -59,6 +64,80 @@ jobs:
               - 'pagepocket/init.sql'
             server:
               - 'server/**'
+            # deploy-pipeline-hardening 1.2/5.4: lint inputs — workflows, the
+            # lint scripts themselves, and every alembic/migration versions
+            # dir (changed migrations must carry the IRREVERSIBLE marker even
+            # when no workflow file changed).
+            workflows:
+              - '.github/workflows/**'
+              - '.github/scripts/**'
+              - 'pagepocket/services/*/alembic/versions/**'
+              - 'server/app/db/migrations/versions/**'
+            # deploy-pipeline-hardening 7A.6: compose files the render check
+            # reads.
+            compose:
+              - 'pagepocket/docker-compose*.yml'
+              - 'server/docker-compose.yml'
+
+  # ---------------------------------------------------------------------------
+  # deploy-pipeline-hardening 1.2/2.3/2.5/5.4: lint the workflows themselves —
+  # (a) every appleboy/ssh-action job lists ci-gate in needs and, when its
+  #     `if:` uses !cancelled()/always()/failure(), also requires
+  #     needs.ci-gate.result == 'success' (fail-closed CI gate);
+  # (b) every `uses:` is pinned to a full 40-hex SHA with a `# vX.Y.Z`
+  #     version comment (first-party actions/* included);
+  # (c) exactly one grpcio-tools version across requirements*.txt + workflows;
+  # (d) migration files changed vs. the PR/push base that drop columns/
+  #     tables, tighten nullability or bulk-NULL data carry an
+  #     `IRREVERSIBLE:` docstring marker.
+  # Path-filtered via the changes job's `workflows` output (which also covers
+  # migration dirs), so it only runs when its inputs change.
+  # ---------------------------------------------------------------------------
+  workflow-lint:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # 5.4: the IRREVERSIBLE migration lint diffs against the PR/push
+          # base — full history guarantees the merge base exists.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python -m pip install --disable-pip-version-check PyYAML==6.0.2
+
+      # BASE_SHA: PR base SHA on pull_request, `before` SHA on push (all-zero
+      # on branch creation); the script falls back to origin/pagepocket when
+      # empty/unresolvable (e.g. workflow_dispatch).
+      - name: Lint workflows, action pins, grpcio-tools pin and new migrations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/scripts/lint_workflows.py --base "${BASE_SHA}"
+
+  # ---------------------------------------------------------------------------
+  # deploy-pipeline-hardening 7A.6 + CI part of 3.3: render BOTH production
+  # compose stacks (pagepocket base+prod overlay, monolith server/) and fail
+  # if any service lacks deploy.resources.limits.memory; additionally assert
+  # the pagepocket prod config REFUSES to render without MYSQL_ROOT_PASSWORD
+  # (no committed default may survive in prod). Required ${VAR:?} vars are
+  # discovered from the compose files and given dummy values, so new guards
+  # are picked up automatically.
+  # ---------------------------------------------------------------------------
+  compose-render:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true' || needs.changes.outputs.compose == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      # `docker compose` ships preinstalled on ubuntu-latest runners.
+      - name: Render prod compose stacks (memory limits + required vars)
+        run: python3 .github/scripts/check_compose_render.py
 
   # ---------------------------------------------------------------------------
   # Browser extension (repo root)
@@ -68,11 +147,11 @@ jobs:
     if: needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320  # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: lts/*
           cache: pnpm
@@ -91,7 +170,7 @@ jobs:
         run: pnpm build
 
       - name: Upload extension zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: extension-zip
           path: zip/*.zip
@@ -109,11 +188,11 @@ jobs:
       run:
         working-directory: pagepocket/frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320  # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           # Node 22: undici v8 (direct dependency) uses util.markAsUncloneable,
           # which Node 20 lacks — the build crashes during page-data collection.
@@ -155,9 +234,9 @@ jobs:
     env:
       PYTHONPATH: pagepocket/shared:pagepocket/shared/proto_generated
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
           # 4.11: cache pip downloads keyed on every requirements file.
@@ -167,7 +246,7 @@ jobs:
       - name: Install tooling
         run: |
           python -m pip install --upgrade pip
-          pip install ruff pytest grpcio-tools==1.78.0  # pinned: committed stubs were generated with 1.78.0 — newer versions change codegen style and trip the stub-freshness guard
+          pip install ruff pytest grpcio-tools==1.84.0  # pinned (D6/2.4): must match pagepocket/requirements-dev.txt and every service requirements.txt — the workflow-lint job fails on any pin drift
 
       - name: Install service dependencies
         run: |
@@ -218,9 +297,9 @@ jobs:
     if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
           # 4.11: pip download cache (server deps + the shared test extras).

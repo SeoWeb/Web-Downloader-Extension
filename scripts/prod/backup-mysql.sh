@@ -30,10 +30,24 @@
 # explicit operator action). The cron line lives in scripts/prod/README.md.
 #
 # Usage:
-#   backup-mysql.sh [--dry-run] [--check-fresh]
+#   backup-mysql.sh [--dry-run] [--check-fresh]              # NIGHTLY mode (cron)
+#   backup-mysql.sh --tag <label> [--db NAME]... [--keep N]  # TAGGED mode (deploys)
+#                   [--dry-run]
+#
+# TAGGED mode (deploy-pipeline-hardening 5.1/D3): pre-migration backups taken
+# before `alembic upgrade head`, e.g. --tag pre-deploy-<sha12>. Differences
+# from nightly mode, so the two retention policies never collide:
+#   - dump files: <db>_<label>_<ts>.sql.gz under $BACKUP_DIR/pre-deploy/
+#   - repeatable --db dumps only those databases (no --db = all, like nightly)
+#   - retention is COUNT-based (--keep N, env TAGGED_KEEP_COUNT, default 20
+#     newest kept) instead of the nightly 14-day window; the nightly marker
+#     is NOT touched
+#   - off-host rclone copy only happens if BACKUP_RCLONE_REMOTE is already
+#     configured (same remote, under <remote>/pre-deploy/); no separate
+#     offsite pruning
 #
 # Exit codes: 0 success; 1 one or more dumps failed; 2 dumps ok but the
-# off-host copy failed; 3 freshness check failed.
+# off-host copy failed; 3 freshness check failed; 64 bad usage.
 
 set -euo pipefail
 
@@ -58,14 +72,55 @@ RCLONE_REMOTE="${BACKUP_RCLONE_REMOTE:-}"
 
 DRY_RUN=0
 CHECK_FRESH=0
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY_RUN=1 ;;
-    --check-fresh) CHECK_FRESH=1 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 64 ;;
+TAG=""
+TAGGED_KEEP="${TAGGED_KEEP_COUNT:-20}"
+ONLY_DBS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --check-fresh) CHECK_FRESH=1; shift ;;
+    --tag)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "--tag needs a value" >&2; exit 64; }
+      TAG="$2"; shift 2 ;;
+    --db)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "--db needs a value" >&2; exit 64; }
+      ONLY_DBS+=("$2"); shift 2 ;;
+    --keep)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "--keep needs a value" >&2; exit 64; }
+      TAGGED_KEEP="$2"; shift 2 ;;
+    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
+
+# Mode: nightly (default, cron) vs tagged (deploy-scoped, D3/5.1). Tagged
+# dumps live in their own directory with count-based retention so the nightly
+# 14-day prune can never delete a rollback dump early.
+TAGGED=0
+if [ -n "$TAG" ]; then TAGGED=1; fi
+TAGGED_DIR="$BACKUP_DIR/pre-deploy"
+
+# The tag lands in filenames and must stay parseable: dump files are
+# <db>_<tag>_<ts>.sql.gz and db names THEMSELVES contain underscores
+# (auth_db, ...) — so a tag may not contain '_' or the two are ambiguous.
+if [ "$TAGGED" -eq 1 ] && [[ ! "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "invalid --tag '$TAG' (allowed: letters, digits, '.', '-'; must start alphanumeric; NO underscores)" >&2
+  exit 64
+fi
+
+# Repeatable --db must name a database this script knows a container for.
+if [ "${#ONLY_DBS[@]}" -gt 0 ]; then
+  for db in "${ONLY_DBS[@]}"; do
+    case " ${PP_DBS[*]} ${SERVER_DBS[*]} " in
+      *" $db "*) ;;
+      *) echo "unknown --db '$db' (known: ${PP_DBS[*]} ${SERVER_DBS[*]})" >&2; exit 64 ;;
+    esac
+  done
+fi
+if [ "$TAGGED" -eq 1 ] && ! [[ "$TAGGED_KEEP" =~ ^[0-9]+$ ]]; then
+  echo "invalid --keep '$TAGGED_KEEP' (want a non-negative integer)" >&2
+  exit 64
+fi
 
 log() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" | tee -a "$LOG_FILE"; }
 
@@ -88,6 +143,7 @@ if [ "$CHECK_FRESH" -eq 1 ]; then
 fi
 
 mkdir -p "$BACKUP_DIR"
+if [ "$TAGGED" -eq 1 ]; then mkdir -p "$TAGGED_DIR"; fi
 touch "$LOG_FILE"
 
 # ---------------------------------------------------------------------------
@@ -142,7 +198,12 @@ dumped=0
 
 dump_db() { # dump_db CONTAINER PASSWORD DB
   local container="$1" password="$2" db="$3"
-  local out="$BACKUP_DIR/${db}_${TS}.sql.gz"
+  local out
+  if [ "$TAGGED" -eq 1 ]; then
+    out="$TAGGED_DIR/${db}_${TAG}_${TS}.sql.gz"
+  else
+    out="$BACKUP_DIR/${db}_${TS}.sql.gz"
+  fi
   local started elapsed
   started="$(date +%s)"
   log "dumping ${container}/${db} -> ${out}"
@@ -168,8 +229,23 @@ dump_db() { # dump_db CONTAINER PASSWORD DB
   dumped=$((dumped + 1))
 }
 
-for db in "${PP_DBS[@]}"; do dump_db "$PP_CONTAINER" "$PP_PW" "$db" || true; done
-for db in "${SERVER_DBS[@]}"; do dump_db "$SERVER_CONTAINER" "$SERVER_PW" "$db" || true; done
+# dump_one DB — route a requested database to its owning mysql container.
+dump_one() {
+  local db="$1"
+  case " ${PP_DBS[*]} " in
+    *" $db "*) dump_db "$PP_CONTAINER" "$PP_PW" "$db" || true; return ;;
+  esac
+  case " ${SERVER_DBS[*]} " in
+    *" $db "*) dump_db "$SERVER_CONTAINER" "$SERVER_PW" "$db" || true; return ;;
+  esac
+}
+
+if [ "${#ONLY_DBS[@]}" -gt 0 ]; then
+  for db in "${ONLY_DBS[@]}"; do dump_one "$db"; done
+else
+  for db in "${PP_DBS[@]}"; do dump_one "$db"; done
+  for db in "${SERVER_DBS[@]}"; do dump_one "$db"; done
+fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
   log "dry-run complete — nothing written, no marker updated"
@@ -179,6 +255,38 @@ fi
 if [ "$FAILED" -ne 0 ]; then
   log "BACKUP FAILED for one or more databases — freshness marker NOT updated"
   exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# TAGGED mode completion: count-based retention, no nightly marker, optional
+# off-host copy (only when rclone is already configured).
+# ---------------------------------------------------------------------------
+if [ "$TAGGED" -eq 1 ]; then
+  log "tagged backup run complete: tag=${TAG}, ${dumped} databases in ${TAGGED_DIR}"
+  # Prune to the newest TAGGED_KEEP tagged dumps (across dbs/tags, newest
+  # first). Count-based, because a deploy rollback needs dumps regardless of
+  # age; 20 covers ~20 deploys (only DBs with pending migrations produce any).
+  local_pruned="$(ls -1t "$TAGGED_DIR"/*.sql.gz 2>/dev/null | tail -n +$((TAGGED_KEEP + 1)) || true)"
+  if [ -n "$local_pruned" ]; then
+    printf '%s\n' "$local_pruned" | while IFS= read -r old; do rm -f -- "$old"; done
+    log "tagged retention: kept ${TAGGED_KEEP} newest, pruned: $(printf '%s\n' "$local_pruned" | wc -l) file(s)"
+  fi
+  if [ -n "$RCLONE_REMOTE" ]; then
+    if ! command -v rclone >/dev/null 2>&1; then
+      log "ERROR: BACKUP_RCLONE_REMOTE is set but rclone is not installed — off-host copy FAILED"
+      exit 2
+    fi
+    log "copying tagged dumps to off-host target ${RCLONE_REMOTE}/pre-deploy"
+    if rclone copy "$TAGGED_DIR" "${RCLONE_REMOTE}/pre-deploy" --include '*.sql.gz' --transfers 4; then
+      log "off-host tagged copy done (no offsite pruning — local keep=${TAGGED_KEEP} governs)"
+    else
+      log "ERROR: off-host tagged copy FAILED (local dumps are intact; investigate rclone)"
+      exit 2
+    fi
+  else
+    log "NOTE: BACKUP_RCLONE_REMOTE not configured — tagged dumps stay local-only (nightly runs warn loudly; this is deploy-scoped rollback material)"
+  fi
+  exit 0
 fi
 
 # Freshness marker: atomic (tmp + mv) so --check-fresh never reads a partial.

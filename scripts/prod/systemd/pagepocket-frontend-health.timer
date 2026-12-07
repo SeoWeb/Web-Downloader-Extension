@@ -1,0 +1,27 @@
+# pagepocket-frontend-health.timer — run the frontend health probe ~every 2 min
+# (deploy-pipeline-hardening 0.3, D9; post-boot + periodic per the spec)
+#
+# INSTALL: see the header of pagepocket-frontend-health.service (both files
+# are installed and enabled together with `enable --now
+# pagepocket-frontend-health.timer`).
+#
+# OnBootSec=2min  -> the boot-time check (journal is the evidence the
+#                    post-boot requirement asks for).
+# OnUnitActiveSec=2min -> re-run 2 min after each completed run.
+# AccuracySec=15s -> keep firing close to the 2-min schedule (default 1min
+#                    accuracy could drift the probe window noticeably).
+# Persistent=false (explicit; the default) -> a missed tick while the host is
+#                    off is skipped; OnBootSec covers the boot case anyway.
+
+[Unit]
+Description=Run PagePocket frontend health check every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Persistent=false
+Unit=pagepocket-frontend-health.service
+
+[Install]
+WantedBy=timers.target

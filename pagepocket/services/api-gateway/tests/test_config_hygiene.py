@@ -13,7 +13,6 @@ from unittest import mock
 
 import fastapi.middleware.cors as cors_middleware
 from config import (
-    DEV_JWT_SECRET_DEFAULT,
     ConfigError,
     allowed_origins,
     enforce_startup_config,
@@ -22,6 +21,7 @@ from config import (
     validate_prod_config,
 )
 from fastapi.testclient import TestClient
+from jwt_utils import DEV_JWT_SECRET_DEFAULT  # canonical home (D7/3.2)
 from middleware.rate_limit import RateLimitMiddleware, RedisRateLimiter
 
 

@@ -6,7 +6,7 @@ import warnings
 import common_pb2 as common__pb2
 import library_pb2 as library__pb2
 
-GRPC_GENERATED_VERSION = '1.78.0'
+GRPC_GENERATED_VERSION = '1.84.0'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -26,7 +26,7 @@ if _version_not_supported:
     )
 
 
-class LibraryServiceStub(object):
+class LibraryServiceStub:
     """Missing associated documentation comment in .proto file."""
 
     def __init__(self, channel):
@@ -82,7 +82,7 @@ class LibraryServiceStub(object):
                 _registered_method=True)
 
 
-class LibraryServiceServicer(object):
+class LibraryServiceServicer:
     """Missing associated documentation comment in .proto file."""
 
     def CreateCollection(self, request, context):
@@ -199,7 +199,7 @@ def add_LibraryServiceServicer_to_server(servicer, server):
 
 
  # This class is part of an EXPERIMENTAL API.
-class LibraryService(object):
+class LibraryService:
     """Missing associated documentation comment in .proto file."""
 
     @staticmethod
