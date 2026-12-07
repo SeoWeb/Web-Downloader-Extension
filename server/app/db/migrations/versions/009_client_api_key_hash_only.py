@@ -1,5 +1,12 @@
 """Stop storing plaintext API keys: hash-only clients
 
+IRREVERSIBLE: the upgrade NULLs every plaintext ``clients.api_key`` value
+(hash-only storage from here on). Plaintext cannot be recovered from the
+hash, so the downgrade can only mint RANDOM placeholder keys — after a
+downgrade every existing client's held key stops authenticating. The only
+way back is restoring a pre-deploy backup
+(``backup-mysql.sh --tag pre-deploy-<sha>``) taken before this revision ran.
+
 Revision ID: 009
 Revises: 008
 Create Date: 2026-12-01

@@ -1,5 +1,11 @@
 """Unique (session_id, page_url_hash, scroll_index) on html_chunks
 
+IRREVERSIBLE: the dedup pass DELETEs all but the most recently uploaded
+html_chunks row per (session_id, page_url_hash, scroll_index); the dropped
+duplicate rows cannot be reconstructed, so a downgrade restores only the
+old index, not the deleted data. Recovery = the pre-deploy backup
+(``backup-mysql.sh --tag pre-deploy-<sha>``) taken before this revision ran.
+
 Revision ID: 010
 Revises: 009
 Create Date: 2026-12-01
