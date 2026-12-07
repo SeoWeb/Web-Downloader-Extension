@@ -104,6 +104,9 @@ Add `deploy.resources.limits.memory` to `server/docker-compose.yml` `db` (e.g. 1
 
 ## Open Questions
 
-- Automate the monolith deploy as a CI job now, or checklist-only for this release? (Design assumes checklist now, job later.)
+- Automate the monolith deploy as a CI job now, or checklist-only for this release? (Design assumes checklist now, job later.) → **Resolved 2026-12-07: checklist-only; `deploy-monolith` job deferred.**
 - Is `/api/session` GET the right BFF probe after `server-side-session-revocation` lands (it will verify tokens)? It still answers `authenticated:false` without cookies, so yes, but confirm.
-- Fold `zip_test/` out of history together with the `dist.pem` purge?
+- Fold `zip_test/` out of history together with the `dist.pem` purge? → **Resolved 2026-12-07: yes — strip `zip_test/` in the `fix-key-leak-and-key-replay` filter-repo run (one coordinated rewrite).**
+- grpcio-tools version choice (D6): → **Resolved 2026-12-07: bump dev/CI pins to 1.84.0 and regenerate stubs (the service runtime pin already is 1.84.0).**
+- Host swapfile (D11 / 7A.7): → **Resolved 2026-12-07: user will add a 2–4 GB swapfile with `vm.swappiness=10`; runbook documents the procedure.**
+- Extension manifest version (7.5): → **Resolved 2026-12-07: ship `5.1.0.0` (already above the live store version `5.0.0.5`); release checklist records both versions.**

@@ -30,6 +30,8 @@
 
 ## 5. History purge (H1, runbook §4 — coordinated window)
 
+> Coordinator decision 2026-12-07: fold `--path zip_test` into this change's filter-repo history rewrite (single coordinated run; do NOT run a separate rewrite) — deploy-pipeline-hardening task 7.1.
+
 - [ ] 5.1 Pre-flight (user): confirm branch protection status on `origin/pagepocket` (audit H3) and arrange to lift it temporarily; take a full backup (`git bundle create ../pre-purge-backup.bundle --all` or bare mirror clone) and stash/commit any working-tree WIP
 - [ ] 5.2 Disable the deploy workflow for the window: `gh workflow disable deploy.yml` (rewritten tips have no CI run; ci-gate would fail closed anyway — this avoids a confusing red run)
 - [ ] 5.3 Fresh scratch clone: `git clone --no-local <origin-url> /tmp/opencode/purge-clone`
