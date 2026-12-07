@@ -137,6 +137,9 @@ jobs:
           # it in the repo). ci.yml intentionally stays unwired: its
           # availability-guard test asserts the var is unset.
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
+          # ae6eabd: production builds fail-hard without VITE_SERVER_URL
+          # (vite.config.ts); same public URL as .env.example.
+          VITE_SERVER_URL: https://server.pagepocket.app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: extension-zip

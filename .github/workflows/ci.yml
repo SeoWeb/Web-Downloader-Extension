@@ -168,6 +168,11 @@ jobs:
 
       - name: Build
         run: pnpm build
+        env:
+          # ae6eabd: production builds fail-hard without VITE_SERVER_URL
+          # (vite.config.ts). Same public URL as .env.example — the built
+          # extension ships pointing at the prod server.
+          VITE_SERVER_URL: https://server.pagepocket.app
 
       - name: Upload extension zip
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
