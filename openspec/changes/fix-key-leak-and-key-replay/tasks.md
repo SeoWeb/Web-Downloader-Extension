@@ -1,0 +1,54 @@
+## 1. Server — registration no longer discloses keys (H2)
+
+- [ ] 1.1 Add input validation to `server/app/api/routes/auth.py`: reject `client_id` that is empty, > 255 chars, or contains control characters with `422`, before the per-instance limiter and any DB access (legacy `ext-<ts>-<rand>` formats stay accepted)
+- [ ] 1.2 Replace the replay branch (`auth.py:111-120`): when `extension_instance_id` already exists, return `409 Conflict` with `{"error": "client_id_taken", "detail": "Register with a fresh client identifier."}` and no key material; add a warning log line (client_id prefix only) on each 409
+- [ ] 1.3 Map the unique-constraint race to `409`: catch `IntegrityError` on client insert, roll back the session, and return the same 409 body instead of 500
+- [ ] 1.4 Update the route docstring/description that currently documents "If the client_id already exists, returns the existing API key"
+- [ ] 1.5 Tests in `server/tests/test_auth_security.py`: replay returns 409 with no `api_key` field and leaves the existing client (key, sessions, cloud binding) untouched; concurrent same-id registration yields exactly one 201 + one 409 (no 500); malformed ids return 422 and create no limiter bucket (assert limiter internals or follow-up behavior); legacy-format ids still register with 201
+- [ ] 1.6 Run the server suite green: `cd server && python -m pytest tests/ -q`
+
+## 2. Extension — CSPRNG identity + 409 rotation (H2 client side)
+
+- [ ] 2.1 In `src/background/server-client.ts` `getOrCreateInstanceId` (~1502): mint `ext-${crypto.randomUUID()}` instead of `ext-${Date.now()}-${Math.random()...}`; keep session-storage persistence and the storage-unavailable fallback behavior
+- [ ] 2.2 In `register` (~1023-1065): detect `res.status === 409` before the generic error path; raise a typed conflict error carrying that status (do not consume retry budget on it)
+- [ ] 2.3 In the registration flow around `registerWithMutex`/`AuthenticationError` (~970-1012): on a 409 conflict, call the existing `rotateInstanceId()` path and re-register exactly once; a second consecutive 409 surfaces `AuthenticationError`; transient failures (network/5xx/429) keep the existing backoff loop unchanged
+- [ ] 2.4 Grep `src/` for any remaining `Math.random()`/`Date.now()` identity minting and remove stragglers
+- [ ] 2.5 Tests: unit-test the 409 → rotate-once → 201 path and the two-409s → `AuthenticationError` path (follow the harness used by existing `src/background/server-client` tests if present, else the closest existing pattern in `tests/`); run the extension unit test suite and a production build (`npm run build`) green
+
+## 3. Chrome Web Store upload-key rotation (H1, runbook §3 — user-executed)
+
+- [ ] 3.1 User confirms whether §3 rotation was already partially done (runbook verification item is unchecked); if already rotated, skip to 3.4
+- [ ] 3.2 User generates a fresh RSA-2048/PKCS#8 key off-repo at `~/.keys/dist.pem` per runbook §3 commands; verify the key file is outside any git work tree
+- [ ] 3.3 User packs a new extension version with the new key and uploads it to the existing CWS listing; confirm the extension ID is unchanged and an existing install updates to the new version
+- [ ] 3.4 Tick the §3 verification items in `docs/key-rotation-runbook.md`
+
+## 4. Remove leaked blob from branch tips (H1)
+
+- [ ] 4.1 Verify zero-unique-commits claim still holds: `git log --oneline refs/heads/pagepocket..server-based` and `... refs/heads/pagepocket..translation` both empty
+- [ ] 4.2 Delete `origin/server-based` (`git push origin --delete server-based`) and local branches `server-based`, `translation`
+- [ ] 4.3 Verify no remaining local/remote ref resolves the blob: `git rev-list --all --objects | grep 7cf7a9cb` shows it only in history entries, not at any tip (full removal happens in group 5)
+
+## 5. History purge (H1, runbook §4 — coordinated window)
+
+- [ ] 5.1 Pre-flight (user): confirm branch protection status on `origin/pagepocket` (audit H3) and arrange to lift it temporarily; take a full backup (`git bundle create ../pre-purge-backup.bundle --all` or bare mirror clone) and stash/commit any working-tree WIP
+- [ ] 5.2 Disable the deploy workflow for the window: `gh workflow disable deploy.yml` (rewritten tips have no CI run; ci-gate would fail closed anyway — this avoids a confusing red run)
+- [ ] 5.3 Fresh scratch clone: `git clone --no-local <origin-url> /tmp/opencode/purge-clone`
+- [ ] 5.4 In the scratch clone run `git filter-repo --invert-paths --path dist.pem --path dist.crx` (install `git-filter-repo` if missing)
+- [ ] 5.5 Verify in the scratch clone: `git log --all --full-history -- dist.pem dist.crx` empty AND `git rev-list --all --objects | grep -E 'dist\.(pem|crx)$'` empty — stop and fix if not
+- [ ] 5.6 Re-add `origin` in the scratch clone and force-push: `git push origin --force --all` and `git push origin --force --tags`
+- [ ] 5.7 Re-enable the deploy workflow (`gh workflow enable deploy.yml`); trigger a trivial CI-gated push afterwards to confirm the pipeline end-to-end
+- [ ] 5.8 Verify from a fresh clone on origin: both verification commands empty; `git ls-remote` shows the rewritten refs and no `server-based`
+
+## 6. Migrate the local working copy (H1)
+
+- [ ] 6.1 Back up gitignored state from the current repo dir: `.env`, `.deploy.env`, `server/.env`, `pagepocket/.env`, `pagepocket/certs/`, plus any other ignored files worth keeping — to a location outside the repo
+- [ ] 6.2 Replace the local clone with a fresh clone of the rewritten repo (or re-point and `git fetch` + `git reset --hard origin/pagepocket`, discarding the old `.git` only after verification)
+- [ ] 6.3 Restore the backed-up gitignored files into the new working tree; confirm `git status` is clean and `git check-ignore` covers all restored secret paths
+- [ ] 6.4 Sanity check: extension production build and `cd server && python -m pytest tests/ -q` both green in the migrated copy; archive the old `.git` (or bundle) until confident, then delete it so the local copy of the key's history is gone
+
+## 7. GitHub cached views + runbook closure (H1)
+
+- [ ] 7.1 Delete/re-protect any stale refs per runbook §4 step 5, then open the GitHub support request to purge cached blob views (or execute the delete-and-mirror-push rebuild alternative); treat as async — the key is already dead via group 3
+- [ ] 7.2 Re-run the runbook §4 verification checklist on the host repo and record results
+- [ ] 7.3 Update `docs/key-rotation-runbook.md` status line from "forward-fix done, history purge pending" to completed, with all verification items checked
+- [ ] 7.4 Update the audit trail: note in the security audit report that H1 and H2 are remediated (residual: cached GitHub views until support responds)

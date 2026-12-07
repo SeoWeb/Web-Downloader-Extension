@@ -63,8 +63,8 @@
 
 ## 9. Verify & ship
 
-- [ ] 9.1 All suites green: extension (vitest + `tsc --noEmit` + `npm run build`), monolith (`cd server && python3 -m pytest -q`), pagepocket backend (`make test`), frontend (vitest + build)
-- [ ] 9.2 `openspec validate multipage-download-fixes --strict`; commit with explicit paths only (never `git add -A`); push `main:main main:pagepocket`; CI green
+- [x] 9.1 All suites green: extension (vitest + `tsc --noEmit` + `npm run build`), monolith (`cd server && python3 -m pytest -q`), pagepocket backend (`make test`), frontend (vitest + build)
+- [x] 9.2 `openspec validate multipage-download-fixes --strict`; commit with explicit paths only (never `git add -A`); push `main:main main:pagepocket`; CI green
 - [ ] 9.3 Deploys: pagepocket backend + frontend via CI jobs; monolith manual rebuild only on the user's explicit order (runbook §3 step 3b); extension ships with the operator's rebuild; deploy order §6→§7→§8 before extension §1/§3-§5 where feasible (all contracts additive, partial deploys degrade safely)
 - [ ] 9.4 Operator verification (rebuilt extension): (a) text-only multi-page download → zip with `index.txt` + `pages/<slug>.txt`; (b) markdown multi-page cloud download → pagepocket zip contains `pages/` dir + manifest, viewer burger sidebar swaps subpages; (c) pause holds indefinitely, Resume continues scraping, parked card appears after worker death and Resume/Stop both work; (d) long merge produces no false "Done" and no false "service was restarted"; (e) text/markdown full-scraping run uploads zero assets; (f) single-page raw `.txt`/`.md` unchanged; (g) full remove + re-add of the extension clears the `chrome.alarms` warnings (manifest re-read)
 - [ ] 9.5 Tick the superseded operator-verification items (`text-native-downloads` 7.4, `download-as-markdown` 4.5) and archive this change once 9.4 passes
