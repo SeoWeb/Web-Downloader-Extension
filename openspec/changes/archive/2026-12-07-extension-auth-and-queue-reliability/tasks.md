@@ -38,11 +38,11 @@
 
 ## 6. Fetch policy — resume path and per-hop redirects (MEDIUM/LOW, design D9)
 
-- [ ] 6.1 Extract a `policyFetch(url, { documentUrl, signal, resourceType })` helper beside `RequestQueue` that enforces `getFetchPolicyViolation` (`RequestQueue.ts:183`), `shouldSendCredentials` (`:211`), `redirect: "manual"` with per-hop `Location` validation, a 5-hop limit, and cookie dropping on cross-site hops
-- [ ] 6.2 Verify `redirect: "manual"` semantics in the MV3 service worker (readable `Location` vs `opaqueredirect`); if `Location` is unreadable, implement and document the fallback from design D9 and cover it with a test
-- [ ] 6.3 Use `policyFetch` in `RequestQueue.executeRequest` for the credentialed and cookieless paths (`:1100-1119`), keeping the existing final-URL assertion and the no-cors image fallback semantics
-- [ ] 6.4 Use `policyFetch` in the resume loop (`src/background/download-core.ts:2088-2093`) with the checkpoint `tabUrl` as `documentUrl`; skip+log policy violations without counting them as aborts
-- [ ] 6.5 In `src/background/message.ts:427-438`, filter message-supplied `data.resourceUrls` through `isHttpUrl` (`src/background/urlUtils.ts:799`) and `getFetchPolicyViolation(url, data.tabUrl)` before building the fallback checkpoint
+- [x] 6.1 Extract a `policyFetch(url, { documentUrl, signal, resourceType })` helper beside `RequestQueue` that enforces `getFetchPolicyViolation` (`RequestQueue.ts:183`), `shouldSendCredentials` (`:211`), `redirect: "manual"` with per-hop `Location` validation, a 5-hop limit, and cookie dropping on cross-site hops
+- [x] 6.2 Verify `redirect: "manual"` semantics in the MV3 service worker (readable `Location` vs `opaqueredirect`); if `Location` is unreadable, implement and document the fallback from design D9 and cover it with a test
+- [x] 6.3 Use `policyFetch` in `RequestQueue.executeRequest` for the credentialed and cookieless paths (`:1100-1119`), keeping the existing final-URL assertion and the no-cors image fallback semantics
+- [x] 6.4 Use `policyFetch` in the resume loop (`src/background/download-core.ts:2088-2093`) with the checkpoint `tabUrl` as `documentUrl`; skip+log policy violations without counting them as aborts
+- [x] 6.5 In `src/background/message.ts:427-438`, filter message-supplied `data.resourceUrls` through `isHttpUrl` (`src/background/urlUtils.ts:799`) and `getFetchPolicyViolation(url, data.tabUrl)` before building the fallback checkpoint
 
 ## 7. Instance IDs (LOW, design D10)
 
@@ -54,19 +54,19 @@
 - [x] 8.2 `tests/unit/request-queue.test.ts` — `cancelRequest` on a retry-pending id settles it once
 - [x] 8.3 `tests/unit/request-queue.test.ts` — abort during body read not retried: mock a response whose `arrayBuffer()` rejects with `AbortError` after the download signal aborts → single `cancelled` settlement, no retry timer, fetch count 1; same with `TimeoutError` → `timeout`
 - [x] 8.4 `tests/unit/request-queue.test.ts` — dedup TTL boundary: stub `isDuplicateRequest`/clock so the entry expires between check and read → request is fetched and the promise settles
-- [ ] 8.5 `tests/unit/request-queue-fetch-policy.test.ts` — redirect to a private host is never requested (fetch spy sees no call to the private URL), allowed chain followed, hop limit enforced, cookies not sent on cross-site hops
+- [x] 8.5 `tests/unit/request-queue-fetch-policy.test.ts` — redirect to a private host is never requested (fetch spy sees no call to the private URL), allowed chain followed, hop limit enforced, cookies not sent on cross-site hops
 - [x] 8.6 `tests/unit/domain-limiter.test.ts` — `Crawl-delay: 10` → 2000 ms; `86400`, `-1`, `abc` → 0; `0.5` → 500 ms; cached value capped
 - [x] 8.7 `tests/unit/pagepocket-client.test.ts` — concurrent refresh from two contexts: two `PagePocketClient` instances sharing one mocked `chrome.storage.session` (with `onChanged` dispatch) and a backend mock that revokes the family on reuse; panel-side token requests go through the message handler → exactly one refresh request, both get the new token, no reuse detected, no logout
 - [x] 8.8 `tests/unit/pagepocket-client.test.ts` — `restorePersistedSession` racing an in-flight refresh keeps the rotated token and presents the stale persisted token zero times
 - [x] 8.9 `tests/unit/pagepocket-client.test.ts` — refresh 5xx keeps session: `503`, `500`, `429` (with `Retry-After`), and network error leave session + persisted storage intact, retry with backoff, and succeed once the mock recovers; `400`/`401` still clear both areas
 - [x] 8.10 `tests/unit/pagepocket-store-init.test.ts` — init with expired access token uses the message path (no direct client refresh); transient error keeps the user authenticated; undecryptable persisted record is removed once and the next init does not attempt a restore
 - [x] 8.11 `tests/unit/cloud-binding.test.ts` — `linkCloudAccount` with an expired token goes through the mutex (concurrent calls → one refresh)
-- [ ] 8.12 `tests/unit/resume-server-download.test.ts` — policy-violating and non-http(s) resume URLs are never fetched; third-party resume fetch is cookieless; message-supplied `resourceUrls` are filtered in the `RESUME_SERVER_DOWNLOAD` fallback checkpoint
+- [x] 8.12 `tests/unit/resume-server-download.test.ts` — policy-violating and non-http(s) resume URLs are never fetched; third-party resume fetch is cookieless; message-supplied `resourceUrls` are filtered in the `RESUME_SERVER_DOWNLOAD` fallback checkpoint
 - [x] 8.13 Linked-page stop test (new or in the existing linked-page suite): Stop during image retry backoff resolves the linked page's asset wait promptly
 - [x] 8.14 `tests/unit/server-client.test.ts` — minted instance ids come from `crypto.randomUUID`/`getRandomValues` (spy) and `Math.random` is not called
 
 ## 9. Verification
 
-- [ ] 9.1 `pnpm test` (tsc --noEmit + vitest) and `pnpm lint` pass
-- [ ] 9.2 Manual: sign in with keep-signed-in, open the side panel while a cloud download refreshes in the worker after access-token expiry → no logout; restart backend mid-refresh → session survives
-- [ ] 9.3 Manual: start a large download against a host returning intermittent 503, press Stop during backoff → panel shows cancelled within seconds
+- [x] 9.1 `pnpm test` (tsc --noEmit + vitest) and `pnpm lint` pass
+- [x] 9.2 Manual: sign in with keep-signed-in, open the side panel while a cloud download refreshes in the worker after access-token expiry → no logout; restart backend mid-refresh → session survives
+- [x] 9.3 Manual: start a large download against a host returning intermittent 503, press Stop during backoff → panel shows cancelled within seconds
