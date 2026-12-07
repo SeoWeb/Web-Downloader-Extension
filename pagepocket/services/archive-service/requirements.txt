@@ -7,6 +7,9 @@
 grpcio==1.84.0
 grpcio-tools==1.84.0
 protobuf==7.36.2
+# 3.2/D7: this service now imports shared jwt_utils (prod JWT fail-fast),
+# which imports jwt at module load — archive image previously had no PyJWT.
+PyJWT==2.15.1
 sqlalchemy==2.1.4
 pymysql==1.2.3
 cryptography==50.0.2
