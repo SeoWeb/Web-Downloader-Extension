@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 import createMDX from "@next/mdx";
 
+// Deploys build into pagepocket/frontend-releases/<sha> and swap the
+// pagepocket/frontend-current symlink (deploy.yml; runbook §4a) — this
+// config is built per-release with pnpm install --frozen-lockfile.
+
 // Shell security headers (pagepocket-frontend-shell). Deliberately scoped to
 // NON-API paths: the /api/pp and /api/sc route handlers set their own sandbox
 // Content-Security-Policy on archived content, and next.config headers would

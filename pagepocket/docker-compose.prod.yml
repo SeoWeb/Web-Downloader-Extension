@@ -1,6 +1,11 @@
 # Production overlay (used together with docker-compose.yml):
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 #
+# deploy-pipeline-hardening (2026-12): every cert-mounting service carries
+# group_add ["10002"] (host group pagepocket-certs — apply together with
+# scripts/prod/fix-cert-perms.sh), and every service declares a memory
+# limit (CI compose-render check enforces both).
+#
 # Env vars REQUIRED in the host pagepocket/.env before any deploy:
 #   REDIS_PASSWORD      prod compose refuses to render without it (5.10)
 #   JWT_SECRET          prod compose refuses to render without it (D7/3.1);
