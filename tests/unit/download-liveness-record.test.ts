@@ -78,7 +78,15 @@ beforeEach(() => {
   store = new Map();
   installFakeChromeStorage();
   markSessionNotLive(SESSION);
-  vi.mocked(serverClient.getSessionStatus).mockClear();
+  // mockClear alone keeps a previous test's mockRejectedValue from the
+  // "probe failure" case alive (vitest does not restore mocks between
+  // tests) — under --sequence.shuffle that rejection leaks into the
+  // probe test above and serverStatus degrades to null. Reset the
+  // implementation back to the module default instead.
+  vi.mocked(serverClient.getSessionStatus).mockReset();
+  vi.mocked(serverClient.getSessionStatus).mockImplementation(async () => ({
+    status: "uploading",
+  }));
 });
 
 describe("persisted liveness record (5.1)", () => {

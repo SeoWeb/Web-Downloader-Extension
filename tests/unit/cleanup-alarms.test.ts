@@ -204,6 +204,16 @@ describe("cleanup via chrome.alarms (task 4.3)", () => {
 
   describe("memory pressure monitor alarm", () => {
     it("fires the CRITICAL handler on transition into CRITICAL", async () => {
+      // Prime the monitor's module-global transition state
+      // (lastMonitoredLevel) with a LOW tick so the LOW → CRITICAL
+      // transition below is well-defined regardless of test order
+      // (--sequence.shuffle) — a sibling test may have left the monitor
+      // sitting in CRITICAL.
+      vi.spyOn(memoryManager, "getMemoryStats").mockReturnValue({
+        memoryPressureLevel: MemoryPressureLevel.LOW,
+      } as any);
+      await runAlarmCleanup(MEMORY_MONITOR_ALARM);
+
       vi.spyOn(memoryManager, "getMemoryStats").mockReturnValue({
         memoryPressureLevel: MemoryPressureLevel.CRITICAL,
       } as any);

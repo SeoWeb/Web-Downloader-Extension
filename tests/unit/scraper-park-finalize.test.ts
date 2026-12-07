@@ -322,10 +322,14 @@ describe("resumeFromParkedScrape — re-spawn from snapshot (task 4.5)", () => {
     vi.mocked(serverClient.getSessionStatus as any).mockResolvedValue({
       status: "failed",
     });
+    // Spy locally: under --sequence.shuffle this test can run before the
+    // re-spawn test above swapped fromSnapshot for a mock, and asserting
+    // on the real static method throws "not a spy".
+    const fromSnapshotSpy = vi.spyOn(LinkedPageScraper, "fromSnapshot");
 
     await expect(
       resumeFromParkedScrape(makeSnapshot(), sendMessage),
     ).rejects.toThrow(/failed and cannot be resumed/);
-    expect(LinkedPageScraper.fromSnapshot).not.toHaveBeenCalled();
+    expect(fromSnapshotSpy).not.toHaveBeenCalled();
   });
 });
