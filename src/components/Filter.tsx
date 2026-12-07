@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronUp,
   Globe,
+  CloudOff,
 } from "lucide-react";
 import cn from "classnames";
 
@@ -25,6 +26,7 @@ import {
 import { isTextOnlyDownload } from "../types/filterTypes";
 import { IS_PAGEPOCKET_AVAILABLE } from "../common/pagepocket-mode";
 import { PagePocketToggle } from "./PagePocketToggle";
+import { usePagePocket } from "../hooks/usePagePocket";
 
 /**
  * Hardcoded English on purpose (text-native-downloads D7): a short visible
@@ -69,6 +71,12 @@ export default function Filter({
 
   const downloadOptions = useDownloadOptions();
   const { isLoadingFromStorage } = useStorageStatus();
+
+  // (extension-upgrade-cloud-mode-ux D1 / task 1.4) Auth init failed with a
+  // transient error — show the non-blocking banner (Download stays usable,
+  // ZIP-only) with a Retry that re-runs auth initialization.
+  const { cloudStorageEnabled, authUnreachable, retryAuthInit } =
+    usePagePocket();
 
   // text-native-downloads D7: HTML off + a text format on = text-only
   // download. The images/assets/documents/single-file toggles are
@@ -167,6 +175,29 @@ export default function Filter({
             : t("filter.zipDescription")}
         </p>
       </div>
+
+      {/* (extension-upgrade-cloud-mode-ux D1 / task 1.4) Non-blocking amber
+          banner when PagePocket could not be reached during auth init —
+          the download form stays in front and downloads run as ZIP only. */}
+      {IS_PAGEPOCKET_AVAILABLE && cloudStorageEnabled && authUnreachable && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <CloudOff className="w-4 h-4 shrink-0 text-amber-500" />
+            <span className="min-w-0">
+              {t("pagepocketToggle.unreachableBanner")}
+            </span>
+          </span>
+          <button
+            onClick={() => void retryAuthInit()}
+            className="shrink-0 text-xs font-medium text-amber-900 underline hover:text-amber-700 cursor-pointer"
+          >
+            {t("pagepocketToggle.retryAuth")}
+          </button>
+        </div>
+      )}
 
       {/* Configuration Section */}
       <div className="card overflow-hidden">

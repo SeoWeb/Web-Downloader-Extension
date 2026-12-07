@@ -4,11 +4,18 @@ import "./src/i18n/config-background"; // Use service worker-compatible i18n con
 import { messageWorker, sendMessageToPanel } from "./src/background/message";
 import { readCheckpoint } from "./src/background/download-checkpoint";
 import { messageActions } from "./src/common/message";
+import {
+  runLegacyUpdateCleanup,
+  retryLegacyCleanupIfPending,
+} from "./src/background/legacy-cleanup";
 
 // Reset download state on startup and installation
 const resetDownloadState = async () => {
   if (chrome.storage && chrome.storage.local) {
-    await chrome.storage.local.set({ isDownloadInProgress: false, downloads: {} });
+    await chrome.storage.local.set({
+      isDownloadInProgress: false,
+      downloads: {},
+    });
   }
 };
 
@@ -30,6 +37,26 @@ chrome.runtime.onInstalled.addListener((details) => {
       console.debug("[onInstalled] Failed to open welcome page:", err);
     }
   }
+});
+
+// (D6 / tasks 7.1–7.3) Upgrade cleanup: after an update, delete the
+// offline-era IndexedDB databases (explicit allowlist — `pagepocket-token-
+// vault` is never touched) and clear the retired `downloadLinks` flag.
+// Fresh installs have nothing to clean up. A deletion blocked by a live
+// connection is retried on the next onStartup; the helper is idempotent.
+// No tab is opened on update (D4).
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details?.reason === "update") {
+    runLegacyUpdateCleanup().catch((err) => {
+      console.debug("[onInstalled] Legacy cleanup failed:", err);
+    });
+  }
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  retryLegacyCleanupIfPending().catch((err) => {
+    console.debug("[onStartup] Legacy cleanup retry failed:", err);
+  });
 });
 
 // On startup, check for a stale checkpoint from a previous download that was

@@ -78,8 +78,12 @@ export interface ServerModeState {
    * cleared its in-memory active-session pointer on completion.
    */
   serverSessionId: string | null;
-  /** Server error details. */
-  serverError: { error: string; canFallback: boolean; reason: string } | null;
+  /**
+   * Server error details. (extension-upgrade-cloud-mode-ux D2) The panel
+   * renders a Retry-only error state — no fallback fields; unknown fields
+   * on a push payload are ignored.
+   */
+  serverError: { error: string; reason: string } | null;
 }
 
 export const initialServerModeState: ServerModeState = {
@@ -200,7 +204,9 @@ export function applyServerModeMessage(
         uploadTotal: options?.total ?? prev.uploadTotal,
       };
 
-    // (15.5 + 15.6) Server error / timeout
+    // (15.5 + 15.6) Server error / timeout. (extension-upgrade-cloud-mode-ux
+    // D2) The push payload's other fields (e.g. a legacy `canFallback`) are
+    // ignored — the panel renders a Retry-only error state.
     case "status.serverError": {
       const reason = options?.reason ?? "server_unavailable";
       return {
@@ -208,21 +214,6 @@ export function applyServerModeMessage(
         phase: reason === "assembly_timeout" ? "timeout" : "failed",
         serverError: {
           error: options?.error ?? "Unknown error",
-          canFallback: options?.canFallback ?? false,
-          reason,
-        },
-      };
-    }
-
-    // Server fallback offer (from download-core.ts local fallback handler)
-    case "status.serverFallbackOffer": {
-      const reason = options?.reason ?? "server_unavailable";
-      return {
-        ...prev,
-        phase: reason === "assembly_timeout" ? "timeout" : "failed",
-        serverError: {
-          error: options?.errorMessage ?? "",
-          canFallback: true,
           reason,
         },
       };

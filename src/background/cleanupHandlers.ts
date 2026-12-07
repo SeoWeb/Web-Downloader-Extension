@@ -15,6 +15,7 @@ import { MemoryPressureLevel } from "../utils/memoryLimits";
 import { readAllCheckpoints, clearCheckpoint } from "./download-checkpoint";
 import { sendMessageToPanel, deleteServerSessionState } from "./message";
 import { messageActions } from "../common/message";
+import { logger } from "../common/logger";
 import {
   abortActiveDownload,
   setDownloadAbortController,
@@ -100,15 +101,10 @@ export function initializeCleanupHandlers(): void {
       (event as ExtendableEvent).waitUntil(runStartupCleanupOnce());
     });
 
-    // Handle service worker shutdown
-    self.addEventListener("beforeunload", () => {
-      performEmergencyCleanup();
-    });
-
-    // Handle extension updates/reloads
-    chrome.runtime.onSuspend?.addListener(() => {
-      performEmergencyCleanup();
-    });
+    // (D9 / task 10.3) No beforeunload/onSuspend emergency cleanup: neither
+    // listener reliably fires for an MV3 service worker. Recovery is covered
+    // by the once-per-lifetime startup cleanup below and the chrome.alarms
+    // loops.
 
     chrome.runtime.onInstalled?.addListener(() => {
       performMaintenanceCleanup();
@@ -308,7 +304,7 @@ async function handleInterruptedDownload(): Promise<void> {
         // Resume (SCRAPER_RESUME_FROM_PARK) or Stop (parked salvage) the
         // download.
         if (checkpoint.phase === "paused") {
-          console.log(
+          logger.debug(
             `[Cleanup] Checkpoint for session=${checkpoint.serverSessionId ?? "unknown"} is paused — parked, not interrupted`,
           );
           continue;
@@ -322,7 +318,7 @@ async function handleInterruptedDownload(): Promise<void> {
         // which probes liveness itself before showing a card.
         const checkpointAge = Date.now() - (checkpoint.timestamp ?? 0);
         if (checkpointAge < INTERRUPTED_CHECKPOINT_MIN_AGE_MS) {
-          console.log(
+          logger.debug(
             `[Cleanup] Checkpoint for session=${checkpoint.serverSessionId ?? "unknown"} is recent (${Math.round(checkpointAge / 1000)}s old) — not interruption evidence yet`,
           );
           continue;
@@ -331,7 +327,7 @@ async function handleInterruptedDownload(): Promise<void> {
           ? await isLivenessFresh(checkpoint.serverSessionId)
           : false;
         if (heartbeatFresh) {
-          console.log(
+          logger.debug(
             `[Cleanup] Fresh liveness heartbeat for session=${checkpoint.serverSessionId} — download proven live, no interruption declared`,
           );
           continue;
@@ -356,18 +352,6 @@ async function handleInterruptedDownload(): Promise<void> {
       // (Fix D.2: explicit all-flag for the legacy global wipe)
       await clearCheckpoint(undefined, { all: true });
     }
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * Perform emergency cleanup on service worker shutdown
- */
-function performEmergencyCleanup(): void {
-  try {
-    // Synchronous cleanup operations only
-    memoryManager.shutdown();
   } catch {
     // ignore
   }

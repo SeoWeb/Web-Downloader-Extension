@@ -39,7 +39,12 @@ vi.mock("../../src/background/server-client", () => {
   }
   return {
     __esModule: true,
-    serverClient: mocks,
+    serverClient: {
+      ...mocks,
+      // (extension-upgrade-cloud-mode-ux D3) SERVER_HEALTH_CHECK consults
+      // the configured flag; tests toggle it to cover both branches.
+      isConfigured: true,
+    },
     // pagepocket-client (loaded transitively via download-core → cloud-binding)
     // imports this at module load
     assertSecureBaseUrl: vi.fn(),
@@ -656,6 +661,7 @@ describe("messageWorker — server-mode message actions", () => {
       expect(mock("checkHealth")).toHaveBeenCalled();
       expect(result).toEqual({
         success: true,
+        configured: true,
         result: { status: "ok", version: "1.0.0" },
       });
     });
@@ -669,7 +675,31 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({ success: false, error: "Connection refused" });
+      expect(result).toEqual({
+        success: false,
+        configured: true,
+        error: "Connection refused",
+      });
+    });
+
+    // (extension-upgrade-cloud-mode-ux D3 / task 3.2) An unconfigured
+    // client reports configured:false WITHOUT touching the network.
+    it("returns configured:false without a network call when the client is unconfigured", async () => {
+      const client = serverClient as any;
+      const original = client.isConfigured;
+      client.isConfigured = false;
+      try {
+        const result = await messageWorker(
+          messageActions.SERVER_HEALTH_CHECK,
+          {},
+          addMessage,
+        );
+
+        expect(result).toEqual({ success: false, configured: false });
+        expect(mock("checkHealth")).not.toHaveBeenCalled();
+      } finally {
+        client.isConfigured = original;
+      }
     });
   });
 
@@ -790,13 +820,24 @@ describe("messageWorker — server-mode message actions", () => {
         [messageActions.SERVER_UPLOAD_CONTENT, { sessionId: "s1", text: "" }],
         [messageActions.SERVER_FINALIZE_SESSION, { sessionId: "s1" }],
         [messageActions.SERVER_SESSION_STATUS, { sessionId: "s1" }],
-        [messageActions.SERVER_HEALTH_CHECK, {}],
       ];
 
       for (const [action, data] of actions) {
         const result = await messageWorker(action as any, data, addMessage);
         expect(result).toEqual({ success: false, error: errorMsg });
       }
+
+      // (D3) SERVER_HEALTH_CHECK adds the `configured` flag to the reply.
+      const health = await messageWorker(
+        messageActions.SERVER_HEALTH_CHECK,
+        {},
+        addMessage,
+      );
+      expect(health).toEqual({
+        success: false,
+        configured: true,
+        error: errorMsg,
+      });
     });
   });
 

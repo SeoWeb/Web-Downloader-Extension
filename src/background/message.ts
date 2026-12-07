@@ -891,12 +891,21 @@ export async function messageWorker(
     case messageActions.SERVER_HEALTH_CHECK:
       // Check server health — no authentication required.
       // Used by the UI to show server availability status.
+      // (extension-upgrade-cloud-mode-ux D3 / task 3.2) An unconfigured
+      // client reports configured:false WITHOUT calling the network — the
+      // panel renders the not-configured state from this reply instead of
+      // a doomed health probe. Every reply carries `configured` so the
+      // panel can tell "not configured" from "unreachable".
+      if (!serverClient.isConfigured) {
+        return { success: false, configured: false };
+      }
       try {
         const result = await serverClient.checkHealth();
-        return { success: true, result };
+        return { success: true, configured: true, result };
       } catch (error) {
         return {
           success: false,
+          configured: true,
           error: error instanceof Error ? error.message : "Unknown error",
         };
       }

@@ -33,6 +33,7 @@ import {
   restoreCheckpointPhase,
   readCheckpoint,
 } from "./download-checkpoint";
+import { logger } from "../common/logger";
 
 export interface LinkedPageJob {
   url: string;
@@ -328,7 +329,7 @@ export class LinkedPageScraper {
    */
   handleKeepaliveDisconnect() {
     if (this.isPaused && !this.isStopped) {
-      console.log(
+      logger.debug(
         "[LinkedPageScraper] Keepalive port disconnected while paused — pause persists (parks on worker death), no auto-stop",
       );
     }
@@ -886,7 +887,7 @@ export class LinkedPageScraper {
       // worker-wake detection routes paused checkpoints to the parked path.
       await pauseCheckpoint(sessionId);
       if (truncated) {
-        console.log(
+        logger.debug(
           "[LinkedPageScraper] Pause snapshot truncated (>5,000 queued URLs) — Stop from this park finalizes the partial",
         );
       }
@@ -943,7 +944,7 @@ export class LinkedPageScraper {
         active: false,
       });
       if (typeof created.id === "number") {
-        console.log(
+        logger.debug(
           `[LinkedPageScraper] Original tab gone after pause — recreated background tab ${created.id}`,
         );
         return created.id;
@@ -1515,7 +1516,7 @@ export class LinkedPageScraper {
         this.scrapeUrls.has(currentUrl) ||
         (this.lastNavigatedUrl !== "" && currentUrl === this.lastNavigatedUrl);
       if (!onScrapeTarget) {
-        console.log(
+        logger.debug(
           "[LinkedPageScraper] Skipping restore — user navigated away from the scrape set:",
           currentUrl,
         );

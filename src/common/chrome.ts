@@ -1,5 +1,5 @@
 import { sendMessageToPanel } from "../background/message";
-import { MessageAction } from "./message";
+import { MessageAction, PRIVILEGED_ACTIONS } from "./message";
 
 /**
  * Execute a script in a tab and return the first truthy frame result.
@@ -96,9 +96,56 @@ interface ListenerMessage {
   target: string;
   message: Message;
 }
+
+/**
+ * (extension-upgrade-cloud-mode-ux D7 / task 8.1) Actions a tab context —
+ * a content script, whose `sender.tab` is set — may send. Empty today:
+ * no in-repo tab context calls `chrome.runtime.sendMessage`. Add an action
+ * here ONLY if a content script ever legitimately needs one.
+ */
+export const TAB_SENDER_ALLOWED_ACTIONS: ReadonlySet<MessageAction> =
+  new Set<MessageAction>([]);
+
+/**
+ * Sender validation for runtime messages (D7 / tasks 8.1–8.2), deny by
+ * default:
+ *
+ * 1. Only this extension's own contexts — a foreign `sender.id` (another
+ *    extension) is rejected outright.
+ * 2. Tab contexts (content scripts) are rejected for every action except the
+ *    explicit `TAB_SENDER_ALLOWED_ACTIONS` allowlist (empty today).
+ * 3. Privileged actions (see `PRIVILEGED_ACTIONS`) must come from an
+ *    extension page: `sender.url` under `chrome.runtime.getURL("")`. The
+ *    optional chaining is deliberate — messages sent by the service worker
+ *    itself carry no `sender.url`, which is safe because background→panel
+ *    pushes are status actions only and never privileged.
+ */
+function isSenderAllowed(
+  sender: chrome.runtime.MessageSender,
+  action: MessageAction | undefined,
+): boolean {
+  if (sender.id !== chrome.runtime.id) {
+    return false;
+  }
+  if (
+    sender.tab &&
+    (action === undefined || !TAB_SENDER_ALLOWED_ACTIONS.has(action))
+  ) {
+    return false;
+  }
+  if (
+    action !== undefined &&
+    PRIVILEGED_ACTIONS.has(action) &&
+    !sender.url?.startsWith(chrome.runtime.getURL(""))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 type ListenerFn = (
   message: ListenerMessage,
-  _sender: chrome.runtime.MessageSender,
+  sender: chrome.runtime.MessageSender,
   sendResponse: (response?: any) => void,
 ) => void;
 
@@ -109,8 +156,19 @@ export function listenMessage(
   ) => Promise<void>,
   target: string,
 ): () => void {
-  const listener: ListenerFn = (message, _sender, sendResponse) => {
+  const listener: ListenerFn = (message, sender, sendResponse) => {
     if (message.target === target) {
+      const action = (message.message as Message | undefined)?.action;
+      // D7 / task 8.1: deny BEFORE the callback runs — answer the sender so
+      // its promise settles, but never let the payload reach the handler.
+      if (!isSenderAllowed(sender, action)) {
+        try {
+          sendResponse({ success: false, error: "forbidden" });
+        } catch {
+          // Channel already closed — nothing to do
+        }
+        return false;
+      }
       const tabId = (message.message as Message)?.data?.tabId;
       callback(message.message as Message, (message: Message) => {
         return sendMessageToPanel(message.action, message.data, true, tabId);

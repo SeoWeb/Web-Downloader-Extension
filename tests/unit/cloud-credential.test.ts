@@ -174,26 +174,38 @@ function seedCloudAuth(overrides: Partial<PagePocketAuthState> = {}): void {
     user: { id: "raw-pp-user", email: "u@x.io", name: "U" },
     ...overrides,
   };
-  sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
+  // (extension-upgrade-cloud-mode-ux §6.1) The toggle moved to
+  // chrome.storage.local — resolveCloudCredential reads it from there.
+  localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
+}
+
+/** setup.cjs exposes the chrome.storage.local backing store as `_store`. */
+function localStore(): Record<string, unknown> {
+  return (globalThis.chrome?.storage?.local?._store ?? {}) as Record<
+    string,
+    unknown
+  >;
 }
 
 describe("resolveCloudCredential (6.5 / D4)", () => {
   beforeEach(() => {
     Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
+    // (§6.1) The toggle lives in chrome.storage.local — reset it too.
+    delete localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY];
     getCloudBindingMock.mockReset();
     ensureCloudBindingMock.mockReset();
   });
 
   it("returns undefined when the cloud toggle is off", async () => {
     seedCloudAuth();
-    sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = false;
+    localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = false;
 
     await expect(resolveCloudCredential()).resolves.toBeUndefined();
     expect(getCloudBindingMock).not.toHaveBeenCalled();
   });
 
   it("returns undefined without authenticated PagePocket auth", async () => {
-    sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
+    localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
     sessionStore[PAGEPOCKET_AUTH_STORAGE_KEY] = {
       accessToken: "tok",
       user: undefined,

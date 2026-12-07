@@ -8,6 +8,7 @@ import {
 import {
   pagepocketClient,
   PagePocketAuthError,
+  isTransientAuthError,
 } from "../background/pagepocket-client";
 import {
   GoogleSignInError,
@@ -28,6 +29,20 @@ interface PagePocketState {
   isAuthenticated: boolean | undefined;
   authUser: PagePocketUser | null;
   isAuthLoading: boolean;
+  /**
+   * (extension-upgrade-cloud-mode-ux D1 / task 1.2) True when auth
+   * initialization failed with a TRANSIENT error (network, timeout, 429,
+   * 5xx) — PagePocket could not be reached, so the sign-in state is
+   * unknown but the download form must stay usable (ZIP-only downloads).
+   * A 400/401 (definitive) does NOT set it.
+   */
+  authUnreachable: boolean;
+  /**
+   * The in-flight initializeFromStorage promise (null when idle). Exposed
+   * so callers — e.g. onClickStartDownload's 5 s deadline — can await the
+   * pending resolution instead of duplicating the single-flight guard.
+   */
+  authInitPromise: Promise<void> | null;
 
   // Actions
   setCloudStorageEnabled: (enabled: boolean) => void;
@@ -46,23 +61,39 @@ interface PagePocketState {
   googleLogin: (keepSignedIn: boolean) => Promise<void>;
   logout: () => Promise<void>;
   initializeFromStorage: () => Promise<void>;
+  /**
+   * (task 1.2) Clear the `authUnreachable` banner state and re-run auth
+   * initialization (used by the Filter's amber Retry button).
+   */
+  retryAuthInit: () => Promise<void>;
 }
 
-// Single-flight guard for initializeFromStorage (see the store action).
-let initPromise: Promise<void> | null = null;
+// (extension-upgrade-cloud-mode-ux D8 / task 9.2) Single-flight guard for
+// googleLogin, per panel. The store module is instantiated per extension
+// context (each side panel has its own), so a module-level guard is exactly
+// "per panel": while one Google flow is in flight, later googleLogin calls
+// join it instead of launching a second one that would overwrite the first
+// flow's pending-auth record. Concurrency across panels is handled by the
+// background's per-state flow keys (task 9.1).
+let googleLoginPromise: Promise<void> | null = null;
 
 export const usePagePocketStore = create<PagePocketState>()(
-  subscribeWithSelector((set) => ({
+  subscribeWithSelector((set, get) => ({
     cloudStorageEnabled: false,
     isAuthenticated: undefined,
     authUser: null,
     isAuthLoading: false,
+    authUnreachable: false,
+    authInitPromise: null,
 
     setCloudStorageEnabled: (enabled) => {
       set({ cloudStorageEnabled: enabled });
-      // D11 / task 7.2: PagePocket state lives in chrome.storage.session
-      // (never on disk) — migrated from chrome.storage.local.
-      chrome.storage.session
+      // (extension-upgrade-cloud-mode-ux D5 / task 6.1) The toggle is a
+      // user PREFERENCE, not auth state — it belongs on disk so it
+      // survives browser restarts and keeps cloud saving enabled for
+      // keep-signed-in users. This supersedes the D11 session-only move
+      // for this key; auth stays in chrome.storage.session.
+      chrome.storage.local
         .set({ [PAGEPOCKET_CLOUD_ENABLED_KEY]: enabled })
         .catch((err) => {
           console.warn("Failed to persist cloud storage toggle:", err);
@@ -137,39 +168,58 @@ export const usePagePocketStore = create<PagePocketState>()(
      * login — saveAuth (session storage + opt-in keep-signed-in mirror)
      * and the fire-and-forget cloud binding.
      */
-    googleLogin: async (keepSignedIn) => {
-      set({ isAuthLoading: true });
-      try {
-        const reply = await sendMessageToBackground(
-          messageActions.GOOGLE_SIGN_IN,
-          {},
-        );
-        if (reply?.googleSignInError) {
-          // Re-raise the structured reply as the typed error so the
-          // instanceof mapping in PagePocketAuth keeps working — a thrown
-          // Error would have been flattened to a string by the channel.
-          throw new GoogleSignInError(
-            reply.googleSignInError as GoogleSignInErrorCode,
+    googleLogin: (keepSignedIn) => {
+      // (D8 / task 9.2) Single-flight per panel: while a flow is in flight,
+      // later callers receive the SAME promise instead of launching a
+      // second flow (which would overwrite the first's pending record).
+      if (googleLoginPromise) return googleLoginPromise;
+      const promise = (async () => {
+        set({ isAuthLoading: true });
+        try {
+          const reply = await sendMessageToBackground(
+            messageActions.GOOGLE_SIGN_IN,
+            {},
           );
+          if (reply?.googleSignInError) {
+            // Re-raise the structured reply as the typed error so the
+            // instanceof mapping in PagePocketAuth keeps working — a thrown
+            // Error would have been flattened to a string by the channel.
+            throw new GoogleSignInError(
+              reply.googleSignInError as GoogleSignInErrorCode,
+            );
+          }
+          const { code, codeVerifier, redirectUri } = reply;
+          const authState = await pagepocketClient.googleLogin(
+            { code, code_verifier: codeVerifier, redirect_uri: redirectUri },
+            keepSignedIn,
+          );
+          // Task 6.5 / D4: same binding flow as login.
+          linkCloudAccount(authState.accessToken).catch((err) => {
+            console.warn("[CloudBinding] link after Google login failed:", err);
+          });
+          set({
+            isAuthenticated: true,
+            authUser: authState.user,
+            isAuthLoading: false,
+          });
+        } catch (err) {
+          set({ isAuthLoading: false });
+          throw err;
         }
-        const { code, codeVerifier, redirectUri } = reply;
-        const authState = await pagepocketClient.googleLogin(
-          { code, code_verifier: codeVerifier, redirect_uri: redirectUri },
-          keepSignedIn,
-        );
-        // Task 6.5 / D4: same binding flow as login.
-        linkCloudAccount(authState.accessToken).catch((err) => {
-          console.warn("[CloudBinding] link after Google login failed:", err);
+      })();
+      googleLoginPromise = promise;
+      // The guard is only for the IN-FLIGHT window — a settled flow
+      // (success or failure) must never swallow the next deliberate
+      // attempt. The extra catch marks the cleanup chain handled; the
+      // original callers still see the rejection through `promise`.
+      void promise
+        .finally(() => {
+          if (googleLoginPromise === promise) googleLoginPromise = null;
+        })
+        .catch(() => {
+          // Rejection is handled by the original awaiting callers.
         });
-        set({
-          isAuthenticated: true,
-          authUser: authState.user,
-          isAuthLoading: false,
-        });
-      } catch (err) {
-        set({ isAuthLoading: false });
-        throw err;
-      }
+      return promise;
     },
 
     logout: async () => {
@@ -201,25 +251,51 @@ export const usePagePocketStore = create<PagePocketState>()(
       // token twice → backend reuse detection revoked the token family →
       // clearAuth() → logged out after every restart. Share one in-flight
       // promise instead; cleared in finally so a later mount re-initializes.
-      if (initPromise) return initPromise;
-      initPromise = (async () => {
+      // The promise is exposed on the store (authInitPromise) so callers
+      // such as onClickStartDownload's 5 s deadline can await it.
+      const inFlight = get().authInitPromise;
+      if (inFlight) return inFlight;
+      const promise = (async () => {
+        let enabled = false;
+        let authenticated = false;
+        let user: PagePocketUser | null = null;
+        // (D1 / task 1.2) Set when refresh/restore fails with a TRANSIENT
+        // error — the sign-in state stays unknown instead of resolving to
+        // `false`, and `authUnreachable` keeps the download form in front.
+        let transientFailure = false;
         try {
-          // D11 / task 7.2: read from chrome.storage.session (auth state and
-          // the cloud toggle are session-only — migrated from storage.local).
-          const result = await chrome.storage.session.get([
-            PAGEPOCKET_CLOUD_ENABLED_KEY,
-            PAGEPOCKET_AUTH_STORAGE_KEY,
+          // (§6.1/§6.2) The toggle lives in chrome.storage.local; auth
+          // stays session-only. One-time migration: a pre-§6 session-only
+          // toggle is copied to local and its session copy removed.
+          const [localResult, sessionResult] = await Promise.all([
+            chrome.storage.local.get(PAGEPOCKET_CLOUD_ENABLED_KEY),
+            chrome.storage.session.get([
+              PAGEPOCKET_CLOUD_ENABLED_KEY,
+              PAGEPOCKET_AUTH_STORAGE_KEY,
+            ]),
           ]);
 
-          const enabled =
-            (result[PAGEPOCKET_CLOUD_ENABLED_KEY] as boolean) ?? false;
-          const auth = result[PAGEPOCKET_AUTH_STORAGE_KEY] as {
+          const localToggle = localResult[PAGEPOCKET_CLOUD_ENABLED_KEY] as
+            | boolean
+            | undefined;
+          const sessionToggle = sessionResult[PAGEPOCKET_CLOUD_ENABLED_KEY] as
+            | boolean
+            | undefined;
+          if (localToggle === undefined && sessionToggle !== undefined) {
+            // Legacy session-only value — migrate to local (§6.2).
+            enabled = sessionToggle;
+            await chrome.storage.local.set({
+              [PAGEPOCKET_CLOUD_ENABLED_KEY]: sessionToggle,
+            });
+            await chrome.storage.session.remove(PAGEPOCKET_CLOUD_ENABLED_KEY);
+          } else {
+            enabled = localToggle ?? false;
+          }
+
+          const auth = sessionResult[PAGEPOCKET_AUTH_STORAGE_KEY] as {
             user?: PagePocketUser;
             expiresAt?: number;
           } | null;
-
-          let authenticated = false;
-          let user: PagePocketUser | null = null;
 
           if (auth?.user) {
             // Check if access token is still valid (with small buffer)
@@ -241,16 +317,24 @@ export const usePagePocketStore = create<PagePocketState>()(
                   user?: PagePocketUser;
                 } | null;
                 user = updatedAuth?.user ?? auth.user;
-              } catch {
-                // Refresh failed — stay unauthenticated
+              } catch (err) {
+                // (D1 / task 1.2) A transient refresh failure (network,
+                // timeout, 429, 5xx) means "could not ask PagePocket" —
+                // mark unreachable and keep the state unknown. A 400/401
+                // (definitive) stays a plain sign-out; the client already
+                // cleared both storage areas for those.
+                if (isTransientAuthError(err)) transientFailure = true;
               }
             }
           } else {
             // easier-auth D1 (task 1.4): session store empty — a keep-signed-in
             // session may be persisted on disk. Restore the refresh token +
             // user from chrome.storage.local and mint an access token via the
-            // normal proactive refresh flow. On failure the client already
-            // cleared both storage areas (D3); drop any stale binding too.
+            // normal proactive refresh flow. On a definitive failure the
+            // client already cleared both storage areas (D3) and returns
+            // null; a transient failure is rethrown by restorePersistedSession
+            // so it can be classified below. Drop any stale binding only on
+            // the definitive path — never on a network blip.
             const restored = await pagepocketClient.restorePersistedSession();
             if (restored) {
               authenticated = true;
@@ -263,20 +347,49 @@ export const usePagePocketStore = create<PagePocketState>()(
             }
           }
 
-          set({
-            cloudStorageEnabled: enabled,
-            isAuthenticated: authenticated,
-            authUser: user,
-          });
+          if (transientFailure) {
+            set({
+              cloudStorageEnabled: enabled,
+              authUnreachable: true,
+              isAuthenticated: undefined,
+              authUser: null,
+            });
+          } else {
+            set({
+              cloudStorageEnabled: enabled,
+              isAuthenticated: authenticated,
+              authUser: user,
+            });
+          }
         } catch (err) {
-          if (err instanceof PagePocketAuthError) {
+          if (isTransientAuthError(err)) {
+            // (D1) Restore path raised a transient failure (e.g. network
+            // down on restart): keep the download form in front with the
+            // amber banner; the persisted keep-signed-in slice stays on
+            // disk for the banner's Retry to use.
+            set({
+              cloudStorageEnabled: enabled,
+              authUnreachable: true,
+              isAuthenticated: undefined,
+              authUser: null,
+            });
+          } else if (err instanceof PagePocketAuthError) {
             set({ isAuthenticated: false, authUser: null });
           }
         } finally {
-          initPromise = null;
+          set({ authInitPromise: null });
         }
       })();
-      return initPromise;
+      set({ authInitPromise: promise });
+      return promise;
+    },
+
+    retryAuthInit: async () => {
+      // (D1 / task 1.2) The banner's Retry: clear the unreachable flag and
+      // re-run initialization. If an init is somehow still in flight, the
+      // single-flight guard joins it (its outcome re-decides the flag).
+      set({ authUnreachable: false });
+      await get().initializeFromStorage();
     },
   })),
 );
@@ -284,16 +397,14 @@ export const usePagePocketStore = create<PagePocketState>()(
 // Cross-tab sync via chrome.storage.onChanged
 if (typeof chrome !== "undefined" && chrome.storage) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    // D11 / task 7.2: PagePocket state is session-scoped — accept the
-    // "session" area (was "local").
-    if (areaName !== "session") return;
-
-    if (changes[PAGEPOCKET_CLOUD_ENABLED_KEY]) {
+    // (§6.1) The toggle lives in chrome.storage.local; auth stays
+    // session-scoped. Each key is synced from its own area.
+    if (areaName === "local" && changes[PAGEPOCKET_CLOUD_ENABLED_KEY]) {
       const enabled = changes[PAGEPOCKET_CLOUD_ENABLED_KEY].newValue as boolean;
       usePagePocketStore.setState({ cloudStorageEnabled: enabled });
     }
 
-    if (changes[PAGEPOCKET_AUTH_STORAGE_KEY]) {
+    if (areaName === "session" && changes[PAGEPOCKET_AUTH_STORAGE_KEY]) {
       const auth = changes[PAGEPOCKET_AUTH_STORAGE_KEY].newValue as {
         user?: PagePocketUser;
       } | null;

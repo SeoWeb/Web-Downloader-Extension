@@ -119,25 +119,6 @@ interface DownloadStatusProps {
   cloudUploadState?: CloudUploadState | null;
   /** Retry the cloud upload. */
   onRetryCloudUpload?: () => void;
-  /**
-   * (5.2) Server ZIP URL for the local fallback fast path, when the server
-   * managed to assemble a deliverable despite the failure. When present the
-   * button downloads it directly.
-   */
-  fallbackUrl?: string | null;
-  /**
-   * (5.2) Explicit fallback availability override. When omitted, the
-   * availability is derived from `serverModeState.serverError.canFallback`
-   * (emitted by download-core via `status.serverError` /
-   * `status.serverFallbackOffer` with `options.canFallback`).
-   */
-  canFallback?: boolean;
-  /**
-   * (5.2) Trigger the local fallback download (server-side
-   * assemble-and-redirect, or a fresh local run). Only rendered when a
-   * fallback is available.
-   */
-  onDownloadLocally?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -225,9 +206,6 @@ export function DownloadStatus({
   onResumePaused,
   cloudUploadState,
   onRetryCloudUpload,
-  fallbackUrl,
-  canFallback,
-  onDownloadLocally,
 }: DownloadStatusProps) {
   const { t } = useTranslation();
 
@@ -419,22 +397,10 @@ export function DownloadStatus({
             ? t("status.authFailed")
             : t("status.serverError", { error: serverError?.error ?? "" });
 
-    // (5.2) Local fallback: offered only when a fallback deliverable exists.
-    // Retry-only otherwise. Availability comes from the background's
-    // `canFallback` flag on the server error, an explicit prop, or a
-    // concrete fallback URL.
-    const showLocalFallback =
-      canFallback === true ||
-      fallbackUrl != null ||
-      serverError?.canFallback === true;
-
-    const handleDownloadLocally = () => {
-      if (fallbackUrl) {
-        chrome.downloads.download({ url: fallbackUrl, saveAs: true });
-        return;
-      }
-      onDownloadLocally?.();
-    };
+    // (extension-upgrade-cloud-mode-ux D2) Retry-only error state: the
+    // reason-specific message, one Retry action, and a one-line explanation
+    // that the page is processed on the operator's server. There is no
+    // local fallback to offer.
 
     return (
       <div className="pt-8 animate-fade-in">
@@ -460,12 +426,10 @@ export function DownloadStatus({
             </p>
           )}
 
-          {/* (5.2) Local fallback warning */}
-          {showLocalFallback && (
-            <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3">
-              {t("status.localFallbackWarning")}
-            </p>
-          )}
+          {/* (D2) One-line disclosure that processing happens on the server */}
+          <p className="text-sm text-slate-500">
+            {t("status.serverProcessedHint")}
+          </p>
 
           {/* Action buttons */}
           <div className="flex flex-col gap-2">
@@ -476,15 +440,6 @@ export function DownloadStatus({
               >
                 <RefreshCw className="w-4 h-4" />
                 {t("status.retryServer")}
-              </button>
-            )}
-            {showLocalFallback && (
-              <button
-                onClick={handleDownloadLocally}
-                className="btn-secondary w-full flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                {t("status.downloadLocally")}
               </button>
             )}
           </div>

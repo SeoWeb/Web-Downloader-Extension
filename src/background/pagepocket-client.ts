@@ -46,9 +46,13 @@ interface PersistedAuthRecord {
 // ---------------------------------------------------------------------------
 
 export class PagePocketAuthError extends Error {
-  constructor(message: string) {
+  /** HTTP status the auth failure came from, when one exists. */
+  public readonly statusCode?: number;
+
+  constructor(message: string, statusCode?: number) {
     super(message);
     this.name = "PagePocketAuthError";
+    this.statusCode = statusCode;
   }
 }
 
@@ -67,6 +71,55 @@ export class PagePocketQuotaError extends Error {
     super(message);
     this.name = "PagePocketQuotaError";
   }
+}
+
+/**
+ * Transient-versus-definitive classification for auth-init failures
+ * (extension-upgrade-cloud-mode-ux D1 / task 1.2).
+ *
+ * Local stand-in for the reusable classifier owned by the
+ * `extension-auth-and-queue-reliability` change (not landed yet) — swap it
+ * for that helper when it arrives.
+ *
+ * transient  → network errors, timeouts, HTTP 429 and 5xx: the store may
+ *              set `authUnreachable` and keep the download form usable.
+ * definitive → 400, 401 and anything else: the answer is final and must
+ *              NOT be presented as "unreachable".
+ *
+ * Matches by instanceof when the real classes are shared, and falls back to
+ * `name` duck-typing so classification also works across module instances
+ * (test doubles) — `statusCode` is part of both classes' shape.
+ */
+export function isTransientAuthError(err: unknown): boolean {
+  if (typeof DOMException !== "undefined" && err instanceof DOMException) {
+    // AbortSignal.timeout aborts with TimeoutError; explicit aborts with
+    // AbortError. Both mean "the call never got an answer".
+    return err.name === "TimeoutError" || err.name === "AbortError";
+  }
+  const errName = (err as { name?: unknown } | null)?.name;
+  const statusCode = (err as { statusCode?: unknown } | null)?.statusCode;
+  const transientStatus =
+    typeof statusCode === "number" && (statusCode === 429 || statusCode >= 500);
+
+  if (
+    err instanceof PagePocketUploadError ||
+    errName === "PagePocketUploadError"
+  ) {
+    // No status → the fetch layer's network-error/timeout wrapper; a
+    // status → an HTTP reply (429/5xx transient, the rest definitive).
+    return typeof statusCode === "number" ? transientStatus : true;
+  }
+  if (err instanceof PagePocketAuthError || errName === "PagePocketAuthError") {
+    // Without a status these are definitive client-side outcomes ("No
+    // refresh token available", "Authentication failed after token
+    // refresh") — never "unreachable".
+    return typeof statusCode === "number" ? transientStatus : false;
+  }
+  if (typeof TypeError !== "undefined" && err instanceof TypeError) {
+    // Raw fetch network failure ("Failed to fetch" / "NetworkError when…").
+    return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +328,10 @@ export class PagePocketClient {
 
     if (!res.ok) {
       await this.clearAuth();
-      throw new PagePocketAuthError("Token refresh failed");
+      // The status rides on the error so the store can classify the
+      // failure (extension-upgrade-cloud-mode-ux D1): 429/5xx are
+      // transient, 400/401 definitive.
+      throw new PagePocketAuthError("Token refresh failed", res.status);
     }
 
     const data = (await res.json()) as RefreshResponse;
@@ -622,7 +678,7 @@ export class PagePocketClient {
     }
 
     if (status === 401) {
-      throw new PagePocketAuthError(`${operation}: ${detail}`);
+      throw new PagePocketAuthError(`${operation}: ${detail}`, status);
     }
     if (status === 402) {
       throw new PagePocketQuotaError(`${operation}: ${detail}`);
@@ -837,7 +893,14 @@ export class PagePocketClient {
       // first completed, re-read the already-rotated
       // this.authState.refreshToken at execution time).
       await this.refreshWithMutex();
-    } catch {
+    } catch (err) {
+      // (extension-upgrade-cloud-mode-ux D1) A transient failure (network,
+      // timeout, 429, 5xx) is rethrown so the store can set
+      // `authUnreachable` — the persisted slice stays on disk here, because
+      // refreshToken only clears storage on a definitive !res.ok reply.
+      // Definitive failures keep the old contract: return null, with
+      // clearAuth() already having wiped both storage areas.
+      if (isTransientAuthError(err)) throw err;
       return null;
     }
     return this.authState;

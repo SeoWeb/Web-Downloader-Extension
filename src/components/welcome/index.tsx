@@ -156,6 +156,19 @@ export default function Welcome() {
             {t("welcome.ctaHint")}
           </p>
         </div>
+
+        {/* Server-processing disclosure (task 4.3 / design D4) */}
+        <p className="text-center text-xs text-slate-500 leading-relaxed">
+          {t("welcome.serverProcessing")}{" "}
+          <a
+            href="https://pagepocket.app/privacy"
+            target="_blank"
+            rel="noreferrer"
+            className="text-brand hover:underline"
+          >
+            {t("welcome.privacyPolicy")}
+          </a>
+        </p>
       </div>
     </div>
   );

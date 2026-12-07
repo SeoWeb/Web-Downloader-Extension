@@ -81,7 +81,6 @@ const TERMINAL_STATUS_KEYS: ReadonlySet<string> = new Set([
   "status.failedWithError",
   "status.noDownloadableContent",
   "status.serverError",
-  "status.serverFallbackOffer",
   "status.memoryLimitError",
   "status.networkError",
   "status.cloudNotLinked",

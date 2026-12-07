@@ -38,17 +38,20 @@ vi.mock("../../src/background/jobs", () => ({
   startDownload: vi.fn(),
 }));
 
-vi.mock("../../src/background/pagepocket-client", () => ({
-  pagepocketClient: {
-    googleLogin: (...args: unknown[]) => googleLoginClientMock(...args),
-  },
-  PagePocketAuthError: class PagePocketAuthError extends Error {
-    constructor(message: string) {
-      super(message);
-      this.name = "PagePocketAuthError";
-    }
-  },
-}));
+vi.mock("../../src/background/pagepocket-client", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../src/background/pagepocket-client")
+    >();
+  return {
+    // Keep the real module shape (error classes, isTransientAuthError) —
+    // only the client methods used here are replaced.
+    ...actual,
+    pagepocketClient: {
+      googleLogin: (...args: unknown[]) => googleLoginClientMock(...args),
+    },
+  };
+});
 
 const linkCloudAccountMock = vi.fn();
 const clearCloudBindingMock = vi.fn();
@@ -105,15 +108,17 @@ if (typeof globalThis.chrome?.storage === "object") {
 
 const { usePagePocketStore } = await import("../../src/stores/pagepocketStore");
 
-describe("pagepocketStore.googleLogin (background-owned sign-in)", () => {
-  const REDIRECT_URI =
-    "https://aeojmgngnebhbjpncamiplkimkbnmpmk.chromiumapp.org/";
-  const AUTH_REPLY = {
-    code: "auth-code-1",
-    codeVerifier: "verifier-1",
-    redirectUri: REDIRECT_URI,
-  };
+// Shared fixture for both describes: the background's successful
+// GOOGLE_SIGN_IN reply (code / verifier / redirect URI).
+const REDIRECT_URI =
+  "https://aeojmgngnebhbjpncamiplkimkbnmpmk.chromiumapp.org/";
+const AUTH_REPLY = {
+  code: "auth-code-1",
+  codeVerifier: "verifier-1",
+  redirectUri: REDIRECT_URI,
+};
 
+describe("pagepocketStore.googleLogin (background-owned sign-in)", () => {
   beforeEach(() => {
     sendMessageToBackgroundMock.mockReset();
     googleLoginClientMock.mockReset();
@@ -194,5 +199,93 @@ describe("pagepocketStore.googleLogin (background-owned sign-in)", () => {
     // The loading flag is reset before the throw surfaces in the panel.
     expect(usePagePocketStore.getState().isAuthLoading).toBe(false);
     expect(usePagePocketStore.getState().isAuthenticated).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (extension-upgrade-cloud-mode-ux D8 / task 9.2) Single-flight per panel:
+// while a Google sign-in is in flight, later googleLogin calls must return
+// the SAME in-flight promise instead of launching a second flow (which
+// would overwrite the first flow's pending auth record in the background).
+// ---------------------------------------------------------------------------
+
+describe("pagepocketStore.googleLogin (single-flight, D8/task 9.2)", () => {
+  beforeEach(() => {
+    sendMessageToBackgroundMock.mockReset();
+    googleLoginClientMock.mockReset();
+    directLaunchGoogleSignInMock.mockReset();
+    linkCloudAccountMock.mockReset();
+    linkCloudAccountMock.mockResolvedValue(undefined);
+    clearCloudBindingMock.mockReset();
+    clearServerBindingMock.mockReset();
+    restoreCloudBindingFromLocalMock.mockReset();
+    usePagePocketStore.setState({
+      isAuthenticated: false,
+      authUser: null,
+      isAuthLoading: false,
+    });
+  });
+
+  it("joins an in-flight flow — one background message, one client exchange, same promise", async () => {
+    let releaseFlow: ((value: unknown) => void) | undefined;
+    const flowGate = new Promise((resolve) => {
+      releaseFlow = resolve;
+    });
+    sendMessageToBackgroundMock.mockImplementation(() => flowGate);
+    googleLoginClientMock.mockResolvedValue({
+      accessToken: "token-1",
+      user: { id: "pp-user-1", email: "u@x.io", name: "U" },
+    });
+
+    const p1 = usePagePocketStore.getState().googleLogin(true);
+    const p2 = usePagePocketStore.getState().googleLogin(true);
+
+    // Same in-flight promise — no second flow was launched.
+    expect(p2).toBe(p1);
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(1);
+
+    releaseFlow!(AUTH_REPLY);
+    await Promise.all([p1, p2]);
+
+    expect(googleLoginClientMock).toHaveBeenCalledTimes(1);
+    expect(usePagePocketStore.getState().isAuthenticated).toBe(true);
+    expect(usePagePocketStore.getState().isAuthLoading).toBe(false);
+  });
+
+  it("a settled flow never blocks the next deliberate attempt", async () => {
+    sendMessageToBackgroundMock.mockResolvedValue(AUTH_REPLY);
+    googleLoginClientMock.mockResolvedValue({
+      accessToken: "token-1",
+      user: { id: "pp-user-1", email: "u@x.io", name: "U" },
+    });
+
+    await usePagePocketStore.getState().googleLogin(true);
+
+    // The first flow settled — a second call must launch a NEW flow.
+    await usePagePocketStore.getState().googleLogin(true);
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(2);
+    expect(googleLoginClientMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed flow clears the guard — the retry launches a new flow and joins get the rejection", async () => {
+    sendMessageToBackgroundMock.mockResolvedValue({
+      googleSignInError: "cancelled",
+    });
+
+    const p1 = usePagePocketStore.getState().googleLogin(true);
+    const p2 = usePagePocketStore.getState().googleLogin(true);
+    await expect(p1).rejects.toBeInstanceOf(GoogleSignInError);
+    await expect(p2).rejects.toBeInstanceOf(GoogleSignInError);
+
+    // Guard cleared after the failure — a retry launches a new flow.
+    sendMessageToBackgroundMock.mockResolvedValue(AUTH_REPLY);
+    googleLoginClientMock.mockResolvedValue({
+      accessToken: "token-2",
+      user: { id: "pp-user-2", email: "u2@x.io", name: "U2" },
+    });
+    await usePagePocketStore.getState().googleLogin(true);
+
+    expect(sendMessageToBackgroundMock).toHaveBeenCalledTimes(2);
+    expect(usePagePocketStore.getState().isAuthenticated).toBe(true);
   });
 });

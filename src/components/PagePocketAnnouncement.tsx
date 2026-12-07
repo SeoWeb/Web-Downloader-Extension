@@ -23,6 +23,12 @@ export function PagePocketAnnouncement() {
   }, []);
 
   const handleGetStarted = () => {
+    // (extension-upgrade-cloud-mode-ux D1 / task 1.6) "Get started" still
+    // enables cloud and leads to the sign-in form — but that form is now
+    // opt-out-able: it has a "Continue without PagePocket" button
+    // (PagePocketAuth), and it only replaces the download form when
+    // isAuthenticated is a KNOWN `false` (see sidepanel/auth-gating.ts).
+    // One click always returns the user to the download form.
     chrome.storage.local.set({ [STORAGE_KEY]: true });
     setCloudStorageEnabled(true);
     setShow(false);

@@ -337,7 +337,6 @@ describe("messageClassForPanelKey", () => {
     "status.failedWithError",
     "status.noDownloadableContent",
     "status.serverError",
-    "status.serverFallbackOffer",
     "status.memoryLimitError",
     "status.networkError",
     "status.cloudNotLinked",

@@ -380,14 +380,12 @@ describe("applyServerModeMessage", () => {
       "status.serverError",
       {
         error: "Connection refused",
-        canFallback: true,
         reason: "server_unavailable",
       },
     );
     expect(next.phase).toBe("failed");
     expect(next.serverError).toEqual({
       error: "Connection refused",
-      canFallback: true,
       reason: "server_unavailable",
     });
   });
@@ -398,7 +396,6 @@ describe("applyServerModeMessage", () => {
       "status.serverError",
       {
         error: "Assembly crashed",
-        canFallback: true,
         reason: "assembly_failed",
       },
     );
@@ -412,12 +409,11 @@ describe("applyServerModeMessage", () => {
       "status.serverError",
       {
         error: "API key rejected",
-        canFallback: false,
         reason: "auth_failed",
       },
     );
     expect(next.phase).toBe("failed");
-    expect(next.serverError?.canFallback).toBe(false);
+    expect(next.serverError?.reason).toBe("auth_failed");
   });
 
   it("should default reason to server_unavailable when missing", () => {
@@ -430,6 +426,27 @@ describe("applyServerModeMessage", () => {
     expect(next.serverError?.reason).toBe("server_unavailable");
   });
 
+  // (extension-upgrade-cloud-mode-ux D2 / task 2.7b) A legacy push that
+  // still carries `canFallback` (pre-update background) renders the same
+  // Retry-only state — the panel ignores unknown payload fields.
+  it("should ignore a legacy canFallback field on status.serverError", () => {
+    const next = applyServerModeMessage(
+      initialServerModeState,
+      "status.serverError",
+      {
+        error: "Connection refused",
+        canFallback: true,
+        fallbackUrl: "https://server.example.com/legacy.zip",
+        reason: "server_unavailable",
+      },
+    );
+    expect(next.phase).toBe("failed");
+    expect(next.serverError).toEqual({
+      error: "Connection refused",
+      reason: "server_unavailable",
+    });
+  });
+
   // -----------------------------------------------------------------------
   // 15.6 — Assembly timeout
   // -----------------------------------------------------------------------
@@ -440,40 +457,30 @@ describe("applyServerModeMessage", () => {
       "status.serverError",
       {
         error: "Assembly took too long",
-        canFallback: true,
         reason: "assembly_timeout",
       },
     );
     expect(next.phase).toBe("timeout");
     expect(next.serverError?.reason).toBe("assembly_timeout");
-    expect(next.serverError?.canFallback).toBe(true);
   });
 
-  it("should transition to timeout on status.serverFallbackOffer with assembly_timeout", () => {
-    const next = applyServerModeMessage(
+  // (extension-upgrade-cloud-mode-ux D2) The status.serverFallbackOffer
+  // case was deleted with the local fallback — the key is now an unknown
+  // message and must not change the state.
+  it("should return unchanged state for the removed status.serverFallbackOffer key", () => {
+    const scraping = applyServerModeMessage(
       initialServerModeState,
+      "status.scraping",
+    );
+    const next = applyServerModeMessage(
+      scraping,
       "status.serverFallbackOffer",
       {
         errorMessage: "Timeout",
         reason: "assembly_timeout",
       },
     );
-    expect(next.phase).toBe("timeout");
-    expect(next.serverError?.canFallback).toBe(true);
-    expect(next.serverError?.error).toBe("Timeout");
-  });
-
-  it("should transition to failed on status.serverFallbackOffer with non-timeout reason", () => {
-    const next = applyServerModeMessage(
-      initialServerModeState,
-      "status.serverFallbackOffer",
-      {
-        errorMessage: "Server error",
-        reason: "server_unavailable",
-      },
-    );
-    expect(next.phase).toBe("failed");
-    expect(next.serverError?.canFallback).toBe(true);
+    expect(next).toEqual(scraping);
   });
 
   // -----------------------------------------------------------------------
@@ -511,7 +518,6 @@ describe("applyServerModeMessage", () => {
     );
     const s2 = applyServerModeMessage(s1, "status.serverError", {
       error: "Connection refused",
-      canFallback: true,
       reason: "server_unavailable",
     });
     expect(s2.phase).toBe("failed");
@@ -525,7 +531,6 @@ describe("applyServerModeMessage", () => {
     ]);
     const s2 = applyServerModeMessage(s1, "status.serverError", {
       error: "35 minute timeout",
-      canFallback: true,
       reason: "assembly_timeout",
     });
     expect(s2.phase).toBe("timeout");

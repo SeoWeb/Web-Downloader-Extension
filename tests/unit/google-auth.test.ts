@@ -13,6 +13,7 @@ import {
   GOOGLE_AUTH_FLOW_KEY,
   GOOGLE_AUTH_FLOW_TTL_MS,
   GoogleSignInError,
+  clearPendingFlow,
   deriveCodeChallenge,
   extractCodeFromRedirect,
   generateCodeVerifier,
@@ -32,7 +33,11 @@ const sessionStore: Record<string, unknown> = {};
 if (typeof globalThis.chrome?.storage === "object") {
   (globalThis.chrome.storage as Record<string, unknown>).session = {
     _store: sessionStore,
-    get: async (keys: string | string[]) => {
+    get: async (keys: string | string[] | null) => {
+      // get(null) returns EVERY entry — the D8 sweep relies on it.
+      if (keys === null) {
+        return { ...sessionStore };
+      }
       const keyArr = Array.isArray(keys) ? keys : [keys];
       const result: Record<string, unknown> = {};
       for (const k of keyArr) {
@@ -241,53 +246,131 @@ describe("state comparison", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Pending-flow TTL
+// Pending-flow persistence (per-state keys, D8 / tasks 9.1–9.3)
 // ---------------------------------------------------------------------------
 
-describe("pending flow TTL", () => {
+const flowKeyOf = (state: string) => `${GOOGLE_AUTH_FLOW_KEY}:${state}`;
+
+function makeFlow(state: string, createdAt: number = Date.now()) {
+  return {
+    verifier: `verifier-for-${state}`,
+    state,
+    redirectUri: `https://${EXTENSION_ID}.chromiumapp.org/`,
+    createdAt,
+  };
+}
+
+describe("pending flow persistence (per-state keys)", () => {
   beforeEach(() => {
     Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
   });
 
-  it("returns a fresh pending flow intact", async () => {
-    await savePendingFlow({
-      verifier: "v".repeat(86),
-      state: "s".repeat(43),
-      redirectUri: `https://${EXTENSION_ID}.chromiumapp.org/`,
-      createdAt: Date.now(),
-    });
+  it("returns a fresh pending flow intact under its own state key", async () => {
+    const state = "s".repeat(43);
+    await savePendingFlow(makeFlow(state));
 
-    const flow = await loadPendingFlow();
+    const flow = await loadPendingFlow(state);
     expect(flow).not.toBeNull();
-    expect(flow?.state).toBe("s".repeat(43));
-    expect(sessionStore[GOOGLE_AUTH_FLOW_KEY]).toBeDefined();
+    expect(flow?.state).toBe(state);
+    expect(flow?.verifier).toBe(`verifier-for-${state}`);
+    expect(sessionStore[flowKeyOf(state)]).toBeDefined();
+    // The old shared base key must stay unused — per-state keys only (D8).
+    expect(sessionStore[GOOGLE_AUTH_FLOW_KEY]).toBeUndefined();
   });
 
   it("rejects and clears a flow past the TTL", async () => {
-    await savePendingFlow({
-      verifier: "stale-verifier",
-      state: "stale-state",
-      redirectUri: `https://${EXTENSION_ID}.chromiumapp.org/`,
-      createdAt: Date.now() - GOOGLE_AUTH_FLOW_TTL_MS - 1_000,
-    });
+    const state = "stale-state";
+    await savePendingFlow(
+      makeFlow(state, Date.now() - GOOGLE_AUTH_FLOW_TTL_MS - 1_000),
+    );
 
-    const flow = await loadPendingFlow();
+    const flow = await loadPendingFlow(state);
     expect(flow).toBeNull();
-    expect(sessionStore[GOOGLE_AUTH_FLOW_KEY]).toBeUndefined();
+    expect(sessionStore[flowKeyOf(state)]).toBeUndefined();
   });
 
   it("rejects a flow with a malformed createdAt", async () => {
-    sessionStore[GOOGLE_AUTH_FLOW_KEY] = {
+    const state = "malformed";
+    sessionStore[flowKeyOf(state)] = {
       verifier: "v",
-      state: "s",
+      state,
       redirectUri: `https://${EXTENSION_ID}.chromiumapp.org/`,
     };
-    expect(await loadPendingFlow()).toBeNull();
-    expect(sessionStore[GOOGLE_AUTH_FLOW_KEY]).toBeUndefined();
+    expect(await loadPendingFlow(state)).toBeNull();
+    expect(sessionStore[flowKeyOf(state)]).toBeUndefined();
   });
 
-  it("returns null when no flow is stored", async () => {
-    expect(await loadPendingFlow()).toBeNull();
+  it("returns null when no flow is stored for the state", async () => {
+    expect(await loadPendingFlow("missing-state")).toBeNull();
+  });
+});
+
+describe("concurrent pending flows (D8 / tasks 9.1–9.3)", () => {
+  beforeEach(() => {
+    Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
+  });
+
+  it("two overlapping flows both validate against their own state", async () => {
+    const stateA = "a".repeat(43);
+    const stateB = "b".repeat(43);
+    await savePendingFlow(makeFlow(stateA));
+    await savePendingFlow(makeFlow(stateB));
+
+    // Neither save overwrote the other — each state resolves to its own
+    // verifier, and both records survive.
+    const flowA = await loadPendingFlow(stateA);
+    const flowB = await loadPendingFlow(stateB);
+    expect(flowA?.verifier).toBe(`verifier-for-${stateA}`);
+    expect(flowB?.verifier).toBe(`verifier-for-${stateB}`);
+    expect(sessionStore[flowKeyOf(stateA)]).toBeDefined();
+    expect(sessionStore[flowKeyOf(stateB)]).toBeDefined();
+  });
+
+  it("clearing flow A leaves flow B intact", async () => {
+    const stateA = "a".repeat(43);
+    const stateB = "b".repeat(43);
+    await savePendingFlow(makeFlow(stateA));
+    await savePendingFlow(makeFlow(stateB));
+
+    await clearPendingFlow(stateA);
+
+    expect(await loadPendingFlow(stateA)).toBeNull();
+    const flowB = await loadPendingFlow(stateB);
+    expect(flowB?.state).toBe(stateB);
+    expect(flowB?.verifier).toBe(`verifier-for-${stateB}`);
+  });
+
+  it("a flow started after another sweeps the TTL-expired entry", async () => {
+    const staleState = "stale".repeat(11); // 55 chars
+    sessionStore[flowKeyOf(staleState)] = makeFlow(
+      staleState,
+      Date.now() - GOOGLE_AUTH_FLOW_TTL_MS - 1_000,
+    );
+
+    const freshState = "f".repeat(43);
+    await savePendingFlow(makeFlow(freshState));
+
+    // The expired record is gone, the fresh one is present.
+    expect(sessionStore[flowKeyOf(staleState)]).toBeUndefined();
+    expect(sessionStore[flowKeyOf(freshState)]).toBeDefined();
+
+    // A FRESH concurrent flow is not swept — only TTL-expired entries go.
+    const youngState = "y".repeat(43);
+    await savePendingFlow(makeFlow(youngState));
+    expect(sessionStore[flowKeyOf(youngState)]).toBeDefined();
+    expect(await loadPendingFlow(freshState)).not.toBeNull();
+  });
+
+  it("the sweep removes malformed flow entries but never foreign keys", async () => {
+    sessionStore[flowKeyOf("broken")] = { verifier: "no-created-at" };
+    sessionStore["pagepocket_token_vault"] = { secret: "keep-me" };
+
+    await savePendingFlow(makeFlow("f".repeat(43)));
+
+    expect(sessionStore[flowKeyOf("broken")]).toBeUndefined();
+    expect(sessionStore["pagepocket_token_vault"]).toEqual({
+      secret: "keep-me",
+    });
   });
 });
 

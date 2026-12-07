@@ -12,10 +12,12 @@
  *   extension ID is pinned by the manifest `key`, and chrome.runtime.id IS
  *   that pinned ID — no need to re-derive it from the key at runtime.
  * - The pending flow (verifier + state) is persisted in
- *   chrome.storage.session with a 10-minute TTL: if the service worker is
- *   killed while the Google window is open, the redirect is still
- *   validated against the stored state/verifier instead of stranding the
- *   user (design D4).
+ *   chrome.storage.session under a PER-STATE key
+ *   `pagepocket_google_auth_flow:<state>` (extension-upgrade-cloud-mode-ux
+ *   D8) with a 10-minute TTL: concurrent sign-in flows can no longer
+ *   overwrite each other, and if the service worker is killed while the
+ *   Google window is open, the redirect is still validated against the
+ *   stored state/verifier instead of stranding the user (design D4).
  * - Provider errors and popup closes are mapped to typed, user-safe
  *   GoogleSignInError codes — no raw Google error strings reach the UI.
  */
@@ -85,8 +87,16 @@ const GOOGLE_AUTHORIZATION_ENDPOINT =
   "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_AUTH_SCOPE = "openid email profile";
 
-/** chrome.storage.session key for the pending PKCE flow (design D4). */
+/** Base chrome.storage.session key for pending PKCE flows (design D4). */
 export const GOOGLE_AUTH_FLOW_KEY = "pagepocket_google_auth_flow";
+
+/**
+ * One pending flow lives under `${GOOGLE_AUTH_FLOW_KEY}:${state}` so
+ * concurrent sign-in attempts keep their own records (D8 / task 9.1).
+ */
+function flowStorageKey(state: string): string {
+  return `${GOOGLE_AUTH_FLOW_KEY}:${state}`;
+}
 
 /** A pending flow older than this is rejected and cleared. */
 export const GOOGLE_AUTH_FLOW_TTL_MS = 10 * 60_000;
@@ -198,34 +208,75 @@ export function extractCodeFromRedirect(
 }
 
 // ---------------------------------------------------------------------------
-// Pending-flow persistence (chrome.storage.session, TTL-guarded)
+// Pending-flow persistence (chrome.storage.session, keyed by state, TTL-guarded)
 // ---------------------------------------------------------------------------
 
-/** Persist the pending PKCE flow (exported for tests + reuse). */
-export async function savePendingFlow(flow: PendingGoogleFlow): Promise<void> {
+/**
+ * Remove `pagepocket_google_auth_flow:*` entries older than the TTL (D8 /
+ * task 9.1). Runs when a new flow starts so abandoned windows (a service
+ * worker killed mid-flow that was never finished) can't accumulate stale
+ * verifiers. Filters strictly by our key prefix — foreign session-storage
+ * keys are never read into a decision nor removed.
+ */
+async function sweepExpiredFlows(): Promise<void> {
   try {
     if (!chrome?.storage?.session) return;
-    await chrome.storage.session.set({ [GOOGLE_AUTH_FLOW_KEY]: flow });
+    const all = (await chrome.storage.session.get(null)) as Record<
+      string,
+      unknown
+    >;
+    const prefix = `${GOOGLE_AUTH_FLOW_KEY}:`;
+    const expired = Object.keys(all).filter((key) => {
+      if (!key.startsWith(prefix)) return false;
+      const flow = all[key] as PendingGoogleFlow | undefined;
+      return (
+        !flow ||
+        typeof flow.createdAt !== "number" ||
+        Date.now() - flow.createdAt > GOOGLE_AUTH_FLOW_TTL_MS
+      );
+    });
+    if (expired.length > 0) {
+      await chrome.storage.session.remove(expired);
+    }
+  } catch {
+    // Non-critical — loadPendingFlow's TTL check still guards every read
+  }
+}
+
+/**
+ * Persist the pending PKCE flow under its state key (exported for tests +
+ * reuse). Sweeps TTL-expired flows first — this is the "a new flow starts"
+ * hook from D8.
+ */
+export async function savePendingFlow(flow: PendingGoogleFlow): Promise<void> {
+  try {
+    await sweepExpiredFlows();
+    if (!chrome?.storage?.session) return;
+    await chrome.storage.session.set({ [flowStorageKey(flow.state)]: flow });
   } catch {
     // Non-critical — the flow continues from the in-flight closure
   }
 }
 
 /**
- * Read the pending flow, rejecting (and clearing) entries older than the
- * TTL so a killed service worker mid-flow can't strand a stale verifier.
+ * Read the pending flow recorded for `state`, rejecting (and clearing) the
+ * entry when it is older than the TTL so a killed service worker mid-flow
+ * can't strand a stale verifier.
  */
-export async function loadPendingFlow(): Promise<PendingGoogleFlow | null> {
+export async function loadPendingFlow(
+  state: string,
+): Promise<PendingGoogleFlow | null> {
   try {
     if (!chrome?.storage?.session) return null;
-    const result = await chrome.storage.session.get(GOOGLE_AUTH_FLOW_KEY);
-    const flow = result[GOOGLE_AUTH_FLOW_KEY] as PendingGoogleFlow | undefined;
+    const key = flowStorageKey(state);
+    const result = await chrome.storage.session.get(key);
+    const flow = result[key] as PendingGoogleFlow | undefined;
     if (
       !flow ||
       typeof flow.createdAt !== "number" ||
       Date.now() - flow.createdAt > GOOGLE_AUTH_FLOW_TTL_MS
     ) {
-      await clearPendingFlow();
+      await clearPendingFlow(state);
       return null;
     }
     return flow;
@@ -234,12 +285,13 @@ export async function loadPendingFlow(): Promise<PendingGoogleFlow | null> {
   }
 }
 
-export async function clearPendingFlow(): Promise<void> {
+/** Clear the pending flow recorded for `state` (exported for tests + reuse). */
+export async function clearPendingFlow(state: string): Promise<void> {
   try {
     if (!chrome?.storage?.session) return;
-    await chrome.storage.session.remove(GOOGLE_AUTH_FLOW_KEY);
+    await chrome.storage.session.remove(flowStorageKey(state));
   } catch {
-    // Non-critical — the TTL covers anything left behind
+    // Non-critical — the sweep covers anything left behind
   }
 }
 
@@ -296,10 +348,31 @@ export async function launchGoogleSignIn(): Promise<GoogleAuthCode> {
       interactive: true,
     });
 
-    // Validate against the STORED flow (not the local closure) so a
-    // service worker restart mid-flow still works; a TTL-expired or
-    // missing entry surfaces as stale_flow instead of a stranded window.
-    const flow = await loadPendingFlow();
+    // Read the state from the redirect URL BEFORE the pending-flow lookup
+    // (D8 / task 9.1): with per-state keys, the redirect's state picks which
+    // stored record validates it. Error semantics mirror the old
+    // extractCodeFromRedirect ordering — no redirect at all is "cancelled",
+    // an unparseable one is "failed", a missing state param is a
+    // state_mismatch.
+    if (!redirectUrl) {
+      // No redirect at all — the user closed the window.
+      throw new GoogleSignInError("cancelled");
+    }
+    let redirectState: string | null;
+    try {
+      redirectState = new URL(redirectUrl).searchParams.get("state");
+    } catch {
+      throw new GoogleSignInError("failed");
+    }
+    if (!redirectState) {
+      throw new GoogleSignInError("state_mismatch");
+    }
+
+    // Validate against the STORED flow for THIS redirect's state (not the
+    // local closure) so a service worker restart mid-flow still works; a
+    // TTL-expired or missing entry surfaces as stale_flow instead of a
+    // stranded window.
+    const flow = await loadPendingFlow(redirectState);
     if (!flow) {
       throw new GoogleSignInError("stale_flow");
     }
@@ -310,10 +383,15 @@ export async function launchGoogleSignIn(): Promise<GoogleAuthCode> {
       flow.state,
     );
 
-    await clearPendingFlow();
+    // Clear exactly the record this redirect consumed — a concurrent flow's
+    // per-state key is never touched (D8).
+    await clearPendingFlow(flow.state);
     return { code, codeVerifier: flow.verifier, redirectUri: flow.redirectUri };
   } catch (err) {
-    await clearPendingFlow();
+    // Clear only THIS flow's own key: the closure's state. A concurrent
+    // flow keeps its record (D8); the sweep + TTL cover anything else left
+    // behind.
+    await clearPendingFlow(state);
     if (err instanceof GoogleSignInError) {
       throw err;
     }

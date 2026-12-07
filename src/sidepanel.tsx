@@ -17,11 +17,6 @@ import { useMessageListener } from "./sidepanel/hooks/useMessageListener"; // Ad
 import { useScrapingDownloader } from "./sidepanel/hooks/useScrapingDownloader"; // Added hook import
 
 import { sendMessageToBackground } from "./client/message";
-import {
-  assertSecureBaseUrl,
-  serverClient,
-  upgradeInsecureServerUrl,
-} from "./background/server-client";
 import type {
   DownloadLiveEvidence,
   DownloadLiveSnapshot,
@@ -52,8 +47,19 @@ import {
   type WatchdogLivenessProbe,
 } from "./sidepanel/utils/downloadWatchdog";
 import { usePagePocket } from "./hooks/usePagePocket";
+import { usePagePocketStore } from "./stores/pagepocketStore";
+import {
+  awaitAuthResolution,
+  shouldShowAuthForm,
+} from "./sidepanel/auth-gating";
 import { CloudUploadState } from "./components/CloudUploadStatus";
 import { PagePocketAnnouncement } from "./components/PagePocketAnnouncement";
+import {
+  ServerProcessingNotice,
+  type ServerNoticeVisibility,
+} from "./components/ServerProcessingNotice";
+import { useServerHealth } from "./sidepanel/hooks/useServerHealth";
+import { ServiceUnreachableBanner } from "./sidepanel/components/ServiceUnreachableBanner";
 import {
   DownloadReport,
   initialDownloadReport,
@@ -160,7 +166,23 @@ export default function SidePanel() {
     initialDownloadReport,
   );
   // PagePocket auth/cloud state
-  const { cloudStorageEnabled, isAuthenticated } = usePagePocket();
+  const { cloudStorageEnabled, isAuthenticated, authUnreachable } =
+    usePagePocket();
+  // (extension-upgrade-cloud-mode-ux D3 / task 3.3) One advisory
+  // SERVER_HEALTH_CHECK probe on panel open: configured:false replaces the
+  // form with the not-configured state; a failed probe shows a
+  // non-blocking banner while Download stays enabled.
+  const {
+    configured: serviceConfigured,
+    unreachable: serviceUnreachable,
+    recheck: recheckServerHealth,
+  } = useServerHealth();
+  // (extension-upgrade-cloud-mode-ux D4 / tasks 4.1 + 4.4) The server-
+  // processing disclosure renders before the announcement and SUPPRESSES
+  // it until acknowledged: the announcement mounts only once the notice
+  // reports "hidden" (i.e. acked or nothing to show).
+  const [noticeVisibility, setNoticeVisibility] =
+    useState<ServerNoticeVisibility>("pending");
   // downloadResponse and scrollAttempts are now managed by useScrapingDownloader hook
   const [downloadOptions, setDownloadOptions] = useState<{
     downloadHTML: boolean;
@@ -1124,6 +1146,31 @@ export default function SidePanel() {
       phase: "scraping",
       isSingleFile: options.singleFile,
     }));
+
+    // (extension-upgrade-cloud-mode-ux D1 / task 1.5) Cloud ON + auth still
+    // unresolved (`undefined`): await the in-flight auth init for up to 5 s
+    // before the background resolves the cloud credential. If the state is
+    // still unknown at the deadline, proceed WITHOUT cloud and tell the
+    // user the page was not saved to PagePocket. Store state is read fresh
+    // via getState() — everything before this point may have changed it,
+    // and the closure would be stale after the await below.
+    const ppState = usePagePocketStore.getState();
+    if (ppState.cloudStorageEnabled && ppState.isAuthenticated === undefined) {
+      await awaitAuthResolution(ppState.authInitPromise);
+      const resolved = usePagePocketStore.getState();
+      if (resolved.isAuthenticated === undefined) {
+        // Still unknown at the deadline (or no init left to await) — the
+        // download runs as a non-cloud (server ZIP) download. Note: a
+        // resolve landing between the deadline and the background's own
+        // credential read can still bind cloud; the background decides by
+        // the storage state at session-creation time.
+        setMessages((prev) => [
+          ...prev,
+          { key: "status.notSavedToPagepocket" },
+        ]);
+      }
+    }
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Keep dependencies minimal
 
@@ -1251,7 +1298,18 @@ export default function SidePanel() {
 
   return (
     <div className="p-6">
-      <PagePocketAnnouncement />
+      {/* (D3) Advisory unreachable banner — non-blocking, Download stays
+          enabled; a failed download surfaces the D2 error state instead. */}
+      {serviceUnreachable && (
+        <ServiceUnreachableBanner onRetry={() => void recheckServerHealth()} />
+      )}
+      {/* (extension-upgrade-cloud-mode-ux D4 / tasks 4.1 + 7.4) The
+          disclosure renders FIRST; the announcement stays suppressed while
+          the notice is pending or visible. The retired download-links line
+          appears inside the notice, or as a standalone one-time banner
+          once the notice was already acknowledged. */}
+      <ServerProcessingNotice onVisibilityChange={setNoticeVisibility} />
+      {noticeVisibility === "hidden" && <PagePocketAnnouncement />}
       <MainContent
         messages={messages}
         tabId={tabId}
@@ -1261,10 +1319,21 @@ export default function SidePanel() {
         downloadResponse={downloadResponse}
         onClickStartDownload={onClickStartDownload}
         tabUrl={tabUrl}
-        // Don't interrupt a running download with the auth form
-        showAuthForm={cloudStorageEnabled && !isAuthenticated && !isScraping}
+        // (extension-upgrade-cloud-mode-ux D1 / task 1.1) The auth form is
+        // opt-out-able and gated on a KNOWN `false` — never while the
+        // initial auth check is unresolved (`undefined`), and never while
+        // PagePocket is unreachable (authUnreachable → amber banner in the
+        // Filter instead). See sidepanel/auth-gating.ts.
+        showAuthForm={shouldShowAuthForm({
+          cloudStorageEnabled,
+          isAuthenticated,
+          isScraping,
+          authUnreachable,
+        })}
         // (5.1) Hide the form on pages that cannot be downloaded
         tabSupported={tabSupported}
+        // (D3) Unconfigured server URL — Download unavailable.
+        serviceNotConfigured={serviceConfigured === false}
       />
       <DownloadStatus
         tabId={tabId}
@@ -1313,65 +1382,8 @@ export default function SidePanel() {
             });
           }
         }}
-        // (5.2) Local fallback action — design D14: reuse the server ZIP URL
-        // when one exists (fast path), otherwise trigger the server-side
-        // assemble-and-redirect for the partially-uploaded session.
-        onDownloadLocally={async () => {
-          if (serverModeState.serverDownloadUrl) {
-            const { loadFilterOptions } =
-              await import("./common/storage/filterStorage");
-            const opts = await loadFilterOptions();
-            chrome.downloads.download({
-              url: serverModeState.serverDownloadUrl,
-              saveAs: opts.alwaysAskWhereToSave ?? true,
-            });
-            return;
-          }
-          try {
-            await sendMessageToBackground(
-              messageActions.SERVER_FINALIZE_SESSION,
-              { tabId },
-            );
-            // Bounded poll until the assembled ZIP is ready.
-            for (let attempt = 0; attempt < 60; attempt++) {
-              await new Promise((resolve) => setTimeout(resolve, 2000));
-              const status = await sendMessageToBackground(
-                messageActions.SERVER_SESSION_STATUS,
-                { tabId },
-              );
-              const session = status?.result;
-              if (session?.status === "ready" && session.download_url) {
-                const { loadFilterOptions } =
-                  await import("./common/storage/filterStorage");
-                const opts = await loadFilterOptions();
-                // Self-heal a same-host http:// scheme (TLS-terminating
-                // proxy misconfig — see upgradeInsecureServerUrl), then
-                // enforce transport security: this path bypasses the
-                // background's triggerServerDownload validation (D11 /
-                // task 7.4), and an unvalidated plain-http URL would
-                // silently hit Chrome's mixed-content download block.
-                const downloadUrl = upgradeInsecureServerUrl(
-                  session.download_url,
-                  serverClient.baseUrl,
-                );
-                assertSecureBaseUrl(downloadUrl, "Download URL");
-                chrome.downloads.download({
-                  url: downloadUrl,
-                  saveAs: opts.alwaysAskWhereToSave ?? true,
-                });
-                return;
-              }
-              if (
-                session?.status === "failed" ||
-                session?.status === "expired"
-              ) {
-                return;
-              }
-            }
-          } catch {
-            // Assemble-and-redirect unavailable — the failure card stays.
-          }
-        }}
+        // (extension-upgrade-cloud-mode-ux D2) The local-fallback action was
+        // removed — a failed download shows the Retry-only error state.
         interruptData={interruptData}
         // (multipage-download-fixes 5.6) Paused card — held or parked.
         pausedDownload={pausedDownload}

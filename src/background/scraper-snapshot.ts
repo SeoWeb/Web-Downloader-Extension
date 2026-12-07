@@ -20,6 +20,8 @@
  * clamped to ≤ 500.)
  */
 
+import { logger } from "../common/logger";
+
 export const SCRAPER_SNAPSHOT_KEY_PREFIX = "linkedScraperSnapshot";
 
 /** Hard cap on queued URLs persisted in one snapshot (internal + external). */
@@ -119,7 +121,7 @@ export async function writeScraperSnapshot(
   await chrome.storage?.session?.set({
     [snapshotKey(snapshot.serverSessionId)]: snapshot,
   });
-  console.log(
+  logger.debug(
     `[ScraperSnapshot] Written: session=${snapshot.serverSessionId} ` +
       `internal=${snapshot.internalQueue.length} external=${snapshot.externalQueue.length} ` +
       `visited=${snapshot.visitedUrls.length}` +
@@ -171,7 +173,7 @@ export async function clearScraperSnapshot(
   if (!chrome.storage?.session) return;
   if (serverSessionId) {
     await chrome.storage.session.remove([snapshotKey(serverSessionId)]);
-    console.log(`[ScraperSnapshot] Cleared (session=${serverSessionId})`);
+    logger.debug(`[ScraperSnapshot] Cleared (session=${serverSessionId})`);
     return;
   }
   if (options?.all !== true) {
@@ -186,7 +188,7 @@ export async function clearScraperSnapshot(
   if (keys.length > 0) {
     await chrome.storage.session.remove(keys);
   }
-  console.log(`[ScraperSnapshot] Cleared (${keys.length} key(s))`);
+  logger.debug(`[ScraperSnapshot] Cleared (${keys.length} key(s))`);
 }
 
 async function readScraperSnapshotByKey(

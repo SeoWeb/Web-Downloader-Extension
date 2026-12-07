@@ -8,6 +8,7 @@ import { ScrollingResponse } from "../hooks/useScrapingDownloader";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { PagePocketAuth } from "../../components/PagePocketAuth";
 import { UnsupportedPage } from "./UnsupportedPage";
+import { ServiceNotConfigured } from "./ServiceNotConfigured";
 
 const Filter = React.lazy(() => import("../../components/Filter"));
 
@@ -23,6 +24,12 @@ interface MainContentProps {
   showAuthForm?: boolean;
   /** (5.1) False when the active tab cannot be downloaded — hides the form. */
   tabSupported?: boolean;
+  /**
+   * (extension-upgrade-cloud-mode-ux D3) True when the background reports
+   * an unconfigured server URL — the download form is replaced by the
+   * not-configured state (Download unavailable).
+   */
+  serviceNotConfigured?: boolean;
 }
 
 export function MainContent({
@@ -36,6 +43,7 @@ export function MainContent({
   tabUrl,
   showAuthForm,
   tabSupported = true,
+  serviceNotConfigured = false,
 }: MainContentProps) {
   const { t } = useTranslation();
   return (
@@ -59,6 +67,9 @@ export function MainContent({
             ) : !tabSupported ? (
               // (5.1) Unsupported page — friendly state instead of the form.
               <UnsupportedPage />
+            ) : serviceNotConfigured ? (
+              // (D3) No server URL configured — Download is unavailable.
+              <ServiceNotConfigured />
             ) : (
               <ErrorBoundary name="Filter">
                 <React.Suspense

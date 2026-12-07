@@ -42,6 +42,34 @@ export type MessageAction =
   // panel, and the background owns all chrome.* plumbing.
   | "GOOGLE_SIGN_IN";
 
+/**
+ * (extension-upgrade-cloud-mode-ux D7 / task 8.2) Actions that mutate
+ * download, server-session or identity state. The central sender guard in
+ * `listenMessage` (src/common/chrome.ts) accepts these ONLY from senders
+ * inside this extension's own pages — `sender.url` must start with
+ * `chrome.runtime.getURL("")`. Messages pushed by the service worker itself
+ * carry no `sender.url`, so they may only ever carry non-privileged status
+ * actions (PANEL_MESSAGE, DOWNLOAD_*, PAGEPOCKET_UPLOAD_*), never these.
+ *
+ * Kept as a Set so actions can be appended as they appear: the
+ * token-acquisition action from `extension-auth-and-queue-reliability`
+ * belongs here once that change lands.
+ */
+export const PRIVILEGED_ACTIONS: ReadonlySet<MessageAction> =
+  new Set<MessageAction>([
+    "SERVER_DELETE_SESSION",
+    "GOOGLE_SIGN_IN",
+    "RESUME_SERVER_DOWNLOAD",
+    "START_DOWNLOAD",
+    "SERVER_CREATE_SESSION",
+    "SERVER_FINALIZE_SESSION",
+    "SERVER_UPLOAD_HTML_CHUNK",
+    "SERVER_UPLOAD_RESOURCE",
+    "SERVER_UPLOAD_CONTENT",
+    "SCRAPER_RESUME_FROM_PARK",
+    "DISMISS_INTERRUPTED_DOWNLOAD",
+  ]);
+
 export const messageActions: Record<MessageAction, MessageAction> = {
   PANEL_MESSAGE: "PANEL_MESSAGE",
   START_SCROLL: "START_SCROLL",

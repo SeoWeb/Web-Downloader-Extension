@@ -7,12 +7,14 @@ export function usePagePocket() {
     isAuthenticated,
     authUser,
     isAuthLoading,
+    authUnreachable,
     setCloudStorageEnabled,
     login,
     register,
     googleLogin,
     logout,
     initializeFromStorage,
+    retryAuthInit,
   } = usePagePocketStore();
 
   const isInitialized = usePagePocketStore(
@@ -28,11 +30,13 @@ export function usePagePocket() {
     isAuthenticated,
     authUser,
     isAuthLoading,
+    authUnreachable,
     isInitialized,
     setCloudStorageEnabled,
     login,
     register,
     googleLogin,
     logout,
+    retryAuthInit,
   };
 }

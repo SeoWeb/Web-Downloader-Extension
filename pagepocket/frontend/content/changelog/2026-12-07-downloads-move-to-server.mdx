@@ -1,0 +1,22 @@
+export const meta = {
+  title: "Downloads move to the PagePocket server",
+  date: "2026-12-07",
+}
+
+Version 5.1 of the browser extension changes how downloads work, in four
+ways worth knowing about:
+
+- **Pages are processed on the PagePocket server.** When you start a
+  download, the page and its assets are sent to PagePocket's server,
+  which assembles the finished archive and hands it back to you. The old
+  fully-offline download mode is gone — an internet connection is now
+  required for every download.
+- **Chrome 116 or newer is required.** The extension now relies on
+  browser features introduced in Chrome 116, so older Chrome versions
+  can no longer install or update it.
+- **The simple "Download linked pages" option has been retired.** To
+  save a page together with the pages it links to, use **Download full
+  website** — it covers the same job with a more complete result.
+- **A PagePocket account is optional.** Every download still produces a
+  ZIP archive you keep on your computer; signing in to PagePocket only
+  adds cloud saving, collections and sharing on top.

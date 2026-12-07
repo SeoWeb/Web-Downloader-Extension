@@ -192,15 +192,12 @@
       "assemblyPhaseConverting": "URL konvertavimas",
       "assemblyPhaseZipping": "ZIP sukūrimas",
       "assemblyPhaseInlining": "Išteklių įterpimas",
-      "serverFallbackOffer": "Serverio problema: {{reason}}",
       "serverError": "Serverio klaida: {{error}}",
       "serverUnavailable": "Serveris nepasiekiamas",
       "assemblyTimeout": "Surinkimo laikas baigėsi",
       "assemblyFailed": "Surinkimas nepavyko",
       "authFailed": "Autentifikacija nepavyko",
       "retryServer": "Bandyti dar kartą",
-      "downloadLocally": "Atsisiųsti vietoje",
-      "localFallbackWarning": "Grįžtant į vietinį režimą reikia iš naujo nuskaityti puslapį nuo pradžių. Tęsti?",
       "downloadFromServer": "Atsisiųsti iš serverio",
       "serverDownloadUrl": "Serverio atsisiuntimo URL",
       "copyUrl": "Kopijuoti URL",
@@ -266,7 +263,11 @@
       "pausedMessage": "The download is paused. Resume to continue scraping, or stop to keep what was captured.",
       "pausedResumeFailed": "Couldn't resume the paused download — you can stop to deliver the partial archive, or start a new download.",
       "assemblyPhaseMerging_html_text": "Preparing text conversion (merging captured HTML)",
-      "sessionFullPagesCaptured": "Session size limit reached — {{captured}} of {{total}} pages were captured."
+      "sessionFullPagesCaptured": "Session size limit reached — {{captured}} of {{total}} pages were captured.",
+      "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
+      "serviceNotConfigured": "Download service not configured",
+      "serviceUnreachable": "Download service unreachable",
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
     },
     "permissions": {
       "storage": {
@@ -385,7 +386,9 @@
       "step3Title": "Download the page",
       "step3Description": "Press \"Start download\" and get a ZIP archive you can open offline.",
       "cta": "Open the side panel",
-      "ctaHint": "Tip: you can also right-click the extension icon and choose \"Open side panel\"."
+      "ctaHint": "Tip: you can also right-click the extension icon and choose \"Open side panel\".",
+      "serverProcessing": "When you download pages, they are processed on the PagePocket server to build your archive.",
+      "privacyPolicy": "Privacy policy"
     },
     "sessionDelete": {
       "deleteButton": "Delete server copy",
@@ -396,6 +399,26 @@
       "cancel": "Cancel",
       "deleted": "Server copy deleted.",
       "deleteFailed": "Delete failed: {{error}}"
+    },
+    "pagepocketAuth": {
+      "continueWithout": "Continue without PagePocket"
+    },
+    "pagepocketToggle": {
+      "checkingSignIn": "Checking sign-in…",
+      "unreachableBanner": "PagePocket is unreachable — downloads will be saved as ZIP only",
+      "retryAuth": "Retry"
+    },
+    "serverNotice": {
+      "kicker": "Please note",
+      "title": "How your download is processed",
+      "bodyUpload": "When you download a page, its HTML, images, styles and documents are uploaded to {{host}} to build your archive.",
+      "bodyCookies": "Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included.",
+      "bodyRetention": "Your ZIP and session data are deleted from the server once your download completes, or after 24 hours if the download never starts or finishes.",
+      "privacyLink": "The privacy policy has more detail.",
+      "gotIt": "Got it",
+      "hostFallback": "the PagePocket server",
+      "legacyDownloadLinks": "The 'Download linked pages' option was retired — use 'Download full website' instead.",
+      "dismiss": "Dismiss"
     }
   }
 }

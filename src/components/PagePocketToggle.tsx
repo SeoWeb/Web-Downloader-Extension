@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Checkbox } from "./Checkbox";
 import { CheckedState } from "@radix-ui/react-checkbox";
-import { Cloud, LogOut } from "lucide-react";
+import { Cloud, LogOut, Loader2 } from "lucide-react";
 import cn from "classnames";
 import { IS_PAGEPOCKET_AVAILABLE } from "../common/pagepocket-mode";
 import { usePagePocket } from "../hooks/usePagePocket";
@@ -47,7 +47,15 @@ export function PagePocketToggle() {
             "mt-2 pt-2 border-t border-indigo-200 flex items-center justify-between text-xs",
           )}
         >
-          {isAuthenticated && authUser ? (
+          {/* (extension-upgrade-cloud-mode-ux D1 / task 1.4) While the
+              initial auth check has not finished, the state is UNKNOWN —
+              show an in-progress status instead of "login required". */}
+          {isAuthenticated === undefined ? (
+            <span className="text-slate-500 flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              {t("pagepocketToggle.checkingSignIn")}
+            </span>
+          ) : isAuthenticated && authUser ? (
             <span className="text-green-700 flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-green-500 inline-block" />
               {t("filter.cloudLoggedInAs", { email: authUser.email })}

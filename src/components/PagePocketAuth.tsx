@@ -36,7 +36,13 @@ function GoogleIcon() {
 
 export function PagePocketAuth() {
   const { t } = useTranslation();
-  const { login, register, googleLogin, isAuthLoading } = usePagePocket();
+  const {
+    login,
+    register,
+    googleLogin,
+    isAuthLoading,
+    setCloudStorageEnabled,
+  } = usePagePocket();
 
   const [tab, setTab] = useState<AuthTab>("login");
   const [email, setEmail] = useState("");
@@ -254,6 +260,17 @@ export function PagePocketAuth() {
           {tab === "login" ? t("filter.cloudRegister") : t("filter.cloudLogin")}
         </button>
       </p>
+
+      {/* (extension-upgrade-cloud-mode-ux D1 / task 1.3) The auth form is
+          opt-out-able: leaving it turns the cloud toggle off so the
+          download form returns — signing in is never a lockout. */}
+      <button
+        type="button"
+        onClick={() => setCloudStorageEnabled(false)}
+        className="w-full py-2.5 text-sm font-medium text-slate-600 rounded-lg border border-slate-200 hover:bg-slate-50 hover:text-slate-800 transition-colors cursor-pointer"
+      >
+        {t("pagepocketAuth.continueWithout")}
+      </button>
     </div>
   );
 }

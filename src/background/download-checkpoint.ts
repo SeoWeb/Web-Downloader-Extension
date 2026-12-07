@@ -13,6 +13,8 @@
  * metadata manifests are stored — upload BLOBS are never persisted.
  */
 
+import { logger } from "../common/logger";
+
 const STORAGE_KEY_PREFIX = "downloadCheckpoint";
 /** Legacy single global key (pre per-download keying). */
 const LEGACY_STORAGE_KEY = "downloadCheckpoint";
@@ -103,7 +105,7 @@ export async function pauseCheckpoint(serverSessionId?: string): Promise<void> {
       existing.previousPhase = existing.phase;
       existing.phase = PAUSED_CHECKPOINT_PHASE;
       await chrome.storage?.session?.set({ [key]: existing });
-      console.log(
+      logger.debug(
         `[Checkpoint] Paused (previous phase=${existing.previousPhase ?? "unknown"})`,
       );
     }
@@ -125,7 +127,7 @@ export async function restoreCheckpointPhase(
       existing.phase = existing.previousPhase ?? "scraping";
       delete existing.previousPhase;
       await chrome.storage?.session?.set({ [key]: existing });
-      console.log(
+      logger.debug(
         `[Checkpoint] Pause lifted — phase restored: ${existing.phase}`,
       );
     }
@@ -144,7 +146,7 @@ export async function writeCheckpoint(
   const key = checkpointKey(data.serverSessionId);
   return serializeOnKey(key, async () => {
     await chrome.storage?.session?.set({ [key]: checkpoint });
-    console.log(
+    logger.debug(
       `[Checkpoint] Written: phase=${data.phase} session=${data.serverSessionId ?? "none"}`,
     );
   });
@@ -165,7 +167,7 @@ export async function updateCheckpointPhase(
     if (existing) {
       existing.phase = phase;
       await chrome.storage?.session?.set({ [key]: existing });
-      console.log(`[Checkpoint] Phase updated: ${phase}`);
+      logger.debug(`[Checkpoint] Phase updated: ${phase}`);
     }
   });
 }
@@ -214,7 +216,7 @@ export async function updateCheckpointResourceUrls(
     if (existing) {
       existing.resourceUrls = resourceUrls;
       await chrome.storage?.session?.set({ [key]: existing });
-      console.log(
+      logger.debug(
         `[Checkpoint] Resource URLs updated: ${resourceUrls.length} entries ` +
           `(session=${serverSessionId ?? "none"})`,
       );
@@ -250,7 +252,7 @@ export async function clearCheckpoint(
         keys.push(LEGACY_STORAGE_KEY);
       }
       await storage.remove(keys);
-      console.log(`[Checkpoint] Cleared (session=${serverSessionId})`);
+      logger.debug(`[Checkpoint] Cleared (session=${serverSessionId})`);
     });
     return;
   }
@@ -266,7 +268,7 @@ export async function clearCheckpoint(
   if (keys.length > 0) {
     await chrome.storage.session.remove(keys);
   }
-  console.log(`[Checkpoint] Cleared (${keys.length} key(s))`);
+  logger.debug(`[Checkpoint] Cleared (${keys.length} key(s))`);
 }
 
 async function readCheckpointByKey(

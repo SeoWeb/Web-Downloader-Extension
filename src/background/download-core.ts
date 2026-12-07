@@ -28,6 +28,7 @@ import {
 } from "./download-checkpoint";
 import { writeLivenessHeartbeat } from "./download-liveness";
 import { performInitialCleanup } from "./download-utils";
+import { logger } from "../common/logger";
 
 class PanelUnavailableError extends Error {
   constructor(message: string = "Extension panel is not available") {
@@ -286,15 +287,17 @@ export function isEmptyDownload(
  */
 export async function resolveCloudCredential(): Promise<string | undefined> {
   try {
-    // D11: auth state and the cloud toggle live in chrome.storage.session
-    // (never on disk).
-    if (!chrome?.storage?.session) return undefined;
-    const result = await chrome.storage.session.get([
-      PAGEPOCKET_CLOUD_ENABLED_KEY,
-      PAGEPOCKET_AUTH_STORAGE_KEY,
+    // (extension-upgrade-cloud-mode-ux §6.1) The cloud toggle now lives in
+    // chrome.storage.local (it survives restarts; one-time migrated from
+    // session). Auth stays session-only (extension-security-hardening) —
+    // the access token still never touches disk.
+    if (!chrome?.storage?.local || !chrome?.storage?.session) return undefined;
+    const [toggleResult, sessionResult] = await Promise.all([
+      chrome.storage.local.get(PAGEPOCKET_CLOUD_ENABLED_KEY),
+      chrome.storage.session.get(PAGEPOCKET_AUTH_STORAGE_KEY),
     ]);
-    const cloudEnabled = result[PAGEPOCKET_CLOUD_ENABLED_KEY] === true;
-    const auth = result[PAGEPOCKET_AUTH_STORAGE_KEY] as
+    const cloudEnabled = toggleResult[PAGEPOCKET_CLOUD_ENABLED_KEY] === true;
+    const auth = sessionResult[PAGEPOCKET_AUTH_STORAGE_KEY] as
       | PagePocketAuthState
       | undefined;
     if (!(cloudEnabled && auth?.accessToken && auth?.user?.id)) {
@@ -359,9 +362,9 @@ export async function createSessionWithCloudRetry(
 }
 
 /**
- * Best-effort lookup of a concrete fallback URL for a session that failed
- * during assembly. If the server already produced a download URL, the panel
- * can offer a direct local-fallback action with it (UX contract, task 5.2).
+ * Best-effort lookup of a session's assembled artifact. If the server
+ * already produced a download URL, partial-archive salvage can surface it
+ * (stop-cancel-semantics D1).
  *
  * (archive-warning-and-replace-fixes 4.2) Also returns the server's
  * archive integrity warning from the same ONE status probe, so the salvage
@@ -373,14 +376,14 @@ interface SessionSalvageInfo {
   archiveWarning?: string;
 }
 
-async function lookupFallbackUrl(
+async function lookupSessionArtifact(
   sessionId: string,
 ): Promise<SessionSalvageInfo> {
   try {
     const status = await serverClient.getSessionStatus(sessionId);
     // Self-heal a same-host http:// scheme (TLS-terminating proxy
     // misconfig — see upgradeInsecureServerUrl) before the URL reaches the
-    // panel's local-fallback action.
+    // panel.
     return {
       downloadUrl: status?.download_url
         ? upgradeInsecureServerUrl(status.download_url, serverClient.baseUrl)
@@ -401,13 +404,13 @@ async function lookupFallbackUrl(
 async function lookupArchiveWarning(
   sessionId: string,
 ): Promise<string | undefined> {
-  return (await lookupFallbackUrl(sessionId)).archiveWarning;
+  return (await lookupSessionArtifact(sessionId)).archiveWarning;
 }
 
 /**
  * (stop-cancel-semantics D2) AbortError discriminator — the same convention
- * `downloadWithFallback` uses to let a cancelled poll pass through without
- * the fallback offer (server-download.ts): a DOMException/Error named
+ * the assembly poll uses to let a cancelled poll pass through without a
+ * failure report (server-download.ts): a DOMException/Error named
  * "AbortError" is a cancellation, not a failure. Note `AbortSignal.timeout()`
  * rejects with "TimeoutError" instead, so per-resource timeouts correctly do
  * NOT match.
@@ -497,7 +500,7 @@ function pushToPanelSafely(
 
 /**
  * (stop-cancel-semantics D1 / tasks 2.4 + 3.4) Terminal salvage report for a
- * user-stopped download: ONE cheap status probe (the `lookupFallbackUrl`
+ * user-stopped download: ONE cheap status probe (the `lookupSessionArtifact`
  * pattern). When the server already produced the archive, its URL is
  * surfaced via the existing `status.serverDownloadReady` affordance
  * (self-healed) alongside `status.cancelled`; when not, the plain
@@ -512,7 +515,7 @@ async function reportCancelledSession(
   sendMessage: (message: string | { key: string; options?: any }) => void,
   options: { failedCount?: number } = {},
 ): Promise<void> {
-  const salvage = await lookupFallbackUrl(sessionId);
+  const salvage = await lookupSessionArtifact(sessionId);
   if (salvage.downloadUrl) {
     pushToPanelSafely(sendMessage, {
       key: "status.serverDownloadReady",
@@ -703,7 +706,6 @@ export async function downloadResources(
         key: "status.serverError",
         options: {
           error: error.message.split("\n")[0],
-          canFallback: true,
           reason: "server_unavailable",
         },
       };
@@ -787,7 +789,8 @@ export async function downloadResources(
  * scrape-complete → finalize → poll → chrome.downloads.download.
  *
  * On server failure (unavailable, auth error, assembly timeout/failed),
- * offers the user a local fallback option with a re-scrape warning.
+ * the panel reports the Retry-only server-error state (D2 — no local
+ * fallback).
  */
 async function executeDownloadServerMode(
   html: string,
@@ -1061,7 +1064,7 @@ async function executeDownloadServerMode(
     const mainPageResourceUrls = uploadQueue.getResourceUrls();
     if (mainPageResourceUrls.length > 0) {
       await updateCheckpointResourceUrls(mainPageResourceUrls, sessionId);
-      console.log(
+      logger.debug(
         `[Checkpoint] Main page resource URLs saved: ${mainPageResourceUrls.length} entries`,
       );
     }
@@ -1256,7 +1259,7 @@ async function executeDownloadServerMode(
 
     try {
       const queueProgress = uploadQueue.getProgress();
-      console.log(
+      logger.debug(
         `[ServerMode] Waiting for uploads: ${queueProgress.completedCount}/${queueProgress.totalCount} completed, ` +
           `${queueProgress.failedCount} failed, ${uploadQueue.getResourceCount()} total resources`,
       );
@@ -1271,7 +1274,7 @@ async function executeDownloadServerMode(
       // safety-net cancel(). An abort during the wait or a timeout rejects,
       // leaving this false.
       uploadsDrainedCleanly = true;
-      console.log("[ServerMode] All uploads completed");
+      logger.debug("[ServerMode] All uploads completed");
     } catch (err) {
       // Queue may be cancelled — continue anyway, finalization
       // will proceed and the server will assemble whatever it has.
@@ -1293,7 +1296,7 @@ async function executeDownloadServerMode(
     // If the session size limit was reached, log and notify the user
     // that we're finalizing with partial data.
     if (uploadQueue.isSessionFull()) {
-      console.log(
+      logger.debug(
         "[ServerMode] Session size limit was reached. Proceeding to finalize " +
           "with partial data. Some resources were skipped.",
       );
@@ -1312,7 +1315,8 @@ async function executeDownloadServerMode(
     const handler = getServerDownloadHandler();
 
     // (12.9) Server failure handling: detect ServerUnavailableError,
-    // AssemblyTimeoutError, AssemblyFailedError, and offer local fallback.
+    // AssemblyTimeoutError, AssemblyFailedError — the panel reports them
+    // through the Retry-only server-error state (D2).
     // (multipage-download-fixes 5.4) A fixed-cadence heartbeat runs for the
     // WHOLE poll — long silent merges no longer read as worker death.
     let lastAssemblyPhase: string | null = null;
@@ -1332,21 +1336,11 @@ async function executeDownloadServerMode(
         sessionId,
         tabUrl,
         downloadOptions.singleFile,
-        // Fallback callback — returns true if user chose an alternative (currently unused)
-        async (reason, errorMessage) => {
-          // UX contract: include a concrete fallback URL when the server
-          // already produced one, so the panel's local-fallback action can
-          // use it directly.
-          const { downloadUrl: fallbackUrl } =
-            await lookupFallbackUrl(sessionId);
-          pushToPanelSafely(sendMessage, {
-            key: "status.serverFallbackOffer",
-            options: { reason, errorMessage, fallbackUrl },
-          });
-          // The UI layer (task 15.5) will show a dialog. For now, we
-          // send the message and return false (don't fall back automatically).
-          return false;
-        },
+        // Fallback callback — (extension-upgrade-cloud-mode-ux D2) there is
+        // no local fallback anymore: a failed download lands in the panel's
+        // Retry-only server-error state. The handler's signature still
+        // takes the callback; it must never offer a fallback.
+        async () => false,
         // Assembly status callback — forward to UI for progress display.
         // (2f) The raw phase id travels in options.phase ON PURPOSE: the UI
         // translates it. server-mode-state.ts keys its assembling state
@@ -1478,7 +1472,7 @@ async function executeDownloadServerMode(
           count,
           sumResourceFailures(resourceFailureTally),
         );
-        console.log(
+        logger.debug(
           "[ServerMode] Best-effort scrapeComplete sent with",
           count,
           "resources",
@@ -1488,7 +1482,7 @@ async function executeDownloadServerMode(
       }
     }
 
-    // (12.9) Categorize server-mode errors and offer local fallback.
+    // (12.9) Categorize server-mode errors and report the failure.
     const errorMessage =
       error instanceof Error ? error.message : "Unknown server error";
     const errorName = error instanceof Error ? error.name : "Unknown";
@@ -1506,7 +1500,7 @@ async function executeDownloadServerMode(
     // No terminal error is recorded and nothing is rethrown, so the outer
     // catch cannot relabel the stop as status.failedWithError.
     if (isAbortError(error)) {
-      console.log(
+      logger.debug(
         "[ServerMode] Download cancelled by user — salvaging partial archive",
       );
       await reportCancelledSession(sessionId, sendMessage, {
@@ -1527,18 +1521,13 @@ async function executeDownloadServerMode(
       error instanceof AssemblyFailedError ||
       error instanceof AuthenticationError
     ) {
-      // Server-related failure — notify the user with fallback option.
-      // The UI (task 15.5) will display "Retry" and "Download locally" buttons.
-      // The re-scrape warning is shown when the user chooses local fallback.
-      // (UX contract) A concrete fallback URL is included when the server
-      // already produced a download URL for the session.
-      const { downloadUrl: fallbackUrl } = await lookupFallbackUrl(sessionId);
+      // Server-related failure — notify the user. (extension-upgrade-cloud-
+      // mode-ux D2) The panel shows the reason-specific message with a
+      // single Retry action; there is no local fallback to offer.
       pushToPanelSafely(sendMessage, {
         key: "status.serverError",
         options: {
           error: errorMessage,
-          canFallback: true,
-          fallbackUrl,
           reason:
             error instanceof ServerUnavailableError
               ? "server_unavailable"
@@ -1683,7 +1672,7 @@ async function finalizeAndPollAssembly(
       // salvage: one status probe, the archive URL when the server already
       // produced one, terminal status.cancelled. Never the error path —
       // the session is already finalized above.
-      console.log("[Resume] Assembly polling cancelled by user — salvaging");
+      logger.debug("[Resume] Assembly polling cancelled by user — salvaging");
       await reportCancelledSession(sessionId, sendMessage, { failedCount });
       return;
     }
@@ -1824,7 +1813,7 @@ export async function resumeServerDownload(
 
     // Query server for current session status
     const status = await serverClient.getSessionStatus(serverSessionId);
-    console.log(
+    logger.debug(
       `[Resume] Server session ${serverSessionId} status: ${status.status}`,
     );
 
@@ -1997,7 +1986,7 @@ export async function resumeServerDownload(
       // but scrapeComplete was never sent.
       const serverReceived = status.resources_received ?? 0;
       if (serverReceived > 0) {
-        console.log(
+        logger.debug(
           `[Resume] No checkpoint resource URLs, but server has ${serverReceived} resources. ` +
             `Sending scrapeComplete and proceeding to finalization.`,
         );
@@ -2182,7 +2171,7 @@ export async function resumeServerDownload(
       try {
         const count = checkpoint.resourceUrls?.length ?? 0;
         await serverClient.scrapeComplete(serverSessionId!, count);
-        console.log(
+        logger.debug(
           "[Resume] Best-effort scrapeComplete sent with",
           count,
           "resources",
@@ -2202,7 +2191,7 @@ export async function resumeServerDownload(
     // success path — a deliberately stopped download never resurfaces as
     // a Resume prompt.
     if (isAbortError(error)) {
-      console.log(
+      logger.debug(
         "[Resume] Download cancelled by user — salvaging partial archive",
       );
       try {
@@ -2287,7 +2276,7 @@ export async function resumeFromParkedScrape(
     registeredTabId = await registerResumedDownload(tabId);
     pushToPanelSafely(sendMessage, { key: "status.reconnectingServer" });
     const status = await serverClient.getSessionStatus(serverSessionId);
-    console.log(
+    logger.debug(
       `[ParkResume] Server session ${serverSessionId} status: ${status.status}`,
     );
 
@@ -2413,7 +2402,7 @@ export async function resumeFromParkedScrape(
     if (isAbortError(error)) {
       // (stop-cancel-semantics parity) A stop during the parked resume is
       // user intent — salvage the partial archive and report cancellation.
-      console.log(
+      logger.debug(
         "[ParkResume] Download cancelled by user — salvaging partial archive",
       );
       try {
@@ -2540,7 +2529,7 @@ export async function finalizeParkedDownload(
     // produced one) instead of status.failedWithError("Download was
     // cancelled").
     if (isAbortError(error)) {
-      console.log("[ParkStop] Finalize cancelled by user — salvaging");
+      logger.debug("[ParkStop] Finalize cancelled by user — salvaging");
       await reportCancelledSession(serverSessionId, sendMessage);
       return;
     }
