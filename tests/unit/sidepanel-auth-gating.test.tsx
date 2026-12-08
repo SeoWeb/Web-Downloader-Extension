@@ -106,7 +106,6 @@ vi.mock("../../src/client/message", () => ({
 // NEVER drives them itself (the worker owns refresh/restore now).
 // ---------------------------------------------------------------------------
 
-const restorePersistedSessionMock = vi.fn();
 const refreshTokenMock = vi.fn();
 const logoutMock = vi.fn();
 
@@ -118,8 +117,6 @@ vi.mock("../../src/background/pagepocket-client", async (importOriginal) => {
   return {
     ...actual,
     pagepocketClient: {
-      restorePersistedSession: (...args: unknown[]) =>
-        restorePersistedSessionMock(...args),
       refreshToken: (...args: unknown[]) => refreshTokenMock(...args),
       logout: (...args: unknown[]) => logoutMock(...args),
     },
@@ -350,10 +347,8 @@ function seedStore(
 
 beforeEach(() => {
   document.body.innerHTML = "";
-  restorePersistedSessionMock.mockReset();
   refreshTokenMock.mockReset();
   logoutMock.mockReset();
-  restorePersistedSessionMock.mockResolvedValue(null);
   // Default reply for the mount-triggered initializeFromStorage calls
   // (Filter / PagePocketAuth / PagePocketAnnouncement all init on mount):
   // the worker reports "definitively signed out, nothing to restore" —
@@ -545,7 +540,6 @@ describe("authUnreachable banner (D1 / task 1.7d)", () => {
       { forceRefresh: true },
     );
     expect(refreshTokenMock).not.toHaveBeenCalled();
-    expect(restorePersistedSessionMock).not.toHaveBeenCalled();
 
     const ui = renderUi(<GateHarness />);
     await flush();

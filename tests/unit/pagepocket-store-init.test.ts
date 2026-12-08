@@ -31,7 +31,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // the mock's own copy of the classification.
 // ---------------------------------------------------------------------------
 
-const restorePersistedSessionMock = vi.fn();
 const refreshTokenMock = vi.fn();
 const logoutMock = vi.fn();
 
@@ -65,8 +64,6 @@ vi.mock("../../src/background/pagepocket-client", async (importOriginal) => {
     // Real PagePocketAuthError / PagePocketUploadError / isTransientAuthError.
     ...actual,
     pagepocketClient: {
-      restorePersistedSession: (...args: unknown[]) =>
-        restorePersistedSessionMock(...args),
       refreshToken: (...args: unknown[]) => refreshTokenMock(...args),
       logout: (...args: unknown[]) => logoutMock(...args),
     },
@@ -296,7 +293,6 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     );
     // The panel NEVER drives the client's refresh/restore paths itself.
     expect(refreshTokenMock).not.toHaveBeenCalled();
-    expect(restorePersistedSessionMock).not.toHaveBeenCalled();
     expect(state.isAuthenticated).toBe(true);
     expect(state.authUser).toMatchObject({ id: "user-1" });
     expect(state.authUnreachable).toBe(false);
@@ -542,6 +538,15 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
 // singleton uses) against this file's chrome.storage mocks.
 // ---------------------------------------------------------------------------
 
+// Restore through the production entry point (getAccessToken).
+async function restore(client: { getAccessToken(): Promise<unknown> }) {
+  try {
+    return await client.getAccessToken();
+  } catch {
+    return null;
+  }
+}
+
 describe("undecryptable keep-signed-in record is cleaned up once (D4)", () => {
   it("8.10c: unreadable record is removed once with a single warning; the next restore attempts nothing", async () => {
     const fetchSpy = vi
@@ -563,13 +568,13 @@ describe("undecryptable keep-signed-in record is cleaned up once (D4)", () => {
 
       // First restore: record found but unreadable → removed once,
       // single warning, treated as signed out.
-      expect(await client.restorePersistedSession()).toBeNull();
+      expect(await restore(client)).toBeNull();
       expect(localStore()[PAGEPOCKET_AUTH_PERSISTED_KEY]).toBeUndefined();
       expect(warnSpy).toHaveBeenCalledTimes(1);
 
       // Next init/restore: nothing persisted → no restore attempt at all
       // (no network, no second warning).
-      expect(await client.restorePersistedSession()).toBeNull();
+      expect(await restore(client)).toBeNull();
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {

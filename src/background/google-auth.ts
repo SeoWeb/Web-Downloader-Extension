@@ -235,6 +235,8 @@ async function sweepExpiredFlows(): Promise<void> {
         Date.now() - flow.createdAt > GOOGLE_AUTH_FLOW_TTL_MS
       );
     });
+    // Legacy pre-D8 single-slot record (unsuffixed key) — always stale now.
+    if (GOOGLE_AUTH_FLOW_KEY in all) expired.push(GOOGLE_AUTH_FLOW_KEY);
     if (expired.length > 0) {
       await chrome.storage.session.remove(expired);
     }

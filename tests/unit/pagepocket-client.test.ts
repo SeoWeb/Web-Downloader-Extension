@@ -151,6 +151,22 @@ function localStore(): Record<string, unknown> {
   >;
 }
 
+/**
+ * Keep-signed-in restore through the production entry point
+ * (getAccessToken → refreshWithMutex with disk restore): the persisted
+ * auth state on success, null on a definitive failure, rethrow on a
+ * transient one.
+ */
+async function restoreSession(client: PagePocketClient) {
+  try {
+    await client.getAccessToken();
+  } catch (err) {
+    if (err instanceof PagePocketTransientError) throw err;
+    return null;
+  }
+  return (client as unknown as { authState: any }).authState;
+}
+
 describe("PagePocketClient auth persistence", () => {
   let fetchSpy: vi.SpiedFunction<typeof globalThis.fetch>;
 
@@ -492,7 +508,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     expect(localStore()[BINDING_KEY]).toBeUndefined();
   });
 
-  it("restorePersistedSession mints an access token from the persisted refresh token", async () => {
+  it("keep-signed-in restore mints an access token from the persisted refresh token", async () => {
     localStore()[PERSISTED_KEY] = {
       refreshToken: "persisted-refresh",
       user: { id: "user-1", email: "user@example.com" },
@@ -516,7 +532,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     );
 
     const client = new PagePocketClient();
-    const state = await client.restorePersistedSession();
+    const state = await restoreSession(client);
 
     expect(state).not.toBeNull();
     expect(state!.accessToken).toBe("restored-access");
@@ -528,7 +544,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     });
   });
 
-  it("restorePersistedSession clears both storage areas when the refresh fails", async () => {
+  it("keep-signed-in restore clears both storage areas when the refresh fails", async () => {
     localStore()[PERSISTED_KEY] = {
       refreshToken: "revoked-refresh",
       user: { id: "user-1", email: "user@example.com" },
@@ -545,7 +561,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     });
 
     const client = new PagePocketClient();
-    const state = await client.restorePersistedSession();
+    const state = await restoreSession(client);
 
     expect(state).toBeNull();
     expect(localStore()[PERSISTED_KEY]).toBeUndefined();
@@ -553,13 +569,13 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     expect(sessionStore[AUTH_KEY]).toBeUndefined();
   });
 
-  it("restorePersistedSession returns null without network calls when nothing is persisted", async () => {
+  it("keep-signed-in restore returns null without network calls when nothing is persisted", async () => {
     fetchSpy.mockImplementation(async () => {
       throw new Error("must not be called");
     });
 
     const client = new PagePocketClient();
-    const state = await client.restorePersistedSession();
+    const state = await restoreSession(client);
 
     expect(state).toBeNull();
   });
@@ -597,7 +613,7 @@ describe("PagePocketClient refresh race + rotation persistence", () => {
     fetchSpy.mockRestore();
   });
 
-  it("serializes concurrent restorePersistedSession calls — never the same refresh token twice", async () => {
+  it("serializes concurrent keep-signed-in restore calls — never the same refresh token twice", async () => {
     localStore()[PERSISTED_KEY] = {
       refreshToken: "persisted-refresh",
       user: { id: "user-1", email: "user@example.com" },
@@ -632,10 +648,7 @@ describe("PagePocketClient refresh race + rotation persistence", () => {
     );
 
     const client = new PagePocketClient();
-    const both = Promise.all([
-      client.restorePersistedSession(),
-      client.restorePersistedSession(),
-    ]);
+    const both = Promise.all([restoreSession(client), restoreSession(client)]);
 
     // Wait until the first refresh is on the wire, then release it with a
     // rotated token pair.
@@ -665,7 +678,7 @@ describe("PagePocketClient refresh race + rotation persistence", () => {
     // A LATER restore hits the in-lock re-read (D2 / task 1.7): the stored
     // access token is still valid, so it is adopted WITHOUT a network
     // call — no second refresh, no chance of presenting a spent token.
-    const c = await client.restorePersistedSession();
+    const c = await restoreSession(client);
     expect(refreshTokens).toEqual(["persisted-refresh"]);
     expect(c!.accessToken).toBe("access-1");
     expect(await persistedRefreshToken()).toBe("rotated-1");
@@ -1021,7 +1034,7 @@ describe("PagePocketClient restore racing an in-flight refresh (task 1.8)", () =
 
     // The restore lands while the refresh is on the wire: it must JOIN
     // the in-flight mutex, never hydrate the disk slice over it.
-    const restorePromise = client.restorePersistedSession();
+    const restorePromise = restoreSession(client);
 
     releaseRefresh!(
       mockResponse(200, {
@@ -1074,8 +1087,8 @@ describe("PagePocketClient restore racing an in-flight refresh (task 1.8)", () =
     const client = new PagePocketClient();
     // A concurrent restore pair (two mounted panels) — exactly one refresh.
     const [a, b] = await Promise.all([
-      client.restorePersistedSession(),
-      client.restorePersistedSession(),
+      restoreSession(client),
+      restoreSession(client),
     ]);
     expect(refreshBodies).toEqual(["persisted-refresh"]);
     expect(a?.accessToken).toBe("rotated-access");
@@ -1374,5 +1387,122 @@ describe("PagePocketClient refresh failure classification (D3)", () => {
     // Tokens survive — the next authenticated call simply retries.
     expect(sessionStore[AUTH_KEY]).toMatchObject({ refreshToken: "r1" });
     expect(await persistedRefreshToken()).toBe("r1");
+  });
+});
+
+describe("PagePocketClient 401 forces a real token refresh", () => {
+  let fetchSpy: vi.SpiedFunction<typeof globalThis.fetch>;
+  let refreshCalls: string[];
+  let ingestAuth: string[];
+
+  function seedValidSession() {
+    sessionStore[AUTH_KEY] = {
+      accessToken: "stale-access",
+      refreshToken: "refresh-1",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: "user-1", email: "user@example.com" },
+    };
+  }
+
+  function ingest(client: PagePocketClient) {
+    return client.ingestPage({
+      url: "https://example.com/",
+      htmlContent: new Blob(["<html></html>"]),
+    });
+  }
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, "fetch");
+    vi.clearAllMocks();
+    Object.keys(sessionStore).forEach((k) => delete sessionStore[k]);
+    Object.keys(localStore()).forEach((k) => delete localStore()[k]);
+    refreshCalls = [];
+    ingestAuth = [];
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  function mockServer(opts: { alwaysReject?: boolean } = {}) {
+    fetchSpy.mockImplementation(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        const urlStr = typeof url === "string" ? url : String(url);
+        if (urlStr.includes("/auth/refresh")) {
+          refreshCalls.push(JSON.parse(init?.body as string).refresh_token);
+          return mockResponse(200, {
+            access_token: "fresh-access",
+            refresh_token: "refresh-2",
+            expires_at: Math.floor(Date.now() / 1000) + 3600,
+          });
+        }
+        if (urlStr.includes("/pages/ingest")) {
+          const auth = new Headers(init?.headers).get("Authorization") ?? "";
+          ingestAuth.push(auth);
+          if (opts.alwaysReject || auth === "Bearer stale-access") {
+            return mockResponse(401, { detail: "rejected" });
+          }
+          return mockResponse(200, { ok: true });
+        }
+        return mockResponse(404, {});
+      },
+    );
+  }
+
+  it("a 401 on a still-unexpired token refreshes for real and retries with the new token", async () => {
+    seedValidSession();
+    mockServer();
+    const client = new PagePocketClient();
+
+    await ingest(client);
+
+    expect(refreshCalls).toEqual(["refresh-1"]);
+    expect(ingestAuth).toEqual(["Bearer stale-access", "Bearer fresh-access"]);
+    expect(sessionStore[AUTH_KEY]).toMatchObject({
+      accessToken: "fresh-access",
+    });
+  });
+
+  it("concurrent 401s share one forced refresh", async () => {
+    seedValidSession();
+    mockServer();
+    const client = new PagePocketClient();
+
+    await Promise.all([ingest(client), ingest(client), ingest(client)]);
+
+    expect(refreshCalls).toEqual(["refresh-1"]);
+    expect(ingestAuth.filter((a) => a === "Bearer fresh-access")).toHaveLength(
+      3,
+    );
+  });
+
+  it("a 401 whose token another context already replaced adopts it without a second refresh", async () => {
+    seedValidSession();
+    mockServer();
+    const client = new PagePocketClient();
+    // Warm the in-memory cache with the stale token...
+    await client.getAccessToken();
+    // ...then another context rotates the session behind our back.
+    sessionStore[AUTH_KEY] = {
+      accessToken: "other-context-access",
+      refreshToken: "refresh-other",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: "user-1", email: "user@example.com" },
+    };
+
+    await ingest(client);
+
+    expect(refreshCalls).toEqual([]);
+    expect(ingestAuth.at(-1)).toBe("Bearer other-context-access");
+  });
+
+  it("a second 401 after the forced refresh clears auth and throws", async () => {
+    seedValidSession();
+    mockServer({ alwaysReject: true });
+    const client = new PagePocketClient();
+
+    await expect(ingest(client)).rejects.toBeInstanceOf(PagePocketAuthError);
+    expect(refreshCalls).toEqual(["refresh-1"]);
+    expect(sessionStore[AUTH_KEY]).toBeUndefined();
   });
 });

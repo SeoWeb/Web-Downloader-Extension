@@ -278,6 +278,13 @@ describe("pending flow persistence (per-state keys)", () => {
     expect(sessionStore[GOOGLE_AUTH_FLOW_KEY]).toBeUndefined();
   });
 
+  it("a new flow sweeps the legacy unsuffixed flow key", async () => {
+    sessionStore[GOOGLE_AUTH_FLOW_KEY] = makeFlow("legacy");
+    await savePendingFlow(makeFlow("fresh-state"));
+    expect(sessionStore[GOOGLE_AUTH_FLOW_KEY]).toBeUndefined();
+    expect(sessionStore[flowKeyOf("fresh-state")]).toBeDefined();
+  });
+
   it("rejects and clears a flow past the TTL", async () => {
     const state = "stale-state";
     await savePendingFlow(

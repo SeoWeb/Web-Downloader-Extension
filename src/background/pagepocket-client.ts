@@ -510,7 +510,12 @@ export class PagePocketClient {
     let res = await fetch(url, { ...init, headers, signal: effectiveSignal });
 
     if (res.status === 401) {
-      const newToken = await this.refreshWithMutex();
+      // A 401 means the server rejected this exact token: force a real
+      // refresh (concurrent 401s still share one in-flight forced refresh).
+      const newToken = await this.refreshWithMutex({
+        force: true,
+        rejectedToken: token,
+      });
       const retryHeaders = new Headers(init.headers);
       retryHeaders.set("Authorization", `Bearer ${newToken}`);
 
@@ -627,6 +632,8 @@ export class PagePocketClient {
     options: {
       allowDiskRestore?: boolean;
       force?: boolean;
+      /** Access token the server just rejected (401). */
+      rejectedToken?: string;
     } = {},
   ): Promise<string> {
     if (this.refreshLock) {
@@ -676,6 +683,7 @@ export class PagePocketClient {
   private async runRefreshBody(options: {
     allowDiskRestore?: boolean;
     force?: boolean;
+    rejectedToken?: string;
   }): Promise<string> {
     // (D2 / task 1.7) Re-read chrome.storage.session INSIDE the mutex,
     // immediately before any refresh decision. Another context may
@@ -689,7 +697,12 @@ export class PagePocketClient {
       if (differs || storedAccessValid) {
         this.authState = stored;
       }
-      if (storedAccessValid && !options.force) {
+      // A forced refresh after a 401 still adopts a stored token that
+      // differs from the rejected one (another context already rotated).
+      const supersedesRejected =
+        options.rejectedToken !== undefined &&
+        stored.accessToken !== options.rejectedToken;
+      if (storedAccessValid && (!options.force || supersedesRejected)) {
         // A valid token already exists — no refresh needed at all.
         return stored.accessToken;
       }
@@ -899,7 +912,10 @@ export class PagePocketClient {
     let result = await attempt(token);
 
     if (result.status === 401) {
-      const newToken = await this.refreshWithMutex();
+      const newToken = await this.refreshWithMutex({
+        force: true,
+        rejectedToken: token,
+      });
       result = await attempt(newToken);
 
       if (result.status === 401) {
@@ -1114,41 +1130,6 @@ export class PagePocketClient {
     } catch {
       return null;
     }
-  }
-
-  /**
-   * easier-auth D1/D3 (tasks 1.2/1.4): restore a keep-signed-in session
-   * after a browser restart. Reworked by extension-auth-and-queue-
-   * reliability D2/D4 (tasks 1.8/3.1): the session re-read, the disk
-   * hydration and the refresh ALL run inside the refresh mutex, so the
-   * disk hydration can never overwrite a refresh token that an in-flight
-   * (or just-completed) refresh rotated — the stale persisted token is
-   * presented zero times. The disk is only read when neither memory nor
-   * session storage holds a refresh token; an undecryptable/malformed
-   * persisted record is removed once (D4) and the user is treated as
-   * signed out.
-   *
-   * Returns the restored auth state, or null when nothing is persisted or
-   * the refresh failed definitively (a 400/401 clears BOTH storage areas
-   * via clearAuth, so a revoked token can't linger on disk). Transient
-   * failures (network, timeout, 429, 5xx — D3) are rethrown so the caller
-   * can keep the persisted slice for a retry; the tokens stay untouched.
-   */
-  async restorePersistedSession(): Promise<PagePocketAuthState | null> {
-    try {
-      await this.refreshWithMutex({ allowDiskRestore: true });
-    } catch (err) {
-      // (extension-upgrade-cloud-mode-ux D1) A transient failure (network,
-      // timeout, 429, 5xx) is rethrown so the store can set
-      // `authUnreachable` — the persisted slice stays on disk and both
-      // storage areas keep their tokens (refresh failure classification
-      // D3: only 400/401 clear). Definitive failures keep the old
-      // contract: return null, with clearAuth() already having wiped both
-      // storage areas.
-      if (isTransientAuthError(err)) throw err;
-      return null;
-    }
-    return this.authState;
   }
 
   /**
