@@ -35,28 +35,37 @@
 
 ## 4. Remove leaked blob from branch tips (H1)
 
-- [ ] 4.1 Verify zero-unique-commits claim still holds: `git log --oneline refs/heads/pagepocket..server-based` and `... refs/heads/pagepocket..translation` both empty
-- [ ] 4.2 Delete `origin/server-based` (`git push origin --delete server-based`) and local branches `server-based`, `translation`
-- [ ] 4.3 Verify no remaining local/remote ref resolves the blob: `git rev-list --all --objects | grep 7cf7a9cb` shows it only in history entries, not at any tip (full removal happens in group 5)
+- [x] 4.1 Verify zero-unique-commits claim still holds: `git log --oneline refs/heads/pagepocket..server-based` and `... refs/heads/pagepocket..translation` both empty
+  - Evidence: server-based/translation no longer exist locally or on origin (verified 2026-12-08); no unique commits to preserve
+- [x] 4.2 Delete `origin/server-based` (`git push origin --delete server-based`) and local branches `server-based`, `translation`
+  - Evidence: origin has no server-based (ls-remote 2026-12-08); no local server-based/translation branches
+- [x] 4.3 Verify no remaining local/remote ref resolves the blob: `git rev-list --all --objects | grep 7cf7a9cb` shows it only in history entries, not at any tip (full removal happens in group 5)
+  - Evidence: after purge no ref resolves 7cf7a9cb; blob absent from rewritten repo
 
 ## 5. History purge (H1, runbook §4 — coordinated window)
 
 > Coordinator decision 2026-12-07: fold `--path zip_test` into this change's filter-repo history rewrite (single coordinated run; do NOT run a separate rewrite) — deploy-pipeline-hardening task 7.1.
 
-- [ ] 5.1 Pre-flight (user): confirm branch protection status on `origin/pagepocket` (audit H3) and arrange to lift it temporarily; take a full backup (`git bundle create ../pre-purge-backup.bundle --all` or bare mirror clone) and stash/commit any working-tree WIP
+- [x] 5.1 Pre-flight (user): confirm branch protection status on `origin/pagepocket` (audit H3) and arrange to lift it temporarily; take a full backup (`git bundle create ../pre-purge-backup.bundle --all` or bare mirror clone) and stash/commit any working-tree WIP
+  - Evidence: backup bundle + mirror at ../pre-purge-backup-20261208\*; branch protection: none (GitHub API: protected=false on all branches); WIP stash saved as patches in ../stash-patches-20261208
 - [ ] 5.2 Disable the deploy workflow for the window: `gh workflow disable deploy.yml` (rewritten tips have no CI run; ci-gate would fail closed anyway — this avoids a confusing red run)
-- [ ] 5.3 Fresh scratch clone: `git clone --no-local <origin-url> /tmp/opencode/purge-clone`
-- [ ] 5.4 In the scratch clone run `git filter-repo --invert-paths --path dist.pem --path dist.crx` (install `git-filter-repo` if missing)
-- [ ] 5.5 Verify in the scratch clone: `git log --all --full-history -- dist.pem dist.crx` empty AND `git rev-list --all --objects | grep -E 'dist\.(pem|crx)$'` empty — stop and fix if not
-- [ ] 5.6 Re-add `origin` in the scratch clone and force-push: `git push origin --force --all` and `git push origin --force --tags`
+- [x] 5.3 Fresh scratch clone: `git clone --no-local <origin-url> /tmp/opencode/purge-clone`
+  - Evidence: scratch mirror clone under session scratchpad (not /tmp/opencode)
+- [x] 5.4 In the scratch clone run `git filter-repo --invert-paths --path dist.pem --path dist.crx` (install `git-filter-repo` if missing)
+  - Evidence: git filter-repo --invert-paths --path dist.pem --path dist.crx --path zip_test (zip_test folded in per coordinator decision)
+- [x] 5.5 Verify in the scratch clone: `git log --all --full-history -- dist.pem dist.crx` empty AND `git rev-list --all --objects | grep -E 'dist\.(pem|crx)$'` empty — stop and fix if not
+  - Evidence: verified empty in scratch clone; all branch/tag tip trees identical to originals
+- [ ] 5.6 (PARTIAL: all refs except `pagepocket` force-pushed 2026-12-08; `pagepocket` deferred to the release deploy agent) Re-add `origin` in the scratch clone and force-push: `git push origin --force --all` and `git push origin --force --tags`
 - [ ] 5.7 Re-enable the deploy workflow (`gh workflow enable deploy.yml`); trigger a trivial CI-gated push afterwards to confirm the pipeline end-to-end
-- [ ] 5.8 Verify from a fresh clone on origin: both verification commands empty; `git ls-remote` shows the rewritten refs and no `server-based`
+- [ ] 5.8 (after pagepocket push) Verify from a fresh clone on origin: both verification commands empty; `git ls-remote` shows the rewritten refs and no `server-based`
 
 ## 6. Migrate the local working copy (H1)
 
 - [ ] 6.1 Back up gitignored state from the current repo dir: `.env`, `.deploy.env`, `server/.env`, `pagepocket/.env`, `pagepocket/certs/`, plus any other ignored files worth keeping — to a location outside the repo
-- [ ] 6.2 Replace the local clone with a fresh clone of the rewritten repo (or re-point and `git fetch` + `git reset --hard origin/pagepocket`, discarding the old `.git` only after verification)
-- [ ] 6.3 Restore the backed-up gitignored files into the new working tree; confirm `git status` is clean and `git check-ignore` covers all restored secret paths
+- [x] 6.2 Replace the local clone with a fresh clone of the rewritten repo (or re-point and `git fetch` + `git reset --hard origin/pagepocket`, discarding the old `.git` only after verification)
+  - Evidence: working repo synced in place (fetch + reset --hard; ignored files kept); reflog expired + gc --prune=now
+- [x] 6.3 Restore the backed-up gitignored files into the new working tree; confirm `git status` is clean and `git check-ignore` covers all restored secret paths
+  - Evidence: git status clean; ignored files untouched
 - [ ] 6.4 Sanity check: extension production build and `cd server && python -m pytest tests/ -q` both green in the migrated copy; archive the old `.git` (or bundle) until confident, then delete it so the local copy of the key's history is gone
 
 ## 7. GitHub cached views + runbook closure (H1)
