@@ -1838,3 +1838,16 @@ Per-change host notes:
   `docker compose up -d auth-service`.
 - **server-side-session-revocation (6.3):** see the order above; logout now
   revokes via the refresh credential and bumps `token_version`.
+
+### Deploy record — 2026-12-08 (gateway rate-limit buckets for archive/share assets, `52fa383`)
+
+- `d3543ab` fix(gateway): archive asset GETs get their own `user_archive_asset`
+  bucket (6000/min), share assets 3000/min/IP, friendly HTML 429 for
+  navigations. First push failed the CI lint gate (ruff I001 x2 + RUF012; the
+  ci-gate blocked deploy run 48119680231, nothing touched on host).
+  `52fa383` style(gateway) fixed lint; CI 48120140607 + Deploy 48120140611
+  success (deploy-backend only; frontend/monolith untouched, no
+  monolith-release).
+- Verified read-only: host at `52fa383`, `pagepocket-api-gateway-1` healthy,
+  `user_archive_asset` present in container `rate_limit.py`, gateway health
+  `status=ok rate_limiter=ok trusted_proxies=ok`, no errors in 10 min of logs.
