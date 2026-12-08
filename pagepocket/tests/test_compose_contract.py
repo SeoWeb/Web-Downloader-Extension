@@ -280,11 +280,16 @@ def test_integration_project_is_isolated(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.skipif(
-    not SERVER_COMPOSE.exists(), reason="server/docker-compose.yml not present"
+SERVER_OVERLAY = SERVER_DIR / "docker-compose.pagepocket.yml"
+
+_server_compose_present = pytest.mark.skipif(
+    not (SERVER_COMPOSE.exists() and SERVER_OVERLAY.exists()),
+    reason="server/docker-compose{,.pagepocket}.yml not present",
 )
-def test_monolith_compose_is_confined(tmp_path: Path) -> None:
-    """2.17: the monolith attaches to the confined network, not pagepocket_default."""
+
+
+def _render_server(tmp_path: Path, *compose_files: Path) -> dict[str, Any]:
+    """Render server compose file(s) with dummy env (df6a887 split)."""
     # server/docker-compose.yml declares `env_file: .env` (gitignored, present
     # on dev/prod hosts but NOT on CI runners) — `docker compose config` fails
     # outright when it's missing, so provision a minimal dummy for the render.
@@ -301,9 +306,9 @@ def test_monolith_compose_is_confined(tmp_path: Path) -> None:
     try:
         # server/docker-compose.yml requires ${MYSQL_USER:?} etc. for
         # interpolation; supply dummies via the process env for the render.
-        cfg = _render(
+        return _render(
             tmp_path,
-            SERVER_COMPOSE,
+            *compose_files,
             project="server-contract-probe",
             extra_env={
                 "MYSQL_USER": "test",
@@ -314,6 +319,13 @@ def test_monolith_compose_is_confined(tmp_path: Path) -> None:
     finally:
         if created_dummy:
             env_path.unlink()
+
+
+@_server_compose_present
+def test_monolith_compose_is_confined(tmp_path: Path) -> None:
+    """2.17: base + pagepocket overlay (the prod COMPOSE_FILE combination)
+    attaches the monolith to the confined network, not pagepocket_default."""
+    cfg = _render_server(tmp_path, SERVER_COMPOSE, SERVER_OVERLAY)
     app = cfg["services"]["app"]
     attached = set((app.get("networks") or {}).keys())
     assert "pagepocket-monolith" in attached, (
@@ -326,3 +338,19 @@ def test_monolith_compose_is_confined(tmp_path: Path) -> None:
     assert "default" in attached, "monolith still needs its own db network"
     ext = cfg.get("networks", {}).get("pagepocket-monolith", {})
     assert ext.get("external") is True, "pagepocket-monolith must be external for server/"
+
+
+@_server_compose_present
+def test_monolith_base_compose_is_standalone(tmp_path: Path) -> None:
+    """The base file alone must work on a clean checkout: no pagepocket
+    network, no cert mounts, no proto bundle (those live in the overlay)."""
+    cfg = _render_server(tmp_path, SERVER_COMPOSE)
+    app = cfg["services"]["app"]
+    attached = set((app.get("networks") or {}).keys())
+    assert "pagepocket-monolith" not in attached
+    assert "pagepocket-monolith" not in (cfg.get("networks") or {})
+    mounts = json.dumps(app.get("volumes") or [])
+    assert "certs" not in mounts and "proto_generated" not in mounts, (
+        "base compose must not mount pagepocket certs/proto (overlay's job)"
+    )
+    assert not app.get("group_add"), "group_add 10002 belongs to the overlay"

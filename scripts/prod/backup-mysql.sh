@@ -4,7 +4,8 @@
 #
 # Dumps every production database with a consistent snapshot per DB
 # (mysqldump --single-transaction), gzipped, timestamped, into
-# /var/backups/mysql on the HOST (outside any container):
+# $BACKUP_DIR (default $HOME/backups/mysql — prod: /home/siim/backups/mysql;
+# no sudo needed) on the HOST (outside any container):
 #
 #   pagepocket-mysql-1 : auth_db archive_db library_db search_db share_db
 #   server-db-1        : website_downloader (the legacy monolith DB)
@@ -15,8 +16,8 @@
 # which CREATEs its scratch DB before piping the dump in).
 #
 # Observable by design:
-#   - per-run log:            /var/backups/mysql/backup.log
-#   - freshness marker:       /var/backups/mysql/last_backup_success (UTC ISO)
+#   - per-run log:            $BACKUP_DIR/backup.log
+#   - freshness marker:       $BACKUP_DIR/last_backup_success (UTC ISO)
 #   - `--check-fresh` exits non-zero when the marker is missing or stale
 #     (> 26 h) — wire it to any alerting to detect "silently stopped backups".
 #
@@ -54,7 +55,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/mysql}"
+# Same default as rollback-backend.sh and deploy.yml (keep the three in sync).
+BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/mysql}"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"
 LOG_FILE="$BACKUP_DIR/backup.log"
 MARKER="$BACKUP_DIR/last_backup_success"
@@ -142,6 +144,8 @@ if [ "$CHECK_FRESH" -eq 1 ]; then
   exit 0
 fi
 
+# dumps hold full DB contents: owner-only (dirs 0700, files 0600)
+umask 077
 mkdir -p "$BACKUP_DIR"
 if [ "$TAGGED" -eq 1 ]; then mkdir -p "$TAGGED_DIR"; fi
 touch "$LOG_FILE"

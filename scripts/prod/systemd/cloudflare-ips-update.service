@@ -2,8 +2,12 @@
 # (pagepocket-edge-and-share-fixes tasks 1.1/1.4/2.5; design D1: the range
 # list is "validated (nginx -t) before reload, run weekly by cron/timer")
 #
-# Runs scripts/prod/update-cloudflare-ips.sh --apply as ROOT (no User=): the
-# script writes /etc/nginx/snippets/, runs nginx -t and reloads nginx. Its
+# SECURITY: runs the ROOT-OWNED installed copy /usr/local/sbin/update-cloudflare-ips
+# (root:root 0755) as ROOT — NOT the script in the siim-owned git checkout
+# (anyone able to write the checkout would otherwise get root via this unit).
+# Re-install after changing the script: `sudo scripts/prod/install-root-scripts.sh`.
+# It writes /etc/nginx/conf.d/cloudflare-geo.conf + /etc/nginx/snippets/, runs
+# nginx -t and reloads nginx. Its
 # contract makes this safe to automate: fetch + strict CIDR validation +
 # synthetic nginx -t FIRST, then backup -> atomic install -> live nginx -t ->
 # reload ONLY on success; ANY failure restores the backups and never reloads.
@@ -13,13 +17,9 @@
 # ranges can deny legitimate traffic after a Cloudflare range change, and a
 # failed fetch leaves the previous (still valid) files in place silently.
 #
-# INSTALL (user, sudo — runbook §1b, AFTER the manual rollout is verified;
-# task 2.5):
+# INSTALL (user, sudo — runbook "Host apply steps for this release"):
 #
-#   sudo cp scripts/prod/systemd/cloudflare-ips-update.service \
-#        scripts/prod/systemd/cloudflare-ips-update.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now cloudflare-ips-update.timer
+#   sudo scripts/prod/install-root-scripts.sh --enable
 #   systemctl list-timers cloudflare-ips-update.timer   # verify schedule
 #   sudo systemctl start cloudflare-ips-update.service  # manual run any time
 #   sudo journalctl -t cloudflare-ips-update -n 20      # results
@@ -28,10 +28,10 @@
 # firewall changes stay a deliberate operator act (runbook §1b).
 
 [Unit]
-Description=Refresh Cloudflare IP ranges (nginx allow-list / real-IP / ufw artifacts)
+Description=Refresh Cloudflare IP ranges (nginx geo gate / real-IP / ufw artifacts)
 Wants=network-online.target
 After=network-online.target nginx.service
 
 [Service]
 Type=oneshot
-ExecStart=/var/www/Web-Downloader-Extension/scripts/prod/update-cloudflare-ips.sh --apply
+ExecStart=/usr/local/sbin/update-cloudflare-ips --apply

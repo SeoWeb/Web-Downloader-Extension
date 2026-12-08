@@ -6,6 +6,9 @@
 # Probes (all against 127.0.0.1:3000 — nginx is the only public entry):
 #   (a) GET /            -> any 2xx/3xx (server answers at all)
 #   (b) GET /login       -> 200 AND body contains the SSR marker ">Sign in</a>"
+#                           (the SAME marker, check and grep flags as the deploy
+#                           workflow's health_frontend gate in deploy.yml — keep
+#                           the two in sync)
 #                           — the marketing nav's /login anchor inner text.
 #                           The login FORM itself is a "use client" component
 #                           inside <Suspense>: its strings ("Welcome back to
@@ -28,7 +31,11 @@
 # On ANY failure:
 #   - log one clear error line:  logger -t pagepocket-frontend-health -p err
 #   - restart the unit ONCE:     systemctl restart pagepocket-frontend
-#     (safe without sudo: the health systemd service runs as root)
+#     (the service runs as User=siim from the ROOT-OWNED installed copy
+#     /usr/local/sbin/pagepocket-frontend-health; the restart goes through
+#     `sudo -n systemctl restart pagepocket-frontend`, covered by the narrow
+#     /etc/sudoers.d/pagepocket-frontend rule the deploy workflow also uses.
+#     When run as root the sudo is skipped.)
 #   - exit 1 (the failing unit run is visible to the timer/journal)
 # On success: log one info line via logger (journal evidence for the
 # post-boot requirement) and exit 0. Silence was considered; the info line
@@ -51,6 +58,15 @@ PROBE_CODE=""
 PROBE_BODY=""
 
 declare -a FAILURES=()
+RESTARTED=0
+
+fail() { FAILURES+=("$1"); }
+
+# restart_unit: root restarts directly; any other user needs the narrow
+# NOPASSWD sudoers rule (non-interactive: never hang on a password prompt).
+restart_unit() {
+  if [ "$(id -u)" -eq 0 ]; then systemctl restart "$UNIT"; else sudo -n systemctl restart "$UNIT"; fi
+}
 
 # --- unit-active guard -------------------------------------------------------
 # 2026-12-08 incident: a manually restored nohup next-server (old seed build)
@@ -58,11 +74,11 @@ declare -a FAILURES=()
 # probe PASSED against the stray process, so a probes-only check never
 # noticed the supervisor was down. Probes verify the SITE; this verifies
 # the UNIT (production-runtime spec: "Deploy uses the unit" / ad-hoc
-# process management must not take over). The timer runs us as root, so
-# the restart here needs no sudo.
+# process management must not take over).
 if ! systemctl is-active --quiet "$UNIT"; then
-  logger -t "$TAG" -p err "${UNIT} unit is NOT active while ${BASE_URL} answers — stray/ad-hoc server suspected on the port; restarting ${UNIT} once"
-  systemctl restart "$UNIT" || logger -t "$TAG" -p err "systemctl restart ${UNIT} FAILED — operator action required"
+  logger -t "$TAG" -p err "${UNIT} unit is NOT active while ${BASE_URL} may answer — stray/ad-hoc server suspected on the port; restarting ${UNIT} once"
+  restart_unit || logger -t "$TAG" -p err "systemctl restart ${UNIT} FAILED — operator action required"
+  RESTARTED=1
   fail "${UNIT} unit not active (restart issued; probes below report the resulting state)"
 fi
 
@@ -78,8 +94,6 @@ fetch() {
   return "$rc"
 }
 
-fail() { FAILURES+=("$1"); }
-
 # --- (a) GET / -> 2xx/3xx ---------------------------------------------------
 fetch "$BASE_URL/" || true
 if [[ ! "$PROBE_CODE" =~ ^[23][0-9][0-9]$ ]]; then
@@ -90,7 +104,7 @@ fi
 fetch "$BASE_URL/login" || true
 if [[ "$PROBE_CODE" != "200" ]]; then
   fail "(b) GET /login answered '${PROBE_CODE:-<no response>}' (want 200) on $BASE_URL/login"
-elif ! grep -qF "$LOGIN_MARKER" <<<"$PROBE_BODY"; then
+elif ! grep -qF -- "$LOGIN_MARKER" <<<"$PROBE_BODY"; then
   fail "(b) GET /login is 200 but marker '$LOGIN_MARKER' missing (broken SSR render?)"
 fi
 
@@ -111,8 +125,12 @@ fi
 # One restart ONCE per failed run (regardless of how many probes failed),
 # then fail — Restart=always + the next 2-min tick cover a restart that
 # itself comes up broken.
-logger -t "$TAG" -p err "FRONTEND UNHEALTHY on ${BASE_URL}: ${FAILURES[*]} — restarting ${UNIT} once"
-if ! systemctl restart "$UNIT"; then
-  logger -t "$TAG" -p err "systemctl restart ${UNIT} FAILED — operator action required"
+if [ "$RESTARTED" -eq 1 ]; then
+  logger -t "$TAG" -p err "FRONTEND UNHEALTHY on ${BASE_URL}: ${FAILURES[*]} — unit already restarted this run"
+else
+  logger -t "$TAG" -p err "FRONTEND UNHEALTHY on ${BASE_URL}: ${FAILURES[*]} — restarting ${UNIT} once"
+  if ! restart_unit; then
+    logger -t "$TAG" -p err "systemctl restart ${UNIT} FAILED — operator action required"
+  fi
 fi
 exit 1

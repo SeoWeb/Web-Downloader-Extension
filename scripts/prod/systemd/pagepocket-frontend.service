@@ -2,7 +2,7 @@
 #
 # Replaces the bare `nohup npm run start` (and the pm2 branch): systemd owns
 # the process, restarts it on exit (Restart=always) and at boot
-# (WantedBy=multi-user.target), binds it to 127.0.0.1 only (nginx is the sole
+# (WantedBy=multi-user.target), binds it to 127.0.0.1 only via `-H 127.0.0.1` (nginx is the sole
 # public entry) and logs to journald instead of next.log.
 #
 # ---------------------------------------------------------------------------
@@ -62,7 +62,9 @@ Environment=NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3000
 # (see install header): CI pins node 22 for the frontend; the exact patch
 # version depends on what nvm has installed for siim.
 # Relative `node_modules/...` resolves against WorkingDirectory.
-ExecStart=/home/siim/.nvm/versions/node/v22.PATCH/bin/node node_modules/next/dist/bin/next start
+# `next start` IGNORES the HOSTNAME env var (it binds *:3000 without -H), so the
+# loopback bind is an explicit CLI flag. Verify: ss -ltnp | grep :3000 -> 127.0.0.1:3000
+ExecStart=/home/siim/.nvm/versions/node/v22.PATCH/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
 Restart=always
 RestartSec=5
 StandardOutput=journal

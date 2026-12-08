@@ -71,6 +71,11 @@ jobs:
             workflows:
               - '.github/workflows/**'
               - '.github/scripts/**'
+              - 'scripts/prod/nginx/**'
+              - 'scripts/prod/update-cloudflare-ips.sh'
+              # grpcio pin lint (c) reads every requirements*.txt, so a
+              # requirements-only change must trigger it too.
+              - '**/requirements*.txt'
               - 'pagepocket/services/*/alembic/versions/**'
               - 'server/app/db/migrations/versions/**'
             # deploy-pipeline-hardening 7A.6: compose files the render check
@@ -118,6 +123,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 .github/scripts/lint_workflows.py --base "${BASE_SHA}"
+
+      - name: Static check of the nginx Cloudflare lockdown reference
+        run: python3 .github/scripts/check_nginx_edge.py
 
   # ---------------------------------------------------------------------------
   # deploy-pipeline-hardening 7A.6 + CI part of 3.3: render BOTH production

@@ -38,7 +38,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-BACKUP_DIR="${BACKUP_DIR:-/var/backups/mysql}"
+BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/mysql}"
 DB="auth_db"
 BACKUP=""
 CONTAINER="${PP_MYSQL_CONTAINER:-pagepocket-mysql-1}"

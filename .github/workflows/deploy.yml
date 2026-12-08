@@ -23,20 +23,43 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      extension: ${{ steps.filter.outputs.extension }}
-      frontend: ${{ steps.filter.outputs.frontend }}
-      backend: ${{ steps.filter.outputs.backend }}
-      monolith: ${{ steps.filter.outputs.monolith }}
+      # When the last deployed SHA is unknown, deploy everything (fail-open
+      # toward deploying: a skipped component is worse than a redundant one).
+      extension: ${{ steps.base.outputs.known != 'true' || steps.filter.outputs.extension == 'true' }}
+      frontend: ${{ steps.base.outputs.known != 'true' || steps.filter.outputs.frontend == 'true' }}
+      backend: ${{ steps.base.outputs.known != 'true' || steps.filter.outputs.backend == 'true' }}
+      monolith: ${{ steps.base.outputs.known != 'true' || steps.filter.outputs.monolith == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
+      # Diff against the last SUCCESSFUL deploy run's commit, NOT
+      # github.event.before: a failed/cancelled deploy (or a push that only
+      # changed other paths) would otherwise make the next push compare
+      # against a commit that never shipped, silently skipping components.
+      # A successful run evaluated every path up to its head_sha (deployed or
+      # genuinely unchanged), so it is the correct baseline; failed runs are
+      # not "success" and are skipped over automatically.
+      - name: Resolve last successfully deployed SHA
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha=$(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?branch=pagepocket&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)
+          if [ -n "$sha" ] && git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+            echo "last successful deploy run: $sha"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "known=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::last deployed SHA unknown (no successful deploy run found / not in history) — deploying all components"
+            echo "sha=${{ github.event.repository.default_branch }}" >> "$GITHUB_OUTPUT"
+            echo "known=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3.0.4
         id: filter
         with:
-          # Push events diff against the previous commit; manual runs have no
-          # `before` SHA, so fall back to the default branch (deploys all).
-          base: ${{ github.event.before || github.event.repository.default_branch }}
+          base: ${{ steps.base.outputs.sha }}
           filters: |
             extension:
               - 'src/**'
@@ -208,6 +231,11 @@ jobs:
           command_timeout: 30m
           script: |
             set -e
+            # Shared deploy lock (also taken by rollback-backend.sh and
+            # monolith-release.sh): never two mutators on the host at once.
+            mkdir -p "$HOME/.deploy"
+            exec 9>"$HOME/.deploy/lock"
+            flock -w 1800 9 || { echo "::error::could not take $HOME/.deploy/lock within 30 min (another deploy/rollback/release running?)"; exit 1; }
             cd /var/www/Web-Downloader-Extension
             git fetch origin
             remote_tip="$(git rev-parse origin/pagepocket)"
@@ -250,6 +278,12 @@ jobs:
                 | sed -e 's/(head)//g' -e 's/(branchpoint)//g' | tr -d '[:space:]'
             }
             BACKUP_SCRIPT=/var/www/Web-Downloader-Extension/scripts/prod/backup-mysql.sh
+            # Prod keeps backups under the deploy user's home (no sudo); keep
+            # in sync with the BACKUP_DIR default in backup-mysql.sh and
+            # rollback-backend.sh. Passed explicitly so a changed script
+            # default can never send dumps somewhere the user cannot write.
+            export BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/mysql}"
+            mkdir -p "$BACKUP_DIR"
             if [ ! -f "$BACKUP_SCRIPT" ]; then
               echo "::error::$BACKUP_SCRIPT not found on the host — refusing to run migrations without the pre-migration backup tool (fail-closed)"
               exit 1
@@ -311,8 +345,16 @@ jobs:
             # 5.2/D3: the health gate PASSED — only now record this SHA as the
             # rollback pointer for the runbook. Never written on failure, so
             # the file always holds the last deploy that PASSED its gate.
-            mkdir -p /var/www/Web-Downloader-Extension/.deploy
-            printf '%s\n' "$DEPLOY_SHA" > /var/www/Web-Downloader-Extension/.deploy/last-good-sha
+            DEPLOY_STATE=/var/www/Web-Downloader-Extension/.deploy
+            mkdir -p "$DEPLOY_STATE"
+            # Keep the PREVIOUS good SHA so rollback-backend.sh still has a
+            # target after a deploy that passed its gate (last-good == HEAD).
+            if [ -s "$DEPLOY_STATE/last-good-sha" ] && [ "$(tr -d '[:space:]' < "$DEPLOY_STATE/last-good-sha")" != "$DEPLOY_SHA" ]; then
+              cp -f "$DEPLOY_STATE/last-good-sha" "$DEPLOY_STATE/previous-good-sha.tmp.$$"
+              mv -f "$DEPLOY_STATE/previous-good-sha.tmp.$$" "$DEPLOY_STATE/previous-good-sha"
+            fi
+            printf '%s\n' "$DEPLOY_SHA" > "$DEPLOY_STATE/last-good-sha.tmp.$$"
+            mv -f "$DEPLOY_STATE/last-good-sha.tmp.$$" "$DEPLOY_STATE/last-good-sha"
             echo "==> last-good-sha recorded: $DEPLOY_SHA (/var/www/Web-Downloader-Extension/.deploy/last-good-sha)"
 
   # ---------------------------------------------------------------------------
@@ -372,6 +414,11 @@ jobs:
           command_timeout: 30m
           script: |
             set -e
+            # Shared deploy lock (also taken by rollback-backend.sh and
+            # monolith-release.sh): never two mutators on the host at once.
+            mkdir -p "$HOME/.deploy"
+            exec 9>"$HOME/.deploy/lock"
+            flock -w 1800 9 || { echo "::error::could not take $HOME/.deploy/lock within 30 min (another deploy/rollback/release running?)"; exit 1; }
             cd /var/www/Web-Downloader-Extension
             git fetch origin
             remote_tip="$(git rev-parse origin/pagepocket)"
@@ -420,21 +467,38 @@ jobs:
             #    failed install/build exits here (set -e) with nothing swapped.
             #    Copy the gated source (without live artifacts) into NEW, then
             #    symlink the shared files in and build there.
-            rm -rf "$NEW"
-            mkdir -p "$NEW"
-            tar -C "$APP" --exclude=./node_modules --exclude=./.next \
-              --exclude='./.next.bak-*' --exclude=./next.log --exclude=./logs \
-              -cf - . | tar -C "$NEW" -xf -
+            #    If this SHA is ALREADY the live release (re-run / re-push),
+            #    never `rm -rf` it — that would wipe the tree the running
+            #    server reads from. Reuse it instead.
+            LIVE_TARGET=$(readlink "$CURRENT" 2>/dev/null || echo "")
+            ALREADY_LIVE=0
+            if [ "$LIVE_TARGET" = "frontend-releases/$DEPLOY_SHA" ] && [ -s "$NEW/.next/BUILD_ID" ]; then
+              ALREADY_LIVE=1
+              echo "==> $DEPLOY_SHA is already the live release — skipping rebuild"
+            else
+              rm -rf "$NEW"
+              mkdir -p "$NEW"
+              tar -C "$APP" --exclude=./node_modules --exclude=./.next \
+                --exclude='./.next.bak-*' --exclude=./next.log --exclude=./logs \
+                -cf - . | tar -C "$NEW" -xf -
             # Shared, release-independent files (relative targets: NEW sits
             # two levels below pagepocket/). `next start` auto-loads
             # .env.production.local from the app dir; stdout goes to journald
             # under systemd (D9), next.log/logs stay shared append-only files.
-            ln -sfn ../../frontend-shared/.env.production.local "$NEW/.env.production.local"
-            ln -sfn ../frontend-shared/logs "$NEW/logs"
-            ln -sfn ../frontend-shared/next.log "$NEW/next.log"
-            ( cd "$NEW" && pnpm install --frozen-lockfile && pnpm build )
-            test -s "$NEW/.next/BUILD_ID"
-            echo "==> new release built OK ($NEW, BUILD_ID $(cat "$NEW/.next/BUILD_ID"))"
+              ln -sfn ../../frontend-shared/.env.production.local "$NEW/.env.production.local"
+              ln -sfn ../frontend-shared/logs "$NEW/logs"
+              ln -sfn ../frontend-shared/next.log "$NEW/next.log"
+              ( cd "$NEW" && pnpm install --frozen-lockfile && pnpm build )
+              test -s "$NEW/.next/BUILD_ID"
+              echo "==> new release built OK ($NEW, BUILD_ID $(cat "$NEW/.next/BUILD_ID"))"
+            fi
+
+            # Atomic symlink swap: build a temp symlink, then rename(2) it
+            # over the live one (`ln -sfn` unlinks then creates = a window
+            # where frontend-current does not exist).
+            swap_link() { # swap_link TARGET
+              ln -sfn "$1" "$CURRENT.tmp.$$" && mv -T "$CURRENT.tmp.$$" "$CURRENT"
+            }
 
             # 4.3/D2: three-probe health gate — reusable, runs after deploy
             # AND after any rollback; echoes one PASS/FAIL line per probe.
@@ -466,10 +530,12 @@ jobs:
                 *)     echo "FAIL  probe (a) GET /           -> HTTP ${hf_home:-none}"; hf_status=1 ;;
               esac
               hf_login=$(curl -s -o /tmp/pagepocket-probe-login.html -w '%{http_code}' http://127.0.0.1:3000/login || true)
-              if [ "$hf_login" = "200" ] && grep -q 'Sign in' /tmp/pagepocket-probe-login.html; then
-                echo "PASS  probe (b) GET /login       -> HTTP 200 with marker 'Sign in'"
+              # Same marker + grep as scripts/prod/frontend-health.sh
+              # (LOGIN_MARKER): the marketing nav anchor, server-rendered.
+              if [ "$hf_login" = "200" ] && grep -qF -- '>Sign in</a>' /tmp/pagepocket-probe-login.html; then
+                echo "PASS  probe (b) GET /login       -> HTTP 200 with marker '>Sign in</a>'"
               else
-                echo "FAIL  probe (b) GET /login       -> HTTP ${hf_login:-none} (marker 'Sign in' not found)"; hf_status=1
+                echo "FAIL  probe (b) GET /login       -> HTTP ${hf_login:-none} (marker '>Sign in</a>' not found)"; hf_status=1
               fi
               hf_sess=$(curl -s -o /tmp/pagepocket-probe-session.json -w '%{http_code}' http://127.0.0.1:3000/api/session || true)
               hf_sess_ok=0
@@ -496,7 +562,7 @@ jobs:
             #    this unit — there is no separate `stop` step).
             PREV_TARGET=$(readlink "$CURRENT" 2>/dev/null || echo "")
             echo "==> live release before swap: ${PREV_TARGET:-<none>}"
-            ln -sfn "frontend-releases/$DEPLOY_SHA" "$CURRENT"
+            swap_link "frontend-releases/$DEPLOY_SHA"
             swap_ok=0
             if sudo systemctl restart pagepocket-frontend && systemctl is-active --quiet pagepocket-frontend; then
               if health_frontend; then swap_ok=1; fi
@@ -528,11 +594,16 @@ jobs:
             #    one unit (deployment-routing spec). Then re-run the SAME
             #    probes and report BOTH results.
             echo "::error::frontend release $DEPLOY_SHA failed its health gate (probe FAIL lines / journal above) — rolling back to ${PREV_TARGET:-<none>}"
+            if [ "$PREV_TARGET" = "frontend-releases/$DEPLOY_SHA" ]; then
+              echo "::error::this SHA was already the live release before the run (re-deploy); no different release to roll back to — journal excerpt:"
+              journalctl -u pagepocket-frontend -n 50 --no-pager || true
+              exit 1
+            fi
             if [ -z "$PREV_TARGET" ]; then
               echo "::error::NO ROLLBACK TARGET: frontend-current pointed nowhere before this deploy — cannot roll back. Leaving $NEW in place; manual intervention required."
               exit 1
             fi
-            ln -sfn "$PREV_TARGET" "$CURRENT"
+            swap_link "$PREV_TARGET"
             rb_ok=0
             if sudo systemctl restart pagepocket-frontend && systemctl is-active --quiet pagepocket-frontend; then
               if health_frontend; then

@@ -6,14 +6,15 @@ The LIVE nginx config lives on the host in `/etc/nginx/sites-enabled/` and is
 **copy-in references**: an operator copies the directives/includes into the
 host's server blocks; they are never deployed automatically.
 
-Two of the snippets are not hand-maintained at all — they are GENERATED from
+Three of the files are not hand-maintained at all — they are GENERATED from
 Cloudflare's published range lists by `scripts/prod/update-cloudflare-ips.sh`
 (dry-run by default; `--apply` installs to `/etc/nginx/snippets/` with backup +
 `nginx -t` + reload; runbook §1b):
 
 | File                              | What it is                                                                                                                                               | Installed where (by the script)              |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `cloudflare-allow.conf`           | `allow <CF range>;` per published range + `deny all;` — include in EVERY public `server{}`                                                               | `/etc/nginx/snippets/cloudflare-allow.conf`  |
+| `cloudflare-geo.conf`             | `geo $realip_remote_addr $from_cloudflare { default 0; <CF range> 1; ... }` — **http{} context** (auto-included from `conf.d/`)                          | `/etc/nginx/conf.d/cloudflare-geo.conf`      |
+| `cloudflare-gate.conf`            | `if ($from_cloudflare = 0) { return 444; }` — include in EVERY public `server{}`, after the realip snippet                                               | `/etc/nginx/snippets/cloudflare-gate.conf`   |
 | `cloudflare-realip.conf`          | `set_real_ip_from <CF range>;` per range + `real_ip_header CF-Connecting-IP; real_ip_recursive on;` — include once per public site (or once at `http{}`) | `/etc/nginx/snippets/cloudflare-realip.conf` |
 | `header-overwrites.conf`          | the five upstream identity headers, OVERWRITE semantics (never pass client values through)                                                               | copy into the site config (reference)        |
 | `default-server.conf`             | catch-all vhosts on 80/443 returning 444 (TLS handshake rejected — no cert needed)                                                                       | copy into `/etc/nginx/sites-enabled/`        |
@@ -30,7 +31,7 @@ server {
 
     proxy_set_header Host $host;                 # per-site policy (see caveat below)
     include snippets/cloudflare-realip.conf;     # 1) restore real client IP (server level)
-    include snippets/cloudflare-allow.conf;      # 2) Cloudflare-only: ranges, then deny all
+    include snippets/cloudflare-gate.conf;       # 2) Cloudflare-only: 444 unless the TCP peer is a CF range
     include snippets/authenticated-origin-pulls.conf;  # 3) OPTIONAL AOP (no-op while commented)
     include snippets/header-overwrites.conf;     # 4) overwrite identity headers (server level)
 
@@ -47,9 +48,36 @@ server {
 ```
 
 Apply the same pattern to `pagepocket.app`, `server.pagepocket.app` and the
-default server (`default-server.conf`). `allow`/`deny` and
-`set_real_ip_from`/`real_ip_header` are valid at http, server AND location
-level, so the includes work in all of those contexts.
+default server (`default-server.conf`).
+
+### Why a geo gate, not `allow`/`deny`
+
+`real_ip` rewrites `$remote_addr` to the visitor address in the post-read
+phase, **before** the access phase where `allow`/`deny` run. With both in one
+`server{}`, `allow <CF ranges>; deny all;` therefore checks the visitor and
+denies everyone. The generated `geo $realip_remote_addr $from_cloudflare` map
+keys on the original TCP peer, which realip leaves untouched in
+`$realip_remote_addr`, so restoration and gating coexist. The map is evaluated
+per request (no ordering dependency). Requires `ngx_http_realip_module`
+(`nginx -V` shows `--with-http_realip_module`; the distro package has it).
+
+### Upstream identity headers
+
+`header-overwrites.conf` sets `X-Real-IP`, `X-Forwarded-For`,
+`CF-Connecting-IP` (all `$remote_addr`, the verified client), `X-Forwarded-Proto`
+and `X-Forwarded-Host` with overwrite semantics. Client-sent values never reach
+the upstream; `$proxy_add_x_forwarded_for` is deliberately not used. A static
+check (`.github/scripts/check_nginx_edge.py`, run in CI) guards both this file
+and the geo-gate design.
+
+### Alternative: firewall-only (ufw)
+
+The generator also emits `cloudflare-ufw.sh` (80,443/tcp from CF ranges only,
+SSH pinned open first). It can replace or complement the nginx gate: with ufw
+enforcing Cloudflare-only at the packet level the gate is defence in depth.
+It is never executed automatically — review, then run as root, keeping a
+second SSH session open. Beware Docker-published ports bypass ufw (they go
+through the `DOCKER` iptables chain); nginx on the host is not affected.
 
 ## Rollout + verification
 

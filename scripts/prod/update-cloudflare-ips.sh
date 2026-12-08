@@ -6,11 +6,17 @@
 #
 # The production origin (nginx :443 on the host) must accept HTTP(S) ONLY from
 # Cloudflare. This script fetches Cloudflare's published ranges, validates
-# every line as a strict CIDR, and generates THREE artifacts into a staging
+# every line as a strict CIDR, and generates FOUR artifacts into a staging
 # (temp) dir:
 #
-#   cloudflare-allow.conf   one `allow <cidr>;` per range + final `deny all;`
-#                           (include in every public server{} block)
+#   cloudflare-geo.conf     http{}-context map (install in conf.d/):
+#                             geo $realip_remote_addr $from_cloudflare {
+#                                 default 0;  <cidr> 1; ... }
+#                           $realip_remote_addr is the ORIGINAL TCP peer, i.e.
+#                           still the connecting address after the realip
+#                           module has rewritten $remote_addr.
+#   cloudflare-gate.conf    server{}-context: `if ($from_cloudflare = 0) {
+#                           return 444; }` — include in EVERY public server{}.
 #   cloudflare-realip.conf  one `set_real_ip_from <cidr>;` per range +
 #                           `real_ip_header CF-Connecting-IP;
 #                           real_ip_recursive on;`
@@ -21,16 +27,22 @@
 #                           executes it; the operator reviews + runs it by
 #                           hand per the runbook (§1b rollout order).
 #
+# WHY a geo gate and not allow/deny: realip rewrites $remote_addr BEFORE the
+# access phase, so `allow <CF ranges>; deny all;` in the same server{} would
+# test the VISITOR address and block everyone. The geo map keys on the
+# pre-rewrite peer instead, so real_ip restoration and the Cloudflare-only
+# gate coexist. (Alternative with no nginx involvement: the ufw script.)
+#
 # Default install paths (env-overridable, documented here by contract):
-#   /etc/nginx/snippets/cloudflare-allow.conf
+#   /etc/nginx/conf.d/cloudflare-geo.conf       (http{} — conf.d is included there)
+#   /etc/nginx/snippets/cloudflare-gate.conf
 #   /etc/nginx/snippets/cloudflare-realip.conf
 #   /usr/local/sbin/cloudflare-ufw.sh      (installed by --apply, never run)
 #
 # Validation BEFORE anything is touched: `nginx -t` runs against a SYNTHETIC
-# minimal config inside the staging dir that `include`s the two generated
-# files (allow/deny and set_real_ip_from/real_ip_header are valid http-level
-# directives) — both files are syntax- AND range-checked without involving the
-# live config. A failed synthetic test exits non-zero with no change.
+# minimal config inside the staging dir that `include`s the generated files
+# (geo at http level; realip + gate inside a server{}) — they are syntax- AND
+# range-checked without involving the live config. A failed synthetic test exits non-zero with no change.
 #
 # Usage:
 #   update-cloudflare-ips.sh               # DRY-RUN (default): fetch, validate,
@@ -59,6 +71,7 @@
 # Env overrides (defaults shown):
 #   NGINX_BIN=nginx                    SYSTEMCTL_BIN=systemctl
 #   NGINX_SNIPPET_DIR=/etc/nginx/snippets
+#   NGINX_CONFD_DIR=/etc/nginx/conf.d
 #   UFW_INSTALL_PATH=/usr/local/sbin/cloudflare-ufw.sh
 #   CF_IPS_V4_URL=https://www.cloudflare.com/ips-v4
 #   CF_IPS_V6_URL=https://www.cloudflare.com/ips-v6
@@ -76,6 +89,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 NGINX_BIN="${NGINX_BIN:-nginx}"
 SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl}"
 NGINX_SNIPPET_DIR="${NGINX_SNIPPET_DIR:-/etc/nginx/snippets}"
+NGINX_CONFD_DIR="${NGINX_CONFD_DIR:-/etc/nginx/conf.d}"
 UFW_INSTALL_PATH="${UFW_INSTALL_PATH:-/usr/local/sbin/cloudflare-ufw.sh}"
 CF_IPS_V4_URL="${CF_IPS_V4_URL:-https://www.cloudflare.com/ips-v4}"
 CF_IPS_V6_URL="${CF_IPS_V6_URL:-https://www.cloudflare.com/ips-v6}"
@@ -83,7 +97,8 @@ CURL_MAX_TIME="${CURL_MAX_TIME:-30}"
 MIN_CF_RANGES_V4="${MIN_CF_RANGES_V4:-10}"
 MIN_CF_RANGES_V6="${MIN_CF_RANGES_V6:-3}"
 
-ALLOW_CONF="cloudflare-allow.conf"
+GEO_CONF="cloudflare-geo.conf"
+GATE_CONF="cloudflare-gate.conf"
 REALIP_CONF="cloudflare-realip.conf"
 UFW_SCRIPT="cloudflare-ufw.sh"
 TAG="cloudflare-ips-update"
@@ -121,7 +136,7 @@ command -v "$NGINX_BIN" >/dev/null 2>&1 \
 
 if [ "$APPLY" -eq 1 ]; then
   [ "$(id -u)" -eq 0 ] \
-    || die "--apply requires root (writes $NGINX_SNIPPET_DIR + $UFW_INSTALL_PATH, runs nginx -t, reloads nginx). Re-run as: sudo $0 --apply   (dry-run needs no root: $0)"
+    || die "--apply requires root (writes $NGINX_CONFD_DIR + $NGINX_SNIPPET_DIR + $UFW_INSTALL_PATH, runs nginx -t, reloads nginx). Re-run as: sudo $0 --apply   (dry-run needs no root: $0)"
   command -v "$SYSTEMCTL_BIN" >/dev/null 2>&1 \
     || die "required command not found: $SYSTEMCTL_BIN (--apply reloads nginx via systemctl)"
   # Gate BEFORE touching anything: if the live config already fails nginx -t,
@@ -136,7 +151,8 @@ mode="DRY-RUN (no changes; re-run with --apply to install + reload)"
 [ "$APPLY" -eq 1 ] && mode="APPLY"
 log "update-cloudflare-ips.sh — $mode"
 log "  install targets:"
-log "    $NGINX_SNIPPET_DIR/$ALLOW_CONF"
+log "    $NGINX_CONFD_DIR/$GEO_CONF"
+log "    $NGINX_SNIPPET_DIR/$GATE_CONF"
 log "    $NGINX_SNIPPET_DIR/$REALIP_CONF"
 log "    $UFW_INSTALL_PATH        (installed by --apply, NEVER executed here)"
 log ""
@@ -209,16 +225,30 @@ validate "$STAGING/ips-v6.raw" "$STAGING/ips-v6.validated" 6 "ips-v6 ($CF_IPS_V6
 # --- generate the three artifacts --------------------------------------------
 GEN_NOTE="# GENERATED by scripts/prod/update-cloudflare-ips.sh at $(date -u '+%Y-%m-%d %H:%M:%S UTC') — DO NOT EDIT; re-run the generator (weekly: cloudflare-ips-update.timer)."
 
-# (a) nginx allow-list: CF ranges, then deny all.
+# (a) http{}-level geo map keyed on the ORIGINAL peer address.
 {
   echo "$GEN_NOTE"
   echo "# Source: $CF_IPS_V4_URL + $CF_IPS_V6_URL (each line strict-CIDR validated)."
-  echo "# Include inside EVERY public server{} block: pagepocket.app, app.pagepocket.app,"
-  echo "# server.pagepocket.app AND the default server (see scripts/prod/nginx/README.md)."
-  while IFS= read -r cidr; do printf 'allow %s;\n' "$cidr"; done < "$STAGING/ips-v4.validated"
-  while IFS= read -r cidr; do printf 'allow %s;\n' "$cidr"; done < "$STAGING/ips-v6.validated"
-  echo "deny all;"
-} > "$STAGING/$ALLOW_CONF"
+  echo "# http{} context ONLY (conf.d/ is included there). \$realip_remote_addr is the"
+  echo "# TCP peer BEFORE realip rewrote \$remote_addr, so this stays correct when"
+  echo "# cloudflare-realip.conf is active in the same server{}."
+  echo "geo \$realip_remote_addr \$from_cloudflare {"
+  echo "    default 0;"
+  while IFS= read -r cidr; do printf '    %s 1;\n' "$cidr"; done < "$STAGING/ips-v4.validated"
+  while IFS= read -r cidr; do printf '    %s 1;\n' "$cidr"; done < "$STAGING/ips-v6.validated"
+  echo "}"
+} > "$STAGING/$GEO_CONF"
+
+# (a2) server{}-level gate.
+{
+  echo "$GEN_NOTE"
+  echo "# Include inside EVERY public server{} block (pagepocket.app, app.pagepocket.app,"
+  echo "# server.pagepocket.app) AFTER cloudflare-realip.conf. Requires the geo map in"
+  echo "# conf.d/$GEO_CONF. 444 = close the connection without a response."
+  echo "if (\$from_cloudflare = 0) {"
+  echo "    return 444;"
+  echo "}"
+} > "$STAGING/$GATE_CONF"
 
 # (b) nginx real-IP restoration: trust CF-Connecting-IP only from CF ranges.
 {
@@ -226,7 +256,8 @@ GEN_NOTE="# GENERATED by scripts/prod/update-cloudflare-ips.sh at $(date -u '+%Y
   echo "# Restore the real client address from Cloudflare's CF-Connecting-IP, but ONLY for"
   echo "# connections from Cloudflare ranges — after this, \$remote_addr IS the verified"
   echo "# client, and scripts/prod/nginx/header-overwrites.conf propagates it upstream."
-  echo "# Include once per public server{} block (or once at http{} level)."
+  echo "# Include once per public server{} block (or once at http{} level). Do NOT pair"
+  echo "# it with allow/deny in the same server{} — use the geo gate (cloudflare-gate.conf)."
   while IFS= read -r cidr; do printf 'set_real_ip_from %s;\n' "$cidr"; done < "$STAGING/ips-v4.validated"
   while IFS= read -r cidr; do printf 'set_real_ip_from %s;\n' "$cidr"; done < "$STAGING/ips-v6.validated"
   echo "real_ip_header CF-Connecting-IP;"
@@ -293,9 +324,13 @@ TEST_CONF="$STAGING/nginx-synthetic.conf"
   echo "events { worker_connections 16; }"
   echo "http {"
   echo "    access_log off;"
-  echo "    include $STAGING/$ALLOW_CONF;"
-  echo "    include $STAGING/$REALIP_CONF;"
-  echo "    server { listen 127.0.0.1:18443; return 444; }"
+  echo "    include $STAGING/$GEO_CONF;"
+  echo "    server {"
+  echo "        listen 127.0.0.1:18443;"
+  echo "        include $STAGING/$REALIP_CONF;"
+  echo "        include $STAGING/$GATE_CONF;"
+  echo "        return 204;"
+  echo "    }"
   echo "}"
 } > "$TEST_CONF"
 if ! NGINX_T_OUT="$("$NGINX_BIN" -t -c "$TEST_CONF" 2>&1)"; then
@@ -318,7 +353,8 @@ print_diff() { # print_diff INSTALLED_PATH STAGED_PATH LABEL
 if [ "$APPLY" -eq 0 ]; then
   log ""
   log "=== DRY-RUN result (staging dir $STAGING is temp — diffs below are the record) ==="
-  print_diff "$NGINX_SNIPPET_DIR/$ALLOW_CONF" "$STAGING/$ALLOW_CONF" "$ALLOW_CONF"
+  print_diff "$NGINX_CONFD_DIR/$GEO_CONF" "$STAGING/$GEO_CONF" "$GEO_CONF"
+  print_diff "$NGINX_SNIPPET_DIR/$GATE_CONF" "$STAGING/$GATE_CONF" "$GATE_CONF"
   print_diff "$NGINX_SNIPPET_DIR/$REALIP_CONF" "$STAGING/$REALIP_CONF" "$REALIP_CONF"
   print_diff "$UFW_INSTALL_PATH" "$STAGING/$UFW_SCRIPT" "$UFW_SCRIPT"
   log ""
@@ -336,34 +372,47 @@ fi
 
 TS="$(date +%Y%m%d_%H%M%S)"
 
-install_conf() { # install_conf SRC DEST MODE — copy into the destination
-  # DIRECTORY, then rename within it. `mv` across filesystems (staging → /etc)
-  # is NOT atomic; a rename inside the target dir always is.
-  local src="$1" dest="$2" mode="$3" tmp="${2}.tmp.$$"
-  if ! cp -- "$src" "$tmp"; then rm -f -- "$tmp"; return 1; fi
-  if ! chmod "$mode" "$tmp"; then rm -f -- "$tmp"; return 1; fi
-  if ! mv -f -- "$tmp" "$dest"; then rm -f -- "$tmp"; return 1; fi
+declare -a DESTS=() MODES=() SRCS=() BACKUPS=() TMPS=()
+
+# Three phases so the live files change in ONE short burst of same-directory
+# renames (each atomic), never interleaved with slow work:
+#   1. prepare: copy every new file to <dest>.tmp.$$ in its destination dir
+#      (same filesystem → rename is atomic) and back up the existing files;
+#   2. swap: rename all tmp files into place back-to-back;
+#   3. verify with the FULL live `nginx -t`; only then install ufw + reload.
+# Any failure → restore_all puts every backup back (or removes new files).
+add_target() { # add_target SRC DEST MODE
+  SRCS+=("$1"); DESTS+=("$2"); MODES+=("$3"); TMPS+=("${2}.tmp.$$"); BACKUPS+=("")
 }
 
-declare -a DESTS=() MODES=() SRCS=() BACKUPS=()
+prepare_all() {
+  local i
+  for i in "${!DESTS[@]}"; do
+    if ! mkdir -p -- "$(dirname -- "${DESTS[$i]}")"; then log "  cannot create dir for ${DESTS[$i]}"; return 1; fi
+    if ! cp -- "${SRCS[$i]}" "${TMPS[$i]}" || ! chmod "${MODES[$i]}" "${TMPS[$i]}"; then
+      log "  prepare FAILED: ${DESTS[$i]}"; return 1
+    fi
+    if [ -e "${DESTS[$i]}" ]; then
+      local bak="${DESTS[$i]}.bak-$TS"
+      if ! cp -p -- "${DESTS[$i]}" "$bak"; then log "  backup FAILED: ${DESTS[$i]}"; return 1; fi
+      BACKUPS[$i]="$bak"
+      log "  backup  : ${DESTS[$i]} -> $bak"
+    fi
+  done
+}
 
-stage_install() { # stage_install SRC DEST MODE
-  SRCS+=("$1"); DESTS+=("$2"); MODES+=("$3")
-  if [ -e "$2" ]; then
-    local bak="$2.bak-$TS"
-    if ! cp -p -- "$2" "$bak"; then log "  backup FAILED: $2"; return 1; fi
-    BACKUPS+=("$bak")
-    log "  backup  : $2 -> $bak"
-  else
-    BACKUPS+=("")                   # first install: "restore" = remove the new file
-  fi
-  if ! install_conf "$1" "$2" "$3"; then log "  install FAILED: $2"; return 1; fi
-  log "  installed: $1 -> $2"
+swap_all() {
+  local i
+  for i in "${!DESTS[@]}"; do
+    if ! mv -f -- "${TMPS[$i]}" "${DESTS[$i]}"; then log "  install FAILED: ${DESTS[$i]}"; return 1; fi
+    log "  installed: ${DESTS[$i]}"
+  done
 }
 
 restore_all() {
   local i
   for i in "${!DESTS[@]}"; do
+    rm -f -- "${TMPS[$i]}"
     if [ -n "${BACKUPS[$i]}" ] && [ -e "${BACKUPS[$i]}" ]; then
       if mv -f -- "${BACKUPS[$i]}" "${DESTS[$i]}"; then
         log "  restored : ${DESTS[$i]} (from ${BACKUPS[$i]})"
@@ -378,18 +427,19 @@ restore_all() {
 }
 
 apply_sequence() {
-  if ! mkdir -p -- "$NGINX_SNIPPET_DIR"; then log "  cannot create $NGINX_SNIPPET_DIR"; return 1; fi
-  stage_install "$STAGING/$ALLOW_CONF"  "$NGINX_SNIPPET_DIR/$ALLOW_CONF"  0644 || return 1
-  stage_install "$STAGING/$REALIP_CONF" "$NGINX_SNIPPET_DIR/$REALIP_CONF" 0644 || return 1
-  # Full LIVE config test with the new files in place — before the ufw script
-  # install and strictly before any reload.
+  add_target "$STAGING/$GEO_CONF"    "$NGINX_CONFD_DIR/$GEO_CONF"      0644
+  add_target "$STAGING/$GATE_CONF"   "$NGINX_SNIPPET_DIR/$GATE_CONF"   0644
+  add_target "$STAGING/$REALIP_CONF" "$NGINX_SNIPPET_DIR/$REALIP_CONF" 0644
+  add_target "$STAGING/$UFW_SCRIPT"  "$UFW_INSTALL_PATH"               0755
+  prepare_all || return 1
+  swap_all || return 1
+  # Full LIVE config test with the new files in place — strictly before reload.
   if ! "$NGINX_BIN" -t >"$STAGING/live-nginx-t.log" 2>&1; then
     sed 's/^/  /' "$STAGING/live-nginx-t.log" >&2
     log "  live 'nginx -t' FAILED with the new files installed"
     return 1
   fi
-  log "  live nginx -t: OK (full config incl. the new snippets)"
-  stage_install "$STAGING/$UFW_SCRIPT" "$UFW_INSTALL_PATH" 0755 || return 1
+  log "  live nginx -t: OK (full config incl. the new files)"
   log "  ufw script installed but NOT run — review + execute by hand (runbook §1b)"
   # Reload is the ONLY live-affecting step — it runs strictly last.
   if ! "$SYSTEMCTL_BIN" reload nginx; then
@@ -397,6 +447,11 @@ apply_sequence() {
     return 1
   fi
   log "  nginx reloaded with the new Cloudflare ranges"
+  if [ -e "$NGINX_SNIPPET_DIR/cloudflare-allow.conf" ]; then
+    log "  NOTE: legacy $NGINX_SNIPPET_DIR/cloudflare-allow.conf still exists. It is no longer"
+    log "        generated; if any server{} still includes it TOGETHER with realip it blocks"
+    log "        everyone — replace that include with cloudflare-gate.conf (runbook §1b)."
+  fi
   return 0
 }
 
