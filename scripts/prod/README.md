@@ -1394,3 +1394,30 @@ Deploy prerequisites for Google sign-in (backend side):
   (nullable unique `google_sub`, nullable `password_hash`) to run
   **before** the new backend handles traffic — deploy backend + migration
   first, extension build last.
+
+## 14. monolith deploy record (2026-12-08)
+
+First monolith release under the uid-10001 image, executed per §Monolith
+release by the coordinator agent (user-ordered).
+
+- **SHAs:** released tree `954a43c` (origin/pagepocket tip; `server/` code
+  identical to `d8addb7`). PREV_SHA (rollback tree): `954a43c`; previous
+  running container was the pre-rootless image from 2026-11-11 (uid 0).
+- **Pre-migration backup:** `website_downloader_pre-deploy-d8addb78f012_20261208_074530.sql.gz`
+  (`/home/siim/backups/mysql/pre-deploy/`, tagged run, local-only).
+- **Host prep:** `chown -R 10001:10001 server/storage` (was `root:root 0755`).
+- **Migrations:** `alembic upgrade head` → `008 → 009_client_api_key_hash_only
+(IRREVERSIBLE)` → `010_html_chunks_page_scroll_unique`; alembic_version now
+  `010`.
+- **Row counts:** clients 4 (plaintext `api_key` 4 → **0**; `api_key_hash`
+  present on all 4); html_chunks 0 → 0 (dedup no-op, empty table).
+- **Container:** `server-app-1` recreated — `uid=10001(app)`,
+  groups include `10002`; `extension-server-key.pem` group-readable inside
+  the container (`0640 root:10002` after §9 cert hardening).
+- **Health + round-trip:** `/api/v1/health` 200 (local + public). Scratch
+  client registered (201, minted key returned once), `POST /api/v1/sessions`
+  with `X-API-Key` → 201 session + storage dir created by uid 10001 —
+  hash-only auth proven end-to-end. Probe rows deleted afterwards
+  (session + client residue 0/0; session storage dir removed).
+- **Confinement:** auth/library/search/share/archive-service have NO
+  published ports (mTLS-only) — unchanged.
