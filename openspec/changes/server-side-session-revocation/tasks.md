@@ -37,7 +37,7 @@
 
 - [x] 6.1 `make lint`, `make test` (auth-service + gateway), and `pnpm test` in the frontend all green; stub-freshness CI passes
 - [ ] 6.2 Manual reproduction checklist from the bug report: login → capture cookies → logout → replay `pp_access` (rejected within the 30 s bound) → replay `pp_refresh` (refresh fails / reuse defence) → `GET /api/session` returns `authenticated: false`
-- [ ] 6.3 Deployment sequence documented in `scripts/prod` / runbook notes: `make migrate` before restarting auth-service and gateway, then frontend build; rollback = redeploy previous images (additive column and proto fields are inert)
+- [x] 6.3 Deployment sequence documented in `scripts/prod` / runbook notes: `make migrate` before restarting auth-service and gateway, then frontend build; rollback = redeploy previous images (additive column and proto fields are inert)
 
 ## 7. Asset-token revocation gap (follow-up from security audit)
 

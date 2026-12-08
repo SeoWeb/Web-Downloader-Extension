@@ -83,6 +83,19 @@ services:
       # production requires real values via the prod overlay + host .env.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # fix-register-user-enumeration: optional outbound mail (shared/mailer.py).
+      # Passthrough only, no committed secret. With SMTP_HOST unset/empty the
+      # mailer is log-only (mail is skipped, nothing fails). In prod the base
+      # map merges into the overlay, so these apply there too.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
+      SMTP_TIMEOUT_SECS: ${SMTP_TIMEOUT_SECS:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-}
     depends_on:
       mysql:
         condition: service_healthy

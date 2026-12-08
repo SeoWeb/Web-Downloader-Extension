@@ -31,7 +31,7 @@
 ## 5. Docs
 
 - [x] 5.1 `pagepocket/frontend/README.md`: remove the `COOKIE_DOMAIN` row from the env table (~line 22) and note that dev auth requires a localhost/http-trustworthy origin because `Secure` is now unconditional (design.md Decision 3 risk).
-- [ ] 5.2 `scripts/prod/README.md`: update the `pp_access`/`pp_refresh` references found by grep (~lines 656–670, incident notes) to the new names or annotate them as historical pre-migration names; docs only.
+- [x] 5.2 `scripts/prod/README.md`: update the `pp_access`/`pp_refresh` references found by grep (~lines 656–670, incident notes) to the new names or annotate them as historical pre-migration names; docs only.
 
 ## 6. Verification (local only — no deployment in this change)
 

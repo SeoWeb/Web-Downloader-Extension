@@ -38,4 +38,4 @@
 - [x] 6.2 Run api-gateway pytest suite — all green
 - [x] 6.3 Run frontend checks: vitest, eslint, prettier, `pnpm build`
 - [ ] 6.4 Manual smoke with docker-compose: register a new email and re-register the same email — both return identical 202 responses; with `SMTP_HOST` unset confirm skip-and-log; if a local SMTP catcher (e.g. MailHog) is available, confirm exactly one notification email per duplicate per hour
-- [ ] 6.5 Document the new `SMTP_*` / `MAIL_FROM` env vars in the deployment env files/runbook (`pagepocket` compose env, `scripts/prod` runbook notes); staging/prod values supplied by ops
+- [x] 6.5 Document the new `SMTP_*` / `MAIL_FROM` env vars in the deployment env files/runbook (`pagepocket` compose env, `scripts/prod` runbook notes); staging/prod values supplied by ops
