@@ -8,8 +8,13 @@ Identity (D4: one Redis key namespace per class, so one class exhausting
 its budget never consumes another class's):
 - authenticated routes  → ``user:{user_id}``          (600/min)
 - /api/v1/auth/* routes → ``ip_auth:{client}``        (20/min)
+- /api/v1/archive/pages/{id}/f/** (archived file/asset reads; one page
+  load fans out to hundreds of sub-resources)
+                        → ``user_archive_asset:{user_id}`` (6000/min default,
+                          env ARCHIVE_ASSET_LIMIT_PER_WINDOW) — its own bucket,
+                          so asset serving never eats the 600/min API budget
 - /api/v1/share/public/{token}/f/** and /{token}/images
-                        → ``ip_share_asset:{client}``  (300/min default,
+                        → ``ip_share_asset:{client}``  (3000/min default,
                           env SHARE_ASSET_LIMIT_PER_WINDOW)
 - other /api/v1/share/public/* routes (viewer resolve/validate)
                         → ``ip_share_view:{client}``   (20/min, the same
@@ -38,7 +43,8 @@ import time
 from config import trusted_proxies as parse_trusted_proxies
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from serving import is_navigation_request, sandbox_headers
+from starlette.responses import JSONResponse, Response
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +53,15 @@ SHARE_PUBLIC_LIMIT_PER_WINDOW = AUTH_LIMIT_PER_WINDOW  # viewer class, 20/min
 # D4: share asset reads (public file/image routes) get their own, higher
 # per-IP budget so an asset-heavy archived page neither 429s itself nor
 # consumes the strict viewer/auth budgets. Overridable via
-# SHARE_ASSET_LIMIT_PER_WINDOW.
-SHARE_ASSET_LIMIT_PER_WINDOW = 300
+# SHARE_ASSET_LIMIT_PER_WINDOW. 3000/min: browsing several pages of an
+# archived site pulls hundreds of sub-resources per page.
+SHARE_ASSET_LIMIT_PER_WINDOW = 3000
 SHARE_ASSET_LIMIT_ENV = "SHARE_ASSET_LIMIT_PER_WINDOW"
+# Authenticated archive file/asset reads (viewer iframe sub-resources) get a
+# separate per-user bucket; the general 600/min API bucket was exhausted by a
+# few page loads of an archived site.
+ARCHIVE_ASSET_LIMIT_PER_WINDOW = 6000
+ARCHIVE_ASSET_LIMIT_ENV = "ARCHIVE_ASSET_LIMIT_PER_WINDOW"
 AUTHENTICATED_LIMIT_PER_WINDOW = 600
 WINDOW_SECONDS = 60
 
@@ -61,22 +73,51 @@ FAILURE_COOLDOWN_SECONDS = 5.0
 _KEY_PREFIX = "ratelimit"
 
 _SHARE_PUBLIC_PREFIX = "/api/v1/share/public/"
+_ARCHIVE_PAGES_PREFIX = "/api/v1/archive/pages/"
+
+RATE_LIMITED_HTML = (
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>Too many requests</title><style>body{margin:0;font:16px/1.5 "
+    "system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;"
+    "color:#1f2933;background:#f5f7fa}main{max-width:28rem;padding:2rem;"
+    "text-align:center}h1{font-size:1.25rem;margin:0 0 .75rem}p{margin:0;"
+    "color:#52606d}</style></head><body><main><h1>Too many requests</h1>"
+    "<p>You are browsing faster than we allow right now. Please wait a "
+    "moment and reload this page.</p></main></body></html>"
+)
 
 
-def share_asset_limit_from_env(raw: str | None = None) -> int:
-    """Parse SHARE_ASSET_LIMIT_PER_WINDOW (D4). Default 300.
-
-    Non-integer or <1 values fall back to the default, so a mistyped env can
-    never turn the asset class into a deny-all (0) or an unbounded budget.
-    """
-    source = os.environ.get(SHARE_ASSET_LIMIT_ENV) if raw is None else raw
+def _limit_from_env(env_name: str, default: int, raw: str | None = None) -> int:
+    """Non-integer or <1 values fall back to the default, so a mistyped env
+    can never turn a class into a deny-all (0) or an unbounded budget."""
+    source = os.environ.get(env_name) if raw is None else raw
     if not source or not source.strip():
-        return SHARE_ASSET_LIMIT_PER_WINDOW
+        return default
     try:
         value = int(source)
     except ValueError:
-        return SHARE_ASSET_LIMIT_PER_WINDOW
-    return value if value >= 1 else SHARE_ASSET_LIMIT_PER_WINDOW
+        return default
+    return value if value >= 1 else default
+
+
+def share_asset_limit_from_env(raw: str | None = None) -> int:
+    """Parse SHARE_ASSET_LIMIT_PER_WINDOW (D4). Default 3000."""
+    return _limit_from_env(SHARE_ASSET_LIMIT_ENV, SHARE_ASSET_LIMIT_PER_WINDOW, raw)
+
+
+def archive_asset_limit_from_env(raw: str | None = None) -> int:
+    """Parse ARCHIVE_ASSET_LIMIT_PER_WINDOW. Default 6000."""
+    return _limit_from_env(ARCHIVE_ASSET_LIMIT_ENV, ARCHIVE_ASSET_LIMIT_PER_WINDOW, raw)
+
+
+def is_archive_asset_route(path: str) -> bool:
+    """Whether a path is an archived file/asset read:
+    ``/api/v1/archive/pages/{page_id}/f/{path}`` (routers/archive.py)."""
+    if not path.startswith(_ARCHIVE_PAGES_PREFIX):
+        return False
+    parts = path[len(_ARCHIVE_PAGES_PREFIX):].split("/", 2)
+    return len(parts) == 3 and bool(parts[0]) and parts[1] == "f"
 
 
 def is_share_asset_route(path: str) -> bool:
@@ -305,6 +346,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         authenticated_limit: int = AUTHENTICATED_LIMIT_PER_WINDOW,
         share_public_limit: int = SHARE_PUBLIC_LIMIT_PER_WINDOW,
         share_asset_limit: int | None = None,
+        archive_asset_limit: int | None = None,
         window: int = WINDOW_SECONDS,
         trusted_proxies: tuple[str, ...] = (),
     ):
@@ -316,14 +358,28 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.share_asset_limit = (
             share_asset_limit if share_asset_limit is not None else share_asset_limit_from_env()
         )
+        self.archive_asset_limit = (
+            archive_asset_limit if archive_asset_limit is not None else archive_asset_limit_from_env()
+        )
         self.window = window
         self.trusted_proxies = trusted_proxies if trusted_proxies else parse_trusted_proxies()
 
-    def _rate_limited(self):
+    def _rate_limited(self, request: Request):
+        """429 shaped for who is asking: a small friendly HTML page for
+        browser navigations (an archived link click must never show raw JSON),
+        flat JSON for API/subresource callers. Both carry Retry-After."""
+        retry = {"Retry-After": str(self.window)}
+        if is_navigation_request(request.headers):
+            return Response(
+                content=RATE_LIMITED_HTML,
+                status_code=429,
+                media_type="text/html; charset=utf-8",
+                headers={**sandbox_headers("text/html"), **retry, "Cache-Control": "no-store"},
+            )
         return JSONResponse(
             status_code=429,
             content={"detail": "Rate limit exceeded", "api_version": "v1"},
-            headers={"Retry-After": str(self.window)},
+            headers=retry,
         )
 
     async def dispatch(self, request: Request, call_next):
@@ -337,7 +393,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if path.startswith("/api/v1/auth/"):
             ip = rate_limit_ip_key(client_ip_for_request(request, self.trusted_proxies))
             if not self.limiter.check("ip_auth", ip, self.auth_limit):
-                return self._rate_limited()
+                return self._rate_limited(request)
 
         # Public share routes (D4): two per-IP classes with disjoint Redis
         # namespaces. Asset reads (archived file/image routes) get the higher
@@ -348,14 +404,22 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             ip = rate_limit_ip_key(client_ip_for_request(request, self.trusted_proxies))
             if is_share_asset_route(path):
                 if not self.limiter.check("ip_share_asset", ip, self.share_asset_limit):
-                    return self._rate_limited()
+                    return self._rate_limited(request)
             elif not self.limiter.check("ip_share_view", ip, self.share_public_limit):
-                return self._rate_limited()
+                return self._rate_limited(request)
+
+        # Archived file/asset reads: separate, much higher per-user bucket so a
+        # browsed archived site's sub-resources never exhaust the API budget.
+        elif is_archive_asset_route(path) and hasattr(request.state, "user_id"):
+            if not self.limiter.check(
+                "user_archive_asset", request.state.user_id, self.archive_asset_limit
+            ):
+                return self._rate_limited(request)
 
         # Authenticated routes: per-user limit
         elif hasattr(request.state, "user_id") and not self.limiter.check(
             "user", request.state.user_id, self.authenticated_limit
         ):
-            return self._rate_limited()
+            return self._rate_limited(request)
 
         return await call_next(request)

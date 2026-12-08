@@ -16,13 +16,16 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from middleware.rate_limit import (
     AUTH_LIMIT_PER_WINDOW,
+    ARCHIVE_ASSET_LIMIT_PER_WINDOW,
     AUTHENTICATED_LIMIT_PER_WINDOW,
     SHARE_ASSET_LIMIT_PER_WINDOW,
     SHARE_PUBLIC_LIMIT_PER_WINDOW,
     WINDOW_SECONDS,
     RateLimitMiddleware,
     RedisRateLimiter,
+    archive_asset_limit_from_env,
     client_ip_for_request,
+    is_archive_asset_route,
     is_share_asset_route,
     share_asset_limit_from_env,
 )
@@ -360,7 +363,7 @@ class TestShareRateClasses(unittest.TestCase):
     """Tasks 4.3/4.4 (spec "Public Share Routes Are Rate Limited"): the
     public share routes split into a viewer class (resolve/validate,
     20/min — the auth-class strictness) and an asset class (archived
-    file/image reads, 300/min default) with disjoint Redis key namespaces;
+    file/image reads, 3000/min default) with disjoint Redis key namespaces;
     share traffic never consumes the auth bucket and vice versa."""
 
     TRUSTED_PEER = ("10.0.0.0/8",)
@@ -411,7 +414,7 @@ class TestShareRateClasses(unittest.TestCase):
         """Spec scenario "Legitimate share viewers are unaffected": an
         asset-heavy shared page (100 asset reads by one IP) must not 429."""
         limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
-        app = self._build_app(limiter)  # default budgets: 300 asset / 20 viewer
+        app = self._build_app(limiter)  # default budgets: 3000 asset / 20 viewer
         with TestClient(app, client=self.PEER) as client:
             headers = self._trusted_request(client, "203.0.113.7")
             for _ in range(100):
@@ -423,7 +426,7 @@ class TestShareRateClasses(unittest.TestCase):
                 self.assertEqual(r.status_code, 200)
 
     def test_asset_class_429s_at_the_limit_plus_one(self):
-        """The asset class enforces exactly its own budget (default 300) and
+        """The asset class enforces exactly its own budget (default 3000) and
         the 429 carries Retry-After."""
         limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
         app = self._build_app(limiter)
@@ -498,10 +501,10 @@ class TestShareRateClasses(unittest.TestCase):
 
     def test_exhausting_asset_budget_does_not_affect_auth_admission(self):
         """Spec scenario "Share traffic does not consume the auth budget":
-        300+ asset hits from one IP leave the auth class's own 20/min budget
+        3000+ asset hits from one IP leave the auth class's own 20/min budget
         fully intact."""
         limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
-        app = self._build_app(limiter)  # defaults: asset 300, auth 20
+        app = self._build_app(limiter)  # defaults: asset 3000, auth 20
         with TestClient(app, client=self.PEER) as client:
             headers = self._trusted_request(client, "203.0.113.7")
             asset_url = "/api/v1/share/public/tok/f/assets/img.png"
@@ -543,7 +546,7 @@ class TestShareAssetRouteClassification(unittest.TestCase):
 
 
 class TestShareAssetLimitEnv(unittest.TestCase):
-    """SHARE_ASSET_LIMIT_PER_WINDOW parsing (default 300, forgiving fallback)."""
+    """SHARE_ASSET_LIMIT_PER_WINDOW parsing (default 3000, forgiving fallback)."""
 
     def test_default_when_unset(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -557,6 +560,100 @@ class TestShareAssetLimitEnv(unittest.TestCase):
         for bad in ("abc", "0", "-5", "  ", ""):
             with mock.patch.dict(os.environ, {"SHARE_ASSET_LIMIT_PER_WINDOW": bad}):
                 self.assertEqual(share_asset_limit_from_env(), SHARE_ASSET_LIMIT_PER_WINDOW)
+
+
+class TestArchiveAssetBrowsing(unittest.TestCase):
+    """Browsing an archived site: file/asset GETs must not hit the API bucket
+    (600/min per user), API routes stay limited, and navigations get HTML 429."""
+
+    def _build_app(self, limiter, **kwargs):
+        app = FastAPI()
+        app.add_middleware(RateLimitMiddleware, limiter=limiter, trusted_proxies=(), **kwargs)
+
+        @app.middleware("http")
+        async def fake_auth(request: Request, call_next):
+            if request.headers.get("authorization") == "Bearer tok":
+                request.state.user_id = "user-1"
+            return await call_next(request)
+
+        @app.get("/api/v1/archive/pages")
+        async def pages():
+            return {"pages": []}
+
+        @app.get("/api/v1/archive/pages/{page_id}/f/{file_path:path}")
+        async def file(page_id: str, file_path: str):
+            return {"file": file_path}
+
+        return app
+
+    AUTH = {"Authorization": "Bearer tok"}
+
+    def test_300_archive_asset_gets_not_limited(self):
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter)
+        with TestClient(app) as client:
+            for i in range(300):
+                r = client.get(f"/api/v1/archive/pages/p1/f/assets/a{i}.css", headers=self.AUTH)
+                self.assertEqual(r.status_code, 200, i)
+            # more than the API bucket (600) and it is still fine
+            for i in range(400):
+                r = client.get(f"/api/v1/archive/pages/p1/f/assets/b{i}.js", headers=self.AUTH)
+                self.assertEqual(r.status_code, 200, i)
+            # the API bucket was not consumed by the assets
+            self.assertEqual(client.get("/api/v1/archive/pages", headers=self.AUTH).status_code, 200)
+
+    def test_api_routes_still_limited(self):
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter, authenticated_limit=5)
+        with TestClient(app) as client:
+            for _ in range(5):
+                self.assertEqual(client.get("/api/v1/archive/pages", headers=self.AUTH).status_code, 200)
+            r = client.get("/api/v1/archive/pages", headers=self.AUTH)
+            self.assertEqual(r.status_code, 429)
+            self.assertEqual(r.json(), {"detail": "Rate limit exceeded", "api_version": "v1"})
+            self.assertIn("Retry-After", r.headers)
+
+    def test_archive_asset_class_has_its_own_limit_and_namespace(self):
+        redis_client = fakeredis.FakeStrictRedis()
+        limiter = RedisRateLimiter(client=redis_client)
+        app = self._build_app(limiter, archive_asset_limit=3)
+        with TestClient(app) as client:
+            url = "/api/v1/archive/pages/p1/f/index.html"
+            for _ in range(3):
+                self.assertEqual(client.get(url, headers=self.AUTH).status_code, 200)
+            self.assertEqual(client.get(url, headers=self.AUTH).status_code, 429)
+        keys = {k.decode() for k in redis_client.keys("ratelimit:*")}
+        self.assertEqual(keys, {"ratelimit:user_archive_asset:user-1"})
+
+    def test_429_is_html_for_navigations_and_json_otherwise(self):
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter, archive_asset_limit=1)
+        with TestClient(app) as client:
+            url = "/api/v1/archive/pages/p1/f/page2.html"
+            client.get(url, headers=self.AUTH)
+            r = client.get(url, headers={**self.AUTH, "Sec-Fetch-Dest": "iframe", "Accept": "text/html"})
+            self.assertEqual(r.status_code, 429)
+            self.assertTrue(r.headers["content-type"].startswith("text/html"))
+            self.assertIn("Retry-After", r.headers)
+            self.assertIn("Too many requests", r.text)
+            self.assertNotIn("api_version", r.text)
+            self.assertIn("sandbox", r.headers["content-security-policy"])
+            # sub-resource (script) and plain API callers keep flat JSON
+            r = client.get(url, headers={**self.AUTH, "Sec-Fetch-Dest": "script"})
+            self.assertEqual(r.status_code, 429)
+            self.assertEqual(r.json(), {"detail": "Rate limit exceeded", "api_version": "v1"})
+            self.assertIn("Retry-After", r.headers)
+
+    def test_route_classification_and_env(self):
+        self.assertTrue(is_archive_asset_route("/api/v1/archive/pages/p1/f/a/b.css"))
+        self.assertFalse(is_archive_asset_route("/api/v1/archive/pages"))
+        self.assertFalse(is_archive_asset_route("/api/v1/archive/pages/p1"))
+        self.assertFalse(is_archive_asset_route("/api/v1/archive/pages/p1/zip"))
+        self.assertFalse(is_archive_asset_route("/api/v1/archive/pages/ingest"))
+        self.assertEqual(archive_asset_limit_from_env("bad"), ARCHIVE_ASSET_LIMIT_PER_WINDOW)
+        self.assertEqual(archive_asset_limit_from_env("9"), 9)
+        self.assertGreater(ARCHIVE_ASSET_LIMIT_PER_WINDOW, AUTHENTICATED_LIMIT_PER_WINDOW)
+        self.assertGreaterEqual(SHARE_ASSET_LIMIT_PER_WINDOW, 3000)
 
 
 if __name__ == "__main__":
