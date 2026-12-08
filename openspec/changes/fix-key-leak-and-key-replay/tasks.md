@@ -55,9 +55,11 @@
   - Evidence: git filter-repo --invert-paths --path dist.pem --path dist.crx --path zip_test (zip_test folded in per coordinator decision)
 - [x] 5.5 Verify in the scratch clone: `git log --all --full-history -- dist.pem dist.crx` empty AND `git rev-list --all --objects | grep -E 'dist\.(pem|crx)$'` empty — stop and fix if not
   - Evidence: verified empty in scratch clone; all branch/tag tip trees identical to originals
-- [ ] 5.6 (PARTIAL: all refs except `pagepocket` force-pushed 2026-12-08; `pagepocket` deferred to the release deploy agent) Re-add `origin` in the scratch clone and force-push: `git push origin --force --all` and `git push origin --force --tags`
-- [ ] 5.7 Re-enable the deploy workflow (`gh workflow enable deploy.yml`); trigger a trivial CI-gated push afterwards to confirm the pipeline end-to-end
-- [ ] 5.8 (after pagepocket push) Verify from a fresh clone on origin: both verification commands empty; `git ls-remote` shows the rewritten refs and no `server-based`
+- [x] 5.6 Re-add `origin` in the scratch clone and force-push: `git push origin --force --all` and `git push origin --force --tags`
+  - Evidence: non-pagepocket refs force-pushed 2026-12-08; `git push --force-with-lease=pagepocket:700114c origin b8819f3:pagepocket` (rewritten eee149d lineage + release commits) 2026-12-08; origin/pagepocket now 6d49f7c
+- [x] 5.7 Re-enable the deploy workflow (`gh workflow enable deploy.yml`); trigger a trivial CI-gated push afterwards to confirm the pipeline end-to-end
+  - Evidence: workflow was never disabled (5.2 skipped); CI-gated Deploy run 48052039904 on 6d49f7c passed ci-gate, deploy-backend, deploy-frontend (first attempt 48051065383 correctly blocked by red CI, fixed by 6d49f7c)
+- [ ] 5.8 (PARTIAL 2026-12-08: fresh normal clone is clean — no dist.pem/dist.crx in log or objects; ls-remote shows rewritten heads, no server-based. RESIDUAL: GitHub-hidden refs/pull/1/head and refs/pull/2/head (merged PRs) still reach blob 7cf7a9cb — only GitHub support can purge, see 7.1) Verify from a fresh clone on origin: both verification commands empty; `git ls-remote` shows the rewritten refs and no `server-based`
 
 ## 6. Migrate the local working copy (H1)
 
@@ -71,6 +73,7 @@
 ## 7. GitHub cached views + runbook closure (H1)
 
 - [ ] 7.1 Delete/re-protect any stale refs per runbook §4 step 5, then open the GitHub support request to purge cached blob views (or execute the delete-and-mirror-push rebuild alternative); treat as async — the key is already dead via group 3
-- [ ] 7.2 Re-run the runbook §4 verification checklist on the host repo and record results
+- [x] 7.2 Re-run the runbook §4 verification checklist on the host repo and record results
+  - Evidence: host /var/www/Web-Downloader-Extension on 6d49f7c; stale local `server-based` (carried the key, 119 commits ahead of origin/main, origin copy deleted per 4.2) deleted; reflog expire + gc --prune=now; `git cat-file -e 7cf7a9cb` fails; `git log --all -- dist.pem` empty; stash list empty
 - [ ] 7.3 Update `docs/key-rotation-runbook.md` status line from "forward-fix done, history purge pending" to completed, with all verification items checked
 - [ ] 7.4 Update the audit trail: note in the security audit report that H1 and H2 are remediated (residual: cached GitHub views until support responds)
