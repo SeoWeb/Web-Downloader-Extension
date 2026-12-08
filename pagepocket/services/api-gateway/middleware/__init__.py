@@ -25,6 +25,11 @@ PUBLIC_PATHS = {
     # expired; session reports state instead of rejecting).
     "/api/v1/auth/logout",
     "/api/v1/auth/session",
+    # forgot-password flow: the caller has no session (they lost the
+    # password) — forgot authenticates by knowing the email, reset by
+    # holding the single-use emailed token.
+    "/api/v1/auth/password/forgot",
+    "/api/v1/auth/password/reset",
     "/api/v1/health",
 }
 

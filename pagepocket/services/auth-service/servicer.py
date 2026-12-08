@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -81,6 +82,20 @@ _MAIL_THROTTLE_SECONDS = 3600
 _DUPLICATE_REGISTRATION_SUBJECT = "PagePocket registration attempt for your email"
 _TAKEOVER_SUBJECT = "Security notice: Google sign-in linked to your PagePocket account"
 
+# --- Password reset (forgot-password flow) ----------------------------------
+# Tokens are 256-bit random; Redis stores ONLY the SHA-256 hash under
+# pwreset:<hash> (value = user id) with a 30-minute TTL. The per-address
+# throttle reuses the notification mail's SET NX pattern but tighter
+# (10 min): reset requests are free to trigger, so the mailbox must not be
+# spammable. Both are fail-CLOSED like _mail_throttle_allows (the generic
+# response never changes, mirroring anti-enumeration).
+_PWRESET_TOKEN_TTL_SECONDS = 1800
+_PWRESET_THROTTLE_SECONDS = 600
+_RESET_SUBJECT = "Reset your PagePocket password"
+# The single failure detail for EVERY dead-token mode: unknown, expired,
+# already consumed. Never distinguishes them (replay probing).
+_RESET_FAIL_DETAIL = "invalid or expired reset token"
+
 _redis_client = None
 _redis_lock = threading.Lock()
 
@@ -134,6 +149,91 @@ def _queue_throttled_mail(kind: str, email: str, subject: str, body: str) -> thr
         target=_throttled_mail_worker,
         args=(kind, email, subject, body),
         name=f"mail-{kind}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+# -- Password reset (forgot-password flow) ------------------------------------
+
+def _pwreset_token_hash(token: str) -> str:
+    """Only hashes are ever stored/looked up — the raw token lives in the email link."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _pwreset_store_token(token: str, user_id: str) -> bool:
+    """SET pwreset:<hash> = user_id with a 30-minute TTL.
+
+    Fail-CLOSED: Redis down/unset means "no reset possible" — the RPC still
+    answers with the generic response (ForgotPassword looks identical to the
+    caller, exactly like the throttled mail).
+    """
+    try:
+        client = _get_redis()
+        if client is None:
+            return False
+        return bool(client.set(f"pwreset:{_pwreset_token_hash(token)}", user_id, ex=_PWRESET_TOKEN_TTL_SECONDS))
+    except Exception as exc:
+        logger.warning("pwreset store unavailable (%s) — skipping send", exc.__class__.__name__)
+        return False
+
+
+def _pwreset_consume_token(token: str) -> str | None:
+    """Atomically claim a single-use reset token; return its user id.
+
+    GETDEL (Redis >= 6.2) is one atomic command, so two concurrent
+    presentations of the same token cannot both win — the loser sees None.
+    Returns None for unknown / expired / already-consumed tokens (all
+    indistinguishable, see _RESET_FAIL_DETAIL) and when Redis is down.
+    """
+    try:
+        client = _get_redis()
+        if client is None:
+            return None
+        return client.getdel(f"pwreset:{_pwreset_token_hash(token)}")
+    except Exception as exc:
+        logger.warning("pwreset lookup unavailable (%s)", exc.__class__.__name__)
+        return None
+
+
+def _pwreset_throttle_allows(email: str) -> bool:
+    """SET NX EX 600 — True only for the first reset request per address per
+    10 minutes. Same contract as _mail_throttle_allows: fail-CLOSED (no
+    mailbox flood when the throttle is unavailable), keys hold only a
+    fingerprint hash, never the address."""
+    try:
+        client = _get_redis()
+        if client is None:
+            return False
+        key = f"pwreset:throttle:{email_fingerprint(email)}"
+        return bool(client.set(key, "1", nx=True, ex=_PWRESET_THROTTLE_SECONDS))
+    except Exception as exc:
+        logger.warning("pwreset throttle unavailable (%s) — skipping send", exc.__class__.__name__)
+        return False
+
+
+def _queue_reset_email(email: str, token: str) -> threading.Thread:
+    """Best-effort reset email on a daemon thread; never delays the RPC.
+
+    Deliberately NOT _queue_throttled_mail: ForgotPassword already enforced
+    the dedicated 10-minute per-address throttle before storing the token,
+    and the hourly notification throttle (1h) would swallow a legitimate
+    second reset 30 minutes later.
+    """
+    body = (
+        "Hello,\n\n"
+        "We received a request to reset the PagePocket password for this email address. "
+        "This link is valid for 30 minutes and can be used only once:\n\n"
+        f"{app_base_url()}/reset-password?token={token}\n\n"
+        "If you did not request a reset, you can ignore this message - your "
+        "password will not change.\n\n"
+        "- The PagePocket team\n"
+    )
+    thread = threading.Thread(
+        target=send_best_effort,
+        args=(email, _RESET_SUBJECT, body),
+        name="mail-pwreset",
         daemon=True,
     )
     thread.start()
@@ -742,6 +842,102 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
             session.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete()
             self._bump_token_version(session, user)
             return self._auth_response_for(session, user)
+
+    # -- Password reset (forgot-password flow) --------------------------------
+    #    Note: unlike ChangePassword, this flow is for callers who lost their
+    #    session, so no token pair is ever issued — the user signs in fresh.
+
+    @staticmethod
+    def _generic_forgot_response() -> auth_pb2.ForgotPasswordResponse:
+        """The ONE response for every successful-looking ForgotPassword —
+        known, unknown, throttled and Redis-down emails alike (anti-
+        enumeration, mirrors Register's generic AuthResponse)."""
+        return auth_pb2.ForgotPasswordResponse(accepted=True)
+
+    def ForgotPassword(self, request, context):
+        """Queue a password-reset email for `email` — or look exactly like it did.
+
+        The response is byte-identical for known and unknown addresses (no
+        enumeration). The dedicated per-address throttle (10 min, fail-closed)
+        runs BEFORE the existence lookup so an unknown probe pays the same
+        Redis op as a real request, and the email goes out best-effort on a
+        daemon thread like every notification mail. Mail content links
+        {PUBLIC_APP_URL}/reset-password?token=...; a Google-only account
+        (password_hash NULL) is treated like any other — the token holder
+        proved email control, and setting a password for it is safe.
+        """
+        email = request.email.strip().lower()
+        if not email or not _EMAIL_RE.match(email):
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details("Invalid email")
+            return auth_pb2.ForgotPasswordResponse()
+
+        # Fail-closed throttle first: both paths (known/unknown) pay it, so
+        # availability of the throttle never leaks account existence.
+        if not _pwreset_throttle_allows(email):
+            logger.info("password reset %s skipped (throttled or throttle unavailable)", mask_email(email))
+            return self._generic_forgot_response()
+
+        user_id = None
+        with db_session(self.engine) as session:
+            user = session.execute(select(User).where(User.email == email)).scalar_one_or_none()
+            # Read the PK inside the session: db_session commits on exit,
+            # expiring every loaded instance.
+            user_id = user.id if user is not None else None
+
+        if user_id is None:
+            return self._generic_forgot_response()
+
+        token = secrets.token_urlsafe(32)
+        if not _pwreset_store_token(token, user_id):
+            # Redis unavailable: no token, so no dead-end email either.
+            return self._generic_forgot_response()
+        _queue_reset_email(email, token)
+        logger.info(
+            "audit event=password_reset_requested user_id=%s email=%s",
+            user_id,
+            mask_email(email),
+        )
+        return self._generic_forgot_response()
+
+    def ResetPassword(self, request, context):
+        """Consume a single-use reset token and rotate the password.
+
+        Same password policy (min 8 chars) and bcrypt hashing as
+        Register/ChangePassword, and the same session-revocation contract as
+        ChangePassword: refresh tokens are deleted and token_version bumped,
+        because a reset is an account-recovery event — a stolen session must
+        not survive the legitimate owner taking the account back. The token
+        is claimed atomically (single-use) and expires after 30 minutes;
+        every dead-token mode returns the same UNAUTHENTICATED detail.
+        """
+        token = request.token
+        new_password = request.new_password
+        if not new_password or len(new_password) < 8:
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details("Password must be at least 8 characters")
+            return auth_pb2.ResetPasswordResponse()
+
+        user_id = _pwreset_consume_token(token) if token else None
+        if not user_id:
+            context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+            context.set_details(_RESET_FAIL_DETAIL)
+            return auth_pb2.ResetPasswordResponse()
+
+        with db_session(self.engine) as session:
+            user = session.execute(select(User).where(User.id == user_id)).scalar_one_or_none()
+            if user is None:
+                # Account deleted while the token was outstanding — the
+                # token is already consumed above; answer like any dead token.
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details(_RESET_FAIL_DETAIL)
+                return auth_pb2.ResetPasswordResponse()
+
+            user.password_hash = pwd_context.hash(_bcrypt_truncate(new_password))
+            session.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete()
+            self._bump_token_version(session, user)
+        logger.info("audit event=password_reset_completed user_id=%s", user_id)
+        return auth_pb2.ResetPasswordResponse(success=True)
 
     def GetTokenVersion(self, request, context):
         with db_session(self.engine) as session:

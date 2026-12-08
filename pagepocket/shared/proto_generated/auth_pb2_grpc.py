@@ -75,6 +75,16 @@ class AuthServiceStub:
                 request_serializer=auth__pb2.GetTokenVersionRequest.SerializeToString,
                 response_deserializer=auth__pb2.GetTokenVersionResponse.FromString,
                 _registered_method=True)
+        self.ForgotPassword = channel.unary_unary(
+                '/auth.AuthService/ForgotPassword',
+                request_serializer=auth__pb2.ForgotPasswordRequest.SerializeToString,
+                response_deserializer=auth__pb2.ForgotPasswordResponse.FromString,
+                _registered_method=True)
+        self.ResetPassword = channel.unary_unary(
+                '/auth.AuthService/ResetPassword',
+                request_serializer=auth__pb2.ResetPasswordRequest.SerializeToString,
+                response_deserializer=auth__pb2.ResetPasswordResponse.FromString,
+                _registered_method=True)
 
 
 class AuthServiceServicer:
@@ -131,6 +141,21 @@ class AuthServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ForgotPassword(self, request, context):
+        """Password reset (forgot-password flow): ForgotPassword queues a
+        best-effort email with a single-use token (SHA-256 in Redis, 30 min
+        TTL); ResetPassword consumes it and rotates the password.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ResetPassword(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_AuthServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -173,6 +198,16 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     servicer.GetTokenVersion,
                     request_deserializer=auth__pb2.GetTokenVersionRequest.FromString,
                     response_serializer=auth__pb2.GetTokenVersionResponse.SerializeToString,
+            ),
+            'ForgotPassword': grpc.unary_unary_rpc_method_handler(
+                    servicer.ForgotPassword,
+                    request_deserializer=auth__pb2.ForgotPasswordRequest.FromString,
+                    response_serializer=auth__pb2.ForgotPasswordResponse.SerializeToString,
+            ),
+            'ResetPassword': grpc.unary_unary_rpc_method_handler(
+                    servicer.ResetPassword,
+                    request_deserializer=auth__pb2.ResetPasswordRequest.FromString,
+                    response_serializer=auth__pb2.ResetPasswordResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -391,6 +426,60 @@ class AuthService:
             '/auth.AuthService/GetTokenVersion',
             auth__pb2.GetTokenVersionRequest.SerializeToString,
             auth__pb2.GetTokenVersionResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ForgotPassword(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/auth.AuthService/ForgotPassword',
+            auth__pb2.ForgotPasswordRequest.SerializeToString,
+            auth__pb2.ForgotPasswordResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ResetPassword(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/auth.AuthService/ResetPassword',
+            auth__pb2.ResetPasswordRequest.SerializeToString,
+            auth__pb2.ResetPasswordResponse.FromString,
             options,
             channel_credentials,
             insecure,

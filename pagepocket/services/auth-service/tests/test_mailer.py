@@ -98,6 +98,35 @@ class TestSmtpDriver(unittest.TestCase):
         self.assertEqual(msg["To"], "to@example.com")
         self.assertEqual(msg["Subject"], "Hi")
 
+    def test_send_uses_smtp_ssl_on_port_465_without_starttls(self):
+        """465 = implicit TLS (Cloudflare Email Service): SMTP_SSL, no STARTTLS."""
+        driver = mailer.SmtpMailer(
+            "smtp.mx.cloudflare.net", 465, "api_token", "cf-token", "noreply@example.test"
+        )
+        with (
+            unittest.mock.patch.object(mailer.smtplib, "SMTP_SSL") as smtp_ssl,
+            unittest.mock.patch.object(mailer.smtplib, "SMTP") as smtp_plain,
+        ):
+            client = smtp_ssl.return_value
+            self.assertTrue(driver.send("to@example.com", "Hi", "Body"))
+        smtp_plain.assert_not_called()  # no fallback onto the 587-style client
+        smtp_ssl.assert_called_once_with("smtp.mx.cloudflare.net", 465, timeout=5.0)
+        client.starttls.assert_not_called()
+        client.login.assert_called_once_with("api_token", "cf-token")
+        msg = client.send_message.call_args.args[0]
+        self.assertEqual(msg["To"], "to@example.com")
+        self.assertEqual(msg["Subject"], "Hi")
+
+    def test_send_skips_starttls_when_disabled_on_587(self):
+        driver = mailer.SmtpMailer(
+            "smtp.example.test", 587, "u", "p", "noreply@example.test", starttls=False
+        )
+        with unittest.mock.patch.object(mailer.smtplib, "SMTP") as smtp:
+            client = smtp.return_value
+            self.assertTrue(driver.send("to@example.com", "Hi", "Body"))
+        client.starttls.assert_not_called()
+        client.login.assert_called_once_with("u", "p")
+
     def test_send_failure_is_logged_masked_and_never_raises(self):
         with (
             unittest.mock.patch.object(mailer.smtplib, "SMTP", side_effect=OSError("connection refused")),

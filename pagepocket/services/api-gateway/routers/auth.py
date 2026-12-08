@@ -27,6 +27,17 @@ REGISTER_GENERIC_MESSAGE = (
     "If this email is new, we've created your account. Sign in to continue."
 )
 
+# forgot-password: ONE constant body for every email — known and unknown
+# addresses are indistinguishable (anti-enumeration), and no tokens are
+# ever issued here.
+FORGOT_GENERIC_MESSAGE = (
+    "If that address exists, we've sent password reset instructions."
+)
+
+# Every dead-token mode (unknown / expired / already used) gets this one
+# generic message — replay probing learns nothing.
+RESET_INVALID_MESSAGE = "This reset link is invalid or has expired"
+
 
 def _bearer_token(request: Request) -> str | None:
     auth = request.headers.get("Authorization") or ""
@@ -243,3 +254,52 @@ async def change_password(request: Request, body: dict):
         "refresh_token": resp.refresh_token,
         "expires_at": resp.expires_at,
     }
+
+
+@router.post("/password/forgot")
+async def forgot_password(body: dict):
+    """Queue a password-reset email (forgot-password flow).
+
+    Public: the caller lost their password. The gateway forwards the email
+    and answers with the constant 202 below — known and unknown emails are
+    indistinguishable (the auth service enforces the same contract RPC-side),
+    and no tokens are issued.
+    """
+    email = require_field(body, "email")
+    try:
+        await run_in_threadpool(
+            auth_stub().ForgotPassword,
+            auth_pb2.ForgotPasswordRequest(email=email),
+            timeout=30,
+        )
+    except grpc.RpcError as e:
+        handle_grpc_error(e)
+    # Same status + body for new and existing emails; never any tokens.
+    return JSONResponse(status_code=202, content={"message": FORGOT_GENERIC_MESSAGE})
+
+
+@router.post("/password/reset")
+async def reset_password(body: dict):
+    """Consume a reset token and set the new password (forgot-password flow).
+
+    Public: the caller authenticates with the emailed token, not a session.
+    An invalid, expired or already-used token is a 400 (never a 401 — the
+    frontend signs the user out on any 401, and a stale link must not nuke
+    an unrelated session)."""
+    token = require_field(body, "token")
+    new_password = require_field(body, "new_password")
+    try:
+        await run_in_threadpool(
+            auth_stub().ResetPassword,
+            auth_pb2.ResetPasswordRequest(token=token, new_password=new_password),
+            timeout=30,
+        )
+    except grpc.RpcError as e:
+        code = e.code()
+        if code == grpc.StatusCode.UNAUTHENTICATED:
+            raise HTTPException(
+                status_code=400,
+                detail={"detail": RESET_INVALID_MESSAGE, "api_version": "v1"},
+            ) from e
+        handle_grpc_error(e)
+    return {"success": True}

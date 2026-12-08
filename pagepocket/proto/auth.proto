@@ -16,6 +16,11 @@ service AuthService {
   rpc ChangePassword(ChangePasswordRequest) returns (AuthResponse);
   // Gateway-only: the user's current token_version (access-token revocation).
   rpc GetTokenVersion(GetTokenVersionRequest) returns (GetTokenVersionResponse);
+  // Password reset (forgot-password flow): ForgotPassword queues a
+  // best-effort email with a single-use token (SHA-256 in Redis, 30 min
+  // TTL); ResetPassword consumes it and rotates the password.
+  rpc ForgotPassword(ForgotPasswordRequest) returns (ForgotPasswordResponse);
+  rpc ResetPassword(ResetPasswordRequest) returns (ResetPasswordResponse);
 }
 
 message RegisterRequest {
@@ -67,6 +72,25 @@ message GetTokenVersionRequest {
 
 message GetTokenVersionResponse {
   int64 version = 1;
+}
+
+message ForgotPasswordRequest {
+  string email = 1;
+}
+
+// Anti-enumeration: one constant response for known and unknown emails
+// alike (mirrors Register's generic AuthResponse — no tokens, no user).
+message ForgotPasswordResponse {
+  bool accepted = 1;
+}
+
+message ResetPasswordRequest {
+  string token = 1;
+  string new_password = 2;
+}
+
+message ResetPasswordResponse {
+  bool success = 1;
 }
 
 message User {

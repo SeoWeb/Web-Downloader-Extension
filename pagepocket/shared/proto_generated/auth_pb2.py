@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 import common_pb2 as common__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\nauth.proto\x12\x04\x61uth\x1a\x0c\x63ommon.proto\"@\n\x0fRegisterRequest\x12\r\n\x05\x65mail\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\x0c\n\x04name\x18\x03 \x01(\t\"/\n\x0cLoginRequest\x12\r\n\x05\x65mail\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\"N\n\x11GoogleAuthRequest\x12\x0c\n\x04\x63ode\x18\x01 \x01(\t\x12\x15\n\rcode_verifier\x18\x02 \x01(\t\x12\x14\n\x0credirect_uri\x18\x03 \x01(\t\"\x1e\n\rVerifyRequest\x12\r\n\x05token\x18\x01 \x01(\t\"\'\n\x0eRefreshRequest\x12\x15\n\rrefresh_token\x18\x01 \x01(\t\"7\n\rLogoutRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x15\n\rrefresh_token\x18\x02 \x01(\t\"X\n\x15\x43hangePasswordRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x18\n\x10\x63urrent_password\x18\x02 \x01(\t\x12\x14\n\x0cnew_password\x18\x03 \x01(\t\")\n\x16GetTokenVersionRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\"*\n\x17GetTokenVersionResponse\x12\x0f\n\x07version\x18\x01 \x01(\x03\"f\n\x04User\x12\n\n\x02id\x18\x01 \x01(\t\x12\r\n\x05\x65mail\x18\x02 \x01(\t\x12\x0c\n\x04name\x18\x03 \x01(\t\x12\x0c\n\x04plan\x18\x04 \x01(\t\x12\x13\n\x0bis_verified\x18\x05 \x01(\x08\x12\x12\n\ncreated_at\x18\x06 \x01(\t\"\x89\x01\n\x0c\x41uthResponse\x12\x14\n\x0c\x61\x63\x63\x65ss_token\x18\x01 \x01(\t\x12\x15\n\rrefresh_token\x18\x02 \x01(\t\x12\x12\n\nexpires_at\x18\x03 \x01(\x03\x12\x18\n\x04user\x18\x04 \x01(\x0b\x32\n.auth.User\x12\x1e\n\x16password_login_removed\x18\x05 \x01(\x08\"M\n\x0eVerifyResponse\x12\r\n\x05valid\x18\x01 \x01(\x08\x12\x0f\n\x07user_id\x18\x02 \x01(\t\x12\r\n\x05\x65mail\x18\x03 \x01(\t\x12\x0c\n\x04plan\x18\x04 \x01(\t2\xe4\x03\n\x0b\x41uthService\x12\x35\n\x08Register\x12\x15.auth.RegisterRequest\x1a\x12.auth.AuthResponse\x12/\n\x05Login\x12\x12.auth.LoginRequest\x1a\x12.auth.AuthResponse\x12\x39\n\nGoogleAuth\x12\x17.auth.GoogleAuthRequest\x1a\x12.auth.AuthResponse\x12\x33\n\x06Verify\x12\x13.auth.VerifyRequest\x1a\x14.auth.VerifyResponse\x12\x33\n\x07Refresh\x12\x14.auth.RefreshRequest\x1a\x12.auth.AuthResponse\x12\x35\n\x06Logout\x12\x13.auth.LogoutRequest\x1a\x16.common.StatusResponse\x12\x41\n\x0e\x43hangePassword\x12\x1b.auth.ChangePasswordRequest\x1a\x12.auth.AuthResponse\x12N\n\x0fGetTokenVersion\x12\x1c.auth.GetTokenVersionRequest\x1a\x1d.auth.GetTokenVersionResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\nauth.proto\x12\x04\x61uth\x1a\x0c\x63ommon.proto\"@\n\x0fRegisterRequest\x12\r\n\x05\x65mail\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\x0c\n\x04name\x18\x03 \x01(\t\"/\n\x0cLoginRequest\x12\r\n\x05\x65mail\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\"N\n\x11GoogleAuthRequest\x12\x0c\n\x04\x63ode\x18\x01 \x01(\t\x12\x15\n\rcode_verifier\x18\x02 \x01(\t\x12\x14\n\x0credirect_uri\x18\x03 \x01(\t\"\x1e\n\rVerifyRequest\x12\r\n\x05token\x18\x01 \x01(\t\"\'\n\x0eRefreshRequest\x12\x15\n\rrefresh_token\x18\x01 \x01(\t\"7\n\rLogoutRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x15\n\rrefresh_token\x18\x02 \x01(\t\"X\n\x15\x43hangePasswordRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\x12\x18\n\x10\x63urrent_password\x18\x02 \x01(\t\x12\x14\n\x0cnew_password\x18\x03 \x01(\t\")\n\x16GetTokenVersionRequest\x12\x0f\n\x07user_id\x18\x01 \x01(\t\"*\n\x17GetTokenVersionResponse\x12\x0f\n\x07version\x18\x01 \x01(\x03\"&\n\x15\x46orgotPasswordRequest\x12\r\n\x05\x65mail\x18\x01 \x01(\t\"*\n\x16\x46orgotPasswordResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\";\n\x14ResetPasswordRequest\x12\r\n\x05token\x18\x01 \x01(\t\x12\x14\n\x0cnew_password\x18\x02 \x01(\t\"(\n\x15ResetPasswordResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\"f\n\x04User\x12\n\n\x02id\x18\x01 \x01(\t\x12\r\n\x05\x65mail\x18\x02 \x01(\t\x12\x0c\n\x04name\x18\x03 \x01(\t\x12\x0c\n\x04plan\x18\x04 \x01(\t\x12\x13\n\x0bis_verified\x18\x05 \x01(\x08\x12\x12\n\ncreated_at\x18\x06 \x01(\t\"\x89\x01\n\x0c\x41uthResponse\x12\x14\n\x0c\x61\x63\x63\x65ss_token\x18\x01 \x01(\t\x12\x15\n\rrefresh_token\x18\x02 \x01(\t\x12\x12\n\nexpires_at\x18\x03 \x01(\x03\x12\x18\n\x04user\x18\x04 \x01(\x0b\x32\n.auth.User\x12\x1e\n\x16password_login_removed\x18\x05 \x01(\x08\"M\n\x0eVerifyResponse\x12\r\n\x05valid\x18\x01 \x01(\x08\x12\x0f\n\x07user_id\x18\x02 \x01(\t\x12\r\n\x05\x65mail\x18\x03 \x01(\t\x12\x0c\n\x04plan\x18\x04 \x01(\t2\xfb\x04\n\x0b\x41uthService\x12\x35\n\x08Register\x12\x15.auth.RegisterRequest\x1a\x12.auth.AuthResponse\x12/\n\x05Login\x12\x12.auth.LoginRequest\x1a\x12.auth.AuthResponse\x12\x39\n\nGoogleAuth\x12\x17.auth.GoogleAuthRequest\x1a\x12.auth.AuthResponse\x12\x33\n\x06Verify\x12\x13.auth.VerifyRequest\x1a\x14.auth.VerifyResponse\x12\x33\n\x07Refresh\x12\x14.auth.RefreshRequest\x1a\x12.auth.AuthResponse\x12\x35\n\x06Logout\x12\x13.auth.LogoutRequest\x1a\x16.common.StatusResponse\x12\x41\n\x0e\x43hangePassword\x12\x1b.auth.ChangePasswordRequest\x1a\x12.auth.AuthResponse\x12N\n\x0fGetTokenVersion\x12\x1c.auth.GetTokenVersionRequest\x1a\x1d.auth.GetTokenVersionResponse\x12K\n\x0e\x46orgotPassword\x12\x1b.auth.ForgotPasswordRequest\x1a\x1c.auth.ForgotPasswordResponse\x12H\n\rResetPassword\x12\x1a.auth.ResetPasswordRequest\x1a\x1b.auth.ResetPasswordResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -50,12 +50,20 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_GETTOKENVERSIONREQUEST']._serialized_end=490
   _globals['_GETTOKENVERSIONRESPONSE']._serialized_start=492
   _globals['_GETTOKENVERSIONRESPONSE']._serialized_end=534
-  _globals['_USER']._serialized_start=536
-  _globals['_USER']._serialized_end=638
-  _globals['_AUTHRESPONSE']._serialized_start=641
-  _globals['_AUTHRESPONSE']._serialized_end=778
-  _globals['_VERIFYRESPONSE']._serialized_start=780
-  _globals['_VERIFYRESPONSE']._serialized_end=857
-  _globals['_AUTHSERVICE']._serialized_start=860
-  _globals['_AUTHSERVICE']._serialized_end=1344
+  _globals['_FORGOTPASSWORDREQUEST']._serialized_start=536
+  _globals['_FORGOTPASSWORDREQUEST']._serialized_end=574
+  _globals['_FORGOTPASSWORDRESPONSE']._serialized_start=576
+  _globals['_FORGOTPASSWORDRESPONSE']._serialized_end=618
+  _globals['_RESETPASSWORDREQUEST']._serialized_start=620
+  _globals['_RESETPASSWORDREQUEST']._serialized_end=679
+  _globals['_RESETPASSWORDRESPONSE']._serialized_start=681
+  _globals['_RESETPASSWORDRESPONSE']._serialized_end=721
+  _globals['_USER']._serialized_start=723
+  _globals['_USER']._serialized_end=825
+  _globals['_AUTHRESPONSE']._serialized_start=828
+  _globals['_AUTHRESPONSE']._serialized_end=965
+  _globals['_VERIFYRESPONSE']._serialized_start=967
+  _globals['_VERIFYRESPONSE']._serialized_end=1044
+  _globals['_AUTHSERVICE']._serialized_start=1047
+  _globals['_AUTHSERVICE']._serialized_end=1682
 # @@protoc_insertion_point(module_scope)

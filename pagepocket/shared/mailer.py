@@ -14,6 +14,13 @@ Environment (all optional; unset ``SMTP_HOST`` selects the log driver):
     MAIL_FROM, MAIL_FROM_NAME (PagePocket), SMTP_TIMEOUT_SECS (5),
     SMTP_STARTTLS (true; ignored for implicit-TLS port 465)
 
+Cloudflare Email Service (SMTP submission) is the reference setup and works
+with these values: ``SMTP_HOST=smtp.mx.cloudflare.net`` and ``SMTP_PORT=465``
+(implicit TLS — ``smtplib.SMTP_SSL``, no STARTTLS), the literal username
+``api_token``, and a Cloudflare API token with the "Email Sending: Edit"
+permission as ``SMTP_PASSWORD``. Any other port keeps the classic
+``SMTP`` + optional STARTTLS flow.
+
 Contract: ``send`` NEVER raises. It returns True only when the message was
 handed to an SMTP server; every failure/skip is logged (masked) and returns
 False. Callers must not let delivery influence their response (that would
@@ -101,6 +108,8 @@ class SmtpMailer(Mailer):
             msg["Subject"] = subject
             msg.set_content(body)
 
+            # Port 465 = implicit TLS (e.g. Cloudflare Email Service): SMTP_SSL,
+            # no STARTTLS. Every other port: plain SMTP, STARTTLS if enabled.
             if self.port == 465:
                 client = smtplib.SMTP_SSL(self.host, self.port, timeout=self.timeout)
             else:

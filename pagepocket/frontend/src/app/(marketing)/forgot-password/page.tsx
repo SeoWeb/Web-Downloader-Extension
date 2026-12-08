@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -17,6 +18,7 @@ type ForgotValues = z.infer<typeof forgotSchema>;
 
 export default function ForgotPasswordPage() {
   const [submitted, setSubmitted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const {
     register,
@@ -27,27 +29,44 @@ export default function ForgotPasswordPage() {
   });
 
   async function onSubmit(data: ForgotValues) {
-    const res = await fetch("/api/session/forgot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    if (res.status === 202) {
-      setSubmitted(true);
+    setServerError(null);
+    try {
+      const res = await fetch("/api/session/forgot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (res.status === 202) {
+        // Uniform outcome (anti-enumeration): identical for known and
+        // unknown emails, so any 202 shows the same confirmation.
+        setSubmitted(true);
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      setServerError(body.error ?? "Something went wrong");
+    } catch {
+      setServerError("Network error — please try again");
     }
   }
 
   if (submitted) {
     return (
       <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4">
-        <div className="w-full max-w-sm text-center space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-muted">
-            <Mail className="size-6 text-muted-foreground" />
+        <div
+          className="w-full max-w-sm space-y-4 text-center"
+          data-testid="forgot-confirmation"
+        >
+          <div className="bg-muted mx-auto flex h-12 w-12 items-center justify-center rounded-full">
+            <Mail className="text-muted-foreground size-6" />
           </div>
           <h1 className="text-xl font-semibold">Check your email</h1>
-          <p className="text-sm text-muted-foreground">
-            Password reset is coming soon. This feature is not yet available.
+          <p className="text-muted-foreground text-sm">
+            If that address exists, we&apos;ve sent password reset instructions.
+            The link expires in 30 minutes.
           </p>
+          <Link href="/login" className="text-primary text-sm hover:underline">
+            Back to sign in
+          </Link>
         </div>
       </div>
     );
@@ -58,8 +77,8 @@ export default function ForgotPasswordPage() {
       <div className="w-full max-w-sm space-y-6">
         <div className="text-center">
           <h1 className="text-2xl font-semibold">Reset password</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Coming soon — this feature is not yet available
+          <p className="text-muted-foreground mt-2 text-sm">
+            Enter your email and we&apos;ll send you a reset link
           </p>
         </div>
 
@@ -77,10 +96,23 @@ export default function ForgotPasswordPage() {
             )}
           </div>
 
+          {serverError && (
+            <div className="text-destructive text-sm">
+              <p>{serverError}</p>
+            </div>
+          )}
+
           <Button type="submit" className="w-full" disabled={isSubmitting}>
             {isSubmitting ? "Sending..." : "Send reset link"}
           </Button>
         </form>
+
+        <p className="text-muted-foreground text-center text-sm">
+          Remembered it?{" "}
+          <Link href="/login" className="text-primary hover:underline">
+            Sign in
+          </Link>
+        </p>
       </div>
     </div>
   );

@@ -174,12 +174,14 @@ All endpoints are prefixed with `/api/v1`.
 
 ### Auth (`/api/v1/auth`)
 
-| Method | Path        | Auth | Description                                 |
-| ------ | ----------- | ---- | ------------------------------------------- |
-| POST   | `/register` | No   | `{email, password, name}` → JWT pair + user |
-| POST   | `/login`    | No   | `{email, password}` → JWT pair + user       |
-| POST   | `/refresh`  | No   | `{refresh_token}` → new JWT pair            |
-| POST   | `/logout`   | Yes  | Revoke all refresh tokens                   |
+| Method | Path               | Auth | Description                                             |
+| ------ | ------------------ | ---- | ------------------------------------------------------- |
+| POST   | `/register`        | No   | `{email, password, name}` → JWT pair + user             |
+| POST   | `/login`           | No   | `{email, password}` → JWT pair + user                   |
+| POST   | `/refresh`         | No   | `{refresh_token}` → new JWT pair                        |
+| POST   | `/logout`          | Yes  | Revoke all refresh tokens                               |
+| POST   | `/password/forgot` | No   | `{email}` → queue reset email; same 202 for any address |
+| POST   | `/password/reset`  | No   | `{token, new_password}` → set password, revoke sessions |
 
 ### Archive (`/api/v1/archive`)
 
@@ -428,7 +430,7 @@ Presigned URLs generated with 1-hour expiry for viewing.
 
 - **Access tokens**: HS256 JWT containing `{sub: user_id, email, plan}`. Verified by the gateway middleware without calling auth-service.
 - **Refresh tokens**: Opaque random strings, stored as SHA-256 hashes in the database. Rotated on every use — old token is revoked, new one issued. If a revoked token is reused, all tokens for that user are revoked (reuse detection).
-- **Public endpoints**: `/auth/register`, `/auth/login`, `/auth/refresh`, `/health`, `/share/public/{token}`.
+- **Public endpoints**: `/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/password/forgot`, `/auth/password/reset`, `/health`, `/share/public/{token}`.
 
 ## Quota System
 
@@ -447,8 +449,9 @@ Quotas reset monthly. Deleting a page decrements the storage counter but does no
 - **mTLS**: All gRPC traffic between services encrypted with mutual TLS in production (`MTLS_ENABLED=true`). Development uses plaintext.
 - **bcrypt**: Passwords hashed with 12 rounds, truncated to 72 bytes (bcrypt limit).
 - **JWT HS256**: Signed with a shared secret (`JWT_SECRET`). Access tokens expire after 1 hour (refresh flow issues new pairs); the gateway refuses to boot with a missing/dev-default secret when `ENVIRONMENT=production`.
-- **Non-enumerable registration**: `POST /api/v1/auth/register` returns the same `202` for new and existing emails and never issues tokens; the owner of an existing address gets a throttled notification email (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `MAIL_FROM_NAME`, `SMTP_TIMEOUT_SECS`, `PUBLIC_APP_URL` on auth-service; log-only when `SMTP_HOST` is unset).
+- **Non-enumerable registration**: `POST /api/v1/auth/register` returns the same `202` for new and existing emails and never issues tokens; the owner of an existing address gets a throttled notification email (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `MAIL_FROM_NAME`, `SMTP_TIMEOUT_SECS`, `PUBLIC_APP_URL` on auth-service; log-only when `SMTP_HOST` is unset). Cloudflare Email Service is the reference SMTP setup: `SMTP_HOST=smtp.mx.cloudflare.net` with `SMTP_PORT=465` — implicit TLS, so the mailer uses `SMTP_SSL` there and ignores `SMTP_STARTTLS`; `SMTP_USER` is the literal string `api_token` (not an email address) and `SMTP_PASSWORD` is a Cloudflare API token with the "Email Sending: Edit" permission. Port 587/other keeps the classic STARTTLS flow.
 - **Refresh token rotation**: Old tokens are revoked on every refresh. Reuse detection revokes all user tokens.
+- **Password reset**: `POST /api/v1/auth/password/forgot` answers with the same `202` for known and unknown emails (no enumeration) and emails a single-use reset link (`/reset-password?token=…`, 30-minute expiry). Only the token's SHA-256 hash is stored (Redis key `pwreset:<hash>` → user id); requests are throttled to one email per address per 10 minutes, fail-closed on Redis outages. `POST /api/v1/auth/password/reset` consumes the token atomically (single use), applies the same password policy as registration, and revokes every session (refresh tokens deleted, `token_version` bumped).
 - **Rate limiting**: Redis-backed counters — per-IP on auth routes (20/min, keyed by `CF-Connecting-IP` with trusted-proxy fallback), per-user on authenticated routes (600/min). Fails open (with logging + `rate_limiter: degraded` health signal) if Redis is down.
 - **R2 presigned URLs**: Page content served via time-limited presigned URLs (1-hour expiry), not direct access.
 - **CORS**: Pinned to an explicit allow-list via `CORS_ALLOW_ORIGINS` (defaults to `https://pagepocket.app`, `https://app.pagepocket.app`; `*` is never honored).
