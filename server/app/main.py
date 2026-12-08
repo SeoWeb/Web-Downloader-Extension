@@ -9,6 +9,7 @@ from app.logging_config import configure_logging
 from app.middleware.body_limit import BodySizeLimitMiddleware
 from app.middleware.request_filter import RequestFilterMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
+from app.services.storage_probe import probe_storage_writable
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -42,6 +43,10 @@ async def lifespan(app: FastAPI):
     import app.models  # noqa: F401
     from app.db.database import async_session_factory, init_db
     os.makedirs(settings.storage_root, exist_ok=True)
+    # Startup preflight (startup-resilience D1): a misconfigured host
+    # (unwritable storage bind mount) must abort at boot with an
+    # actionable message, not fail on the first user request.
+    probe_storage_writable(settings.storage_root)
     # D10: keep Starlette's multipart spool files on the guarded storage
     # volume (docker-compose.yml sets TMPDIR to this path) so the disk guard
     # measures them and the periodic cleanup can reap stale .tmp files.

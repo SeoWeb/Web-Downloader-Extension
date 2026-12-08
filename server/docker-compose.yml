@@ -1,3 +1,22 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Monolith BASE compose file — standalone mode.
+#
+# `docker compose up -d` in server/ starts a SELF-CONTAINED monolith
+# (app + db) with cloud (PagePocket) features DISABLED: no gRPC peers, no
+# cert mounts, no proto bundle, no external networks. Works on a clean
+# checkout with no pagepocket stack present.
+#
+# Production (cloud features ON) layers the overlay on top:
+#   docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml up -d
+# The production server/.env MUST pin
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.pagepocket.yml
+# so plain `docker compose ...` commands keep the overlay applied
+# (scripts/prod/README.md §2 and §Monolith release).
+#
+# Nothing in this file may reference paths outside server/, external
+# networks, or hard-coded gRPC addresses/cert paths — that is the overlay's
+# job (server-runtime-reliability D4).
+# ─────────────────────────────────────────────────────────────────────────────
 services:
   app:
     build: .
@@ -23,40 +42,25 @@ services:
       # leftover .tmp files older than 1 h).
       - TMPDIR=/app/storage/.tmp
       - CORS_ALLOWED_ORIGINS=[]
-      - ARCHIVE_SERVICE_ADDR=archive-service:50052
-      - ARCHIVE_CA_CERT=/app/certs/ca.pem
-      - ARCHIVE_CLIENT_KEY=/app/certs/extension-server-key.pem
-      - ARCHIVE_CLIENT_CERT=/app/certs/extension-server.pem
-      - AUTH_SERVICE_ADDR=auth-service:50051
-      - AUTH_CA_CERT=/app/certs/ca.pem
-      - AUTH_CLIENT_KEY=/app/certs/extension-server-key.pem
-      - AUTH_CLIENT_CERT=/app/certs/extension-server.pem
-      - PROTO_DIR=/app/proto_generated
+      # Cloud (PagePocket) integration — DISABLED by default. Every value
+      # interpolates EMPTY unless explicitly set in server/.env; with empty
+      # service addresses the startup validation passes ("not configured")
+      # and no gRPC connection or proto import is ever attempted. In
+      # production the pagepocket overlay supplies the real addresses, cert
+      # paths and PROTO_DIR (docker-compose.pagepocket.yml), so these lines
+      # exist only to let an operator opt in per-var from .env.
+      - ARCHIVE_SERVICE_ADDR=${ARCHIVE_SERVICE_ADDR:-}
+      - ARCHIVE_CA_CERT=${ARCHIVE_CA_CERT:-}
+      - ARCHIVE_CLIENT_KEY=${ARCHIVE_CLIENT_KEY:-}
+      - ARCHIVE_CLIENT_CERT=${ARCHIVE_CLIENT_CERT:-}
+      - AUTH_SERVICE_ADDR=${AUTH_SERVICE_ADDR:-}
+      - AUTH_CA_CERT=${AUTH_CA_CERT:-}
+      - AUTH_CLIENT_KEY=${AUTH_CLIENT_KEY:-}
+      - AUTH_CLIENT_CERT=${AUTH_CLIENT_CERT:-}
+      - PROTO_DIR=${PROTO_DIR:-}
     volumes:
       - ./storage:/app/storage
-      - ../pagepocket/shared/proto_generated:/app/proto_generated:ro
-      - ../pagepocket/certs:/app/certs:ro
-    # D10/7A.2 (production-runtime "Private Key File Protection"): the certs
-    # the monolith mounts live in pagepocket/certs, whose host keys are
-    # chowned root:pagepocket-certs with mode 0640 — the container process
-    # (uid 10001 since the rootless image) supplements its groups with the
-    # fixed GID 10002 (`pagepocket-certs`, created by
-    # scripts/prod/fix-cert-perms.sh) so it can read the client keys.
-    group_add:
-      - "10002"
     command: ["sh", "-c", "i=0; until python -c 'import socket; socket.create_connection((\"db\",3306),timeout=1)' 2>/dev/null; do sleep 1; i=$$((i+1)); if [ $$i -ge 120 ]; then echo 'Timed out waiting for db:3306' >&2; exit 1; fi; done; exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
-    networks:
-      - default
-      # D12/2.17 (confinement): the monolith joins pagepocket-monolith —
-      # the network that carries ONLY archive-service and auth-service —
-      # instead of pagepocket_default. On pagepocket-monolith the docker
-      # embedded DNS does not resolve search-/library-/share-service, so
-      # they are unreachable from here (no iptables involved). Requires the
-      # pagepocket stack to be up once (compose creates the named network;
-      # it is declared external below). Applying the switch to the RUNNING
-      # monolith is a deploy-gated operator action — apply + verification:
-      # scripts/prod/README.md §Monolith network confinement.
-      - pagepocket-monolith
     restart: always
     depends_on:
       db:
@@ -117,10 +121,6 @@ services:
 volumes:
   mysql_data:
 
-networks:
-  # D12/2.17: confined monolith attachment (archive-service + auth-service
-  # only). Created by the pagepocket compose project (see
-  # pagepocket/docker-compose.yml) — bring the pagepocket stack up first,
-  # or create it manually: docker network create pagepocket-monolith.
-  pagepocket-monolith:
-    external: true
+# No top-level `networks:` here on purpose: services attach to the implicit
+# compose `default` network only. The pagepocket-monolith external network is
+# declared and joined by the overlay (docker-compose.pagepocket.yml).

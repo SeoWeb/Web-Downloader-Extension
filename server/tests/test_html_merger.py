@@ -1328,11 +1328,15 @@ async def test_same_index_different_content_replaces_atomically(replace_env):
         assert f.read() == new_chunk
 
     # Merger registration: dedup key swapped, exactly one path registration,
-    # total_size netted (skeleton + new content)
+    # total_size netted (skeleton + new content).  The skeleton-source key
+    # (":0") is present because ensure_job rebuilds the job from the already
+    # persisted 0.html on the first upload — its content is consumed by the
+    # skeleton and must dedup against retransmissions.
     job = merger.get_job(session_id, "main")
     assert job is not None
     assert job.chunk_dedup_keys == {
-        f"{HtmlMergerService.compute_content_hash(new_chunk)}:1"
+        f"{HtmlMergerService.compute_content_hash(skeleton)}:0",
+        f"{HtmlMergerService.compute_content_hash(new_chunk)}:1",
     }
     assert job.chunks == [os.path.join(chunks_dir, "1.html")]
     assert job.total_size == len(skeleton.encode("utf-8")) + new_size

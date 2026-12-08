@@ -17,16 +17,19 @@ Tasks covered:
 """
 
 import asyncio
+import dataclasses
 import hashlib
 import html
 import logging
 import os
 import re
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import PurePosixPath
-from typing import Optional
+from types import MappingProxyType
+from typing import Mapping, Optional
 from urllib.parse import quote, urlparse
 
 from app.config import settings
@@ -54,6 +57,14 @@ CLOUD_PUSH_FAILED_ERROR = "Cloud upload failed due to an internal error"
 ZIP_COMPRESSION_LEVEL = 6          # DEFLATE level per spec
 MAX_FILENAME_LENGTH = 200          # Max chars for ZIP filename
 CONTENT_TXT_MAX_SIZE = 1 * 1024 * 1024  # 1 MB cap for single-file content embedding
+
+# server-runtime-reliability D6: how often the async shell polls the zip
+# worker's thread-safe progress counter to persist progress on the event
+# loop while the worker thread writes/compresses the archive. The DB write
+# cadence is NOT governed by this interval — it stays exactly the
+# "Batched Assembly Progress Updates" cadence (flush every 10 steps and at
+# phase boundaries), carried per step in the plan's checkpoints.
+ZIP_PROGRESS_POLL_SECONDS = 0.05
 
 # text-native-downloads D1: MIME types for raw single-file text delivery
 # (output_type "file"). `.html` is absent on purpose — singleFile HTML keeps
@@ -158,6 +169,190 @@ class SiblingConversionError(RuntimeError):
     to ``assemble_session``'s mainline handler, which marks the session
     failed via a fresh database session.
     """
+
+
+# ---------------------------------------------------------------------------
+# Threaded archive writer (server-runtime-reliability D6)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class _ZipWriteAction:
+    """One archive write the sync zip worker performs.
+
+    ``storage_path`` set → ``zf.write()`` that disk file into the archive;
+    otherwise ``payload`` is written with ``zf.writestr()``. Both are fully
+    resolved before the worker starts: the worker never touches the
+    database session or ORM objects.
+    """
+
+    arcname: str
+    storage_path: Optional[str] = None
+    payload: Optional[str] = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _ZipProgressAction:
+    """A progress step marker interleaved with the plan's writes."""
+
+    steps_done: int
+
+
+@dataclasses.dataclass(frozen=True)
+class _ZipWritePlan:
+    """Immutable assembly plan handed to the threaded zip writer (D6).
+
+    Everything the worker needs is frozen up front by the async gather
+    phase in ``_build_zip_plan``: the output path, every write in order,
+    and the progress checkpoints (``steps_done → (pct, flush)``) that
+    reproduce the batched progress cadence of the
+    "Batched Assembly Progress Updates" requirement. The worker MUST NOT
+    use the database session — all DB reads happened in the gather phase
+    and all progress persistence happens in the async shell on the event
+    loop.
+    """
+
+    session_id: str
+    zip_path: str
+    actions: tuple  # tuple[_ZipWriteAction | _ZipProgressAction, ...]
+    checkpoints: Mapping[int, tuple[int, bool]]  # steps_done → (pct, flush)
+    total_steps: int
+
+
+class _ZipPlanBuilder:
+    """Accumulates ordered write actions and progress checkpoints (D6).
+
+    Shared plan-building machinery of every ZIP-writing branch
+    (``_assemble_zip``, ``_assemble_images_only_zip``, the multi-file
+    ``_assemble_text_only`` branch) so the progress accounting — the pct
+    math, the batched flush flags and the silent-step handling for
+    skipped resources — stays identical across branches. The built
+    ``_ZipWritePlan`` is immutable and self-contained: the worker thread
+    never needs the DB session or the ORM objects.
+    """
+
+    def __init__(self, total_steps: int) -> None:
+        self._total_steps = max(total_steps, 1)
+        self._steps_done = 0
+        self.actions: list = []
+        self.checkpoints: dict[int, tuple[int, bool]] = {}
+
+    def write(
+        self,
+        arcname: str,
+        *,
+        storage_path: Optional[str] = None,
+        payload: Optional[str] = None,
+    ) -> None:
+        """Queue one archive write (disk file or text payload)."""
+        self.actions.append(_ZipWriteAction(
+            arcname=arcname, storage_path=storage_path, payload=payload,
+        ))
+
+    def progress(self, *, flush: bool) -> None:
+        """Record a reported progress step (batched flush cadence)."""
+        self._steps_done += 1
+        pct = int(self._steps_done / self._total_steps * 100)
+        self.checkpoints[self._steps_done] = (pct, flush)
+        self.actions.append(_ZipProgressAction(steps_done=self._steps_done))
+
+    def silent_step(self) -> None:
+        """Advance the step counter without reporting progress.
+
+        Used for resources skipped while freezing the plan (missing on
+        disk, blank/unsafe path): they consumed a step in the original
+        inline loops but never updated the progress field.
+        """
+        self._steps_done += 1
+
+    def build(self, *, session_id: str, zip_path: str) -> _ZipWritePlan:
+        return _ZipWritePlan(
+            session_id=session_id,
+            zip_path=zip_path,
+            actions=tuple(self.actions),
+            checkpoints=MappingProxyType(dict(self.checkpoints)),
+            total_steps=self._total_steps,
+        )
+
+
+class _ProgressBridge:
+    """Thread-safe progress counter bridging the sync writer to the loop (D6).
+
+    The worker thread calls :meth:`report` with ``steps_done`` — never the
+    database. The async shell drains the reported steps each poll tick and
+    persists the corresponding progress updates on the event loop, using
+    the batched flush flags precomputed in the plan.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reported: list[int] = []
+
+    def report(self, steps_done: int) -> None:
+        """Record a completed step (called from the worker thread only)."""
+        with self._lock:
+            self._reported.append(steps_done)
+
+    def drain(self) -> list[int]:
+        """Atomically take all steps reported so far (event-loop side)."""
+        with self._lock:
+            reported = self._reported
+            self._reported = []
+            return reported
+
+
+def _write_zip(plan: _ZipWritePlan, progress_cb) -> int:
+    """Pure synchronous ZIP writer, executed off the event loop (D6).
+
+    Writes and compresses every action in the immutable ``plan`` and
+    reports each completed step through ``progress_cb(steps_done)`` (the
+    thread-safe counter — never the DB session). Per-resource write
+    failures are logged, counted in the return value and are not fatal
+    (6.6 / assembly-honesty D1); every other exception propagates to
+    ``_assemble_zip``'s existing error handling unchanged (session marked
+    failed, partial archive removed).
+
+    Returns the number of resource writes that failed.
+    """
+    failed_writes = 0
+    with zipfile.ZipFile(
+        plan.zip_path, "w",
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=ZIP_COMPRESSION_LEVEL,
+    ) as zf:
+        for action in plan.actions:
+            if isinstance(action, _ZipProgressAction):
+                progress_cb(action.steps_done)
+                continue
+            if action.storage_path is not None:
+                try:
+                    zf.write(action.storage_path, action.arcname)
+                except Exception as exc:
+                    failed_writes += 1
+                    logger.warning(
+                        "Failed to add resource to ZIP: session=%s path=%s exc=%s",
+                        plan.session_id, action.arcname, exc,
+                    )
+            else:
+                zf.writestr(action.arcname, action.payload)
+    return failed_writes
+
+
+def _consume_writer_outcome(task: "asyncio.Task") -> None:
+    """Retrieve an abandoned zip-writer task's outcome (D6).
+
+    When the assembly coroutine is cancelled mid-write, the worker thread
+    cannot be interrupted and runs to completion; this done callback
+    retrieves its result/exception so the abandoned task never logs a
+    spurious "Task exception was never retrieved" warning.
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.info(
+            "ZIP writer thread finished after assembly was abandoned: %r", exc,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -901,6 +1096,15 @@ class ZipAssemblerService:
         ``resolve_archive_path_collisions``; colliding paths carry a stable
         hash suffix so no resource silently overwrites another and the HTML
         references (already rewritten by the same pass) still resolve.
+
+        server-runtime-reliability D6: the event loop never performs
+        archive writing or compression. This coroutine gathers every input
+        up front into an immutable :class:`_ZipWritePlan` (DB reads,
+        resource membership, already-converted HTML/text payloads), runs
+        the pure sync :func:`_write_zip` via ``asyncio.to_thread``, and
+        polls the worker's thread-safe progress counter to persist the
+        progress updates on the event loop with the same batched flush
+        cadence as before.
         """
         session_dir = os.path.join(self.storage_root, session_id)
         zip_filename = generate_safe_filename(session.url, ".zip")
@@ -911,120 +1115,29 @@ class ZipAssemblerService:
         # an accumulator get a throwaway one so the counting is uniform.
         integrity = integrity or AssemblyIntegrity()
 
+        # ---- Gather phase (event loop): DB reads + plan freeze (D6) ----
         resources = all_resources if all_resources is not None else await self._get_all_resources(db, session_id)
-        total_steps = len(resources) + len(linked_page_htmls) + 2  # +index.html +content.txt
-        steps_done = 0
+        plan = self._build_zip_plan(
+            session_id=session_id,
+            zip_path=zip_path,
+            main_html=main_html,
+            resources=resources,
+            linked_page_htmls=linked_page_htmls,
+            page_hash_to_filename=page_hash_to_filename,
+            archive_paths=archive_paths,
+            content_text=content_text,
+            content_md=content_md,
+            page_md_list=page_md_list,
+            integrity=integrity,
+        )
 
         try:
-            with zipfile.ZipFile(
-                zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=ZIP_COMPRESSION_LEVEL,
-            ) as zf:
-                # 1. Write index.html
-                zf.writestr("index.html", main_html)
-                steps_done += 1
-                await self._update_progress(
-                    db, session, "assembling_zip",
-                    int(steps_done / max(total_steps, 1) * 100),
-                )
-
-                # 2. Write content.txt if present (6.3)
-                if content_text is not None:
-                    zf.writestr("content.txt", content_text)
-                    steps_done += 1
-                    await self._update_progress(
-                        db, session, "assembling_zip",
-                        int(steps_done / max(total_steps, 1) * 100),
-                    )
-
-                # 2b. Write content.md if the markdown option produced one
-                # (download-as-markdown): main-page markdown in the ZIP root,
-                # next to content.txt. When the option is off (or conversion
-                # failed per D6) `content_md` is None and nothing is written.
-                if content_md is not None:
-                    zf.writestr("content.md", content_md)
-                    steps_done += 1
-                    await self._update_progress(
-                        db, session, "assembling_zip",
-                        int(steps_done / max(total_steps, 1) * 100),
-                    )
-
-                # 3. Write resources at their designated paths (6.2)
-                batch_size = 10
-                for i, resource in enumerate(resources):
-                    local_path = resource.local_path
-                    if not local_path:
-                        # Skip resources without a local path — counted
-                        # as missing from the archive (D1/1.1).
-                        integrity.count_missing()
-                        steps_done += 1
-                        continue
-
-                    # Final archive path (3.7 collision dedup when provided),
-                    # sanitized to prevent path traversal (6.4)
-                    preresolved = (archive_paths or {}).get(
-                        getattr(resource, "id", ""), None
-                    )
-                    safe_path = sanitize_zip_path(preresolved or local_path)
-                    if not safe_path:
-                        # Blank/unsafe sanitized path — same missing class.
-                        integrity.count_missing()
-                        steps_done += 1
-                        continue
-
-                    storage_path = resource.storage_path
-                    if not os.path.isfile(storage_path):
-                        # Missing resource — skip with warning (6.6),
-                        # counted as missing (D1/1.1).
-                        integrity.count_missing()
-                        logger.warning(
-                            "Missing resource file skipped: session=%s path=%s storage=%s",
-                            session_id, safe_path, storage_path,
-                        )
-                        steps_done += 1
-                        continue
-
-                    try:
-                        zf.write(storage_path, safe_path)
-                    except Exception as exc:
-                        # Write failure never fails assembly (6.6) —
-                        # counted as failed (D1/1.1).
-                        integrity.count_failed()
-                        logger.warning(
-                            "Failed to add resource to ZIP: session=%s path=%s exc=%s",
-                            session_id, safe_path, exc,
-                        )
-                    steps_done += 1
-                    await self._update_progress(
-                        db, session, "assembling_zip",
-                        int(steps_done / max(total_steps, 1) * 100),
-                        flush=(i + 1) % batch_size == 0 or (i + 1) == len(resources),
-                    )
-
-                # 4. Write linked pages in pages/ directory (6.2)
-                # Use pre-computed filenames (with collision dedup) from assemble_session()
-                for j, (page_hash, page_html) in enumerate(linked_page_htmls.items()):
-                    filename = page_hash_to_filename.get(page_hash, f"{page_hash}.html")
-                    page_filename = sanitize_zip_path(f"pages/{filename}")
-                    if page_filename:
-                        zf.writestr(page_filename, page_html)
-                    # 4b. Per-page markdown beside the .html (download-as-markdown
-                    # D4): same hash/filename mapping with a .md extension. The
-                    # markdown strings are PRE-CONVERTED in assemble_session()
-                    # from the pre-rewrite page HTML (D2 — original absolute
-                    # URLs, never archive-relative paths). Per-page failure
-                    # isolation (D6): a page whose conversion failed has no
-                    # entry in `page_md_list`, so only its .md is omitted.
-                    page_md = (page_md_list or {}).get(page_hash)
-                    if page_md is not None and page_filename:
-                        md_filename = markdown_zip_path_for(page_filename)
-                        if md_filename:
-                            zf.writestr(md_filename, page_md)
-                    steps_done += 1
-                    await self._update_progress(
-                        db, session, "assembling_zip",
-                        int(steps_done / max(total_steps, 1) * 100),
-                        flush=(j + 1) % batch_size == 0 or (j + 1) == len(linked_page_htmls),
-                    )
+            # ---- Write phase (worker thread, server-runtime-reliability D6) ----
+            # Propagates a worker exception to the error handling below
+            # unchanged (6.6): session marked failed, partial file removed.
+            failed_writes = await self._run_zip_writer(db, session, plan)
+            if failed_writes:
+                integrity.count_failed(failed_writes)
 
             await self._update_progress(db, session, "assembling_zip", 100)
             return zip_path
@@ -1039,6 +1152,161 @@ class ZipAssemblerService:
             logger.error("ZIP assembly error: session=%s exc=%r", session_id, exc)
             await self._mark_failed(db, session, "ZIP assembly failed")
             return None
+
+    async def _run_zip_writer(self, db, session, plan: _ZipWritePlan) -> int:
+        """Shared write phase of every ZIP branch (server-runtime-reliability D6).
+
+        Runs the pure sync :func:`_write_zip` in a worker thread via
+        ``asyncio.to_thread``, polls the thread-safe progress counter while
+        it writes and performs the batched DB progress updates ON THE EVENT
+        LOOP with the plan's precomputed flush flags ("Batched Assembly
+        Progress Updates" cadence unchanged — flush every 10 steps and at
+        phase boundaries; the DB session is never touched in the worker).
+
+        Returns the worker's failed-resource-write count (counted, never
+        fatal). A worker exception propagates to the caller's existing
+        error handling unchanged (6.6): session marked failed, partial
+        archive removed.
+        """
+        bridge = _ProgressBridge()
+        writer_task = asyncio.create_task(
+            asyncio.to_thread(_write_zip, plan, bridge.report),
+        )
+        # If this coroutine is abandoned mid-write (e.g. assembly
+        # cancellation), the worker thread still runs to completion;
+        # the done callback retrieves its outcome so an unretrieved
+        # task exception can never be logged as a spurious warning.
+        writer_task.add_done_callback(_consume_writer_outcome)
+
+        while True:
+            writer_done = writer_task.done()
+            for steps_done in bridge.drain():
+                checkpoint = plan.checkpoints.get(steps_done)
+                if checkpoint is None:  # pragma: no cover — plan invariant
+                    continue
+                pct, flush = checkpoint
+                await self._update_progress(
+                    db, session, "assembling_zip", pct,
+                    flush=flush,
+                )
+            if writer_done:
+                break
+            await asyncio.sleep(ZIP_PROGRESS_POLL_SECONDS)
+
+        return writer_task.result()
+
+    def _build_zip_plan(
+        self,
+        *,
+        session_id: str,
+        zip_path: str,
+        main_html: str,
+        resources: list,
+        linked_page_htmls: dict[str, str],
+        page_hash_to_filename: dict[str, str],
+        archive_paths: Optional[dict[str, str]],
+        content_text: Optional[str],
+        content_md: Optional[str],
+        page_md_list: Optional[dict[str, str]],
+        integrity: AssemblyIntegrity,
+    ) -> _ZipWritePlan:
+        """Freeze the full archive plan before the worker thread starts (D6).
+
+        Mirrors the write order and progress accounting of the previous
+        inline loop exactly: membership decisions (blank local path,
+        unsafe/blank sanitized path, missing file on disk) are made here
+        on the event loop — counted as missing, never fatal (D1/1.1,
+        6.6) — and every remaining write is captured as a resolved action
+        with its progress checkpoint (pct + batched flush flag). The
+        worker thread receives the immutable result and never touches the
+        DB session or the ORM objects again.
+        """
+        builder = _ZipPlanBuilder(
+            total_steps=len(resources) + len(linked_page_htmls) + 2,  # +index.html +content.txt
+        )
+
+        # 1. Write index.html
+        builder.write("index.html", payload=main_html)
+        builder.progress(flush=True)
+
+        # 2. Write content.txt if present (6.3)
+        if content_text is not None:
+            builder.write("content.txt", payload=content_text)
+            builder.progress(flush=True)
+
+        # 2b. Write content.md if the markdown option produced one
+        # (download-as-markdown): main-page markdown in the ZIP root,
+        # next to content.txt. When the option is off (or conversion
+        # failed per that change's D6) `content_md` is None and nothing
+        # is written.
+        if content_md is not None:
+            builder.write("content.md", payload=content_md)
+            builder.progress(flush=True)
+
+        # 3. Plan resources at their designated paths (6.2)
+        batch_size = 10
+        for i, resource in enumerate(resources):
+            local_path = resource.local_path
+            if not local_path:
+                # Skip resources without a local path — counted
+                # as missing from the archive (D1/1.1).
+                integrity.count_missing()
+                builder.silent_step()  # silent step: no progress update
+                continue
+
+            # Final archive path (3.7 collision dedup when provided),
+            # sanitized to prevent path traversal (6.4)
+            preresolved = (archive_paths or {}).get(
+                getattr(resource, "id", ""), None
+            )
+            safe_path = sanitize_zip_path(preresolved or local_path)
+            if not safe_path:
+                # Blank/unsafe sanitized path — same missing class.
+                integrity.count_missing()
+                builder.silent_step()
+                continue
+
+            storage_path = resource.storage_path
+            if not os.path.isfile(storage_path):
+                # Missing resource — skip with warning (6.6),
+                # counted as missing (D1/1.1).
+                integrity.count_missing()
+                logger.warning(
+                    "Missing resource file skipped: session=%s path=%s storage=%s",
+                    session_id, safe_path, storage_path,
+                )
+                builder.silent_step()
+                continue
+
+            builder.write(safe_path, storage_path=storage_path)
+            builder.progress(
+                flush=(i + 1) % batch_size == 0 or (i + 1) == len(resources),
+            )
+
+        # 4. Plan linked pages in pages/ directory (6.2)
+        # Use pre-computed filenames (with collision dedup) from assemble_session()
+        for j, (page_hash, page_html) in enumerate(linked_page_htmls.items()):
+            filename = page_hash_to_filename.get(page_hash, f"{page_hash}.html")
+            page_filename = sanitize_zip_path(f"pages/{filename}")
+            if page_filename:
+                builder.write(page_filename, payload=page_html)
+            # 4b. Per-page markdown beside the .html (download-as-markdown
+            # D4): same hash/filename mapping with a .md extension. The
+            # markdown strings are PRE-CONVERTED in assemble_session()
+            # from the pre-rewrite page HTML (that change's D2 — original
+            # absolute URLs, never archive-relative paths). Per-page
+            # failure isolation: a page whose conversion failed has no
+            # entry in `page_md_list`, so only its .md is omitted.
+            page_md = (page_md_list or {}).get(page_hash)
+            if page_md is not None and page_filename:
+                md_filename = markdown_zip_path_for(page_filename)
+                if md_filename:
+                    builder.write(md_filename, payload=page_md)
+            builder.progress(
+                flush=(j + 1) % batch_size == 0 or (j + 1) == len(linked_page_htmls),
+            )
+
+        return builder.build(session_id=session_id, zip_path=zip_path)
 
     # ------------------------------------------------------------------
     # Images-only local assembly (Round 9)
@@ -1140,39 +1408,22 @@ class ZipAssemblerService:
             gallery_title, [path for path, _storage in entries],
         )
 
-        total_steps = len(entries) + 1  # +index.html
-        steps_done = 0
+        # server-runtime-reliability D6: freeze the archive plan on the
+        # event loop and hand it to the threaded writer — the same plan/
+        # worker/progress-bridge machinery as `_assemble_zip` (task 4.1).
+        plan = self._build_images_only_zip_plan(
+            session_id=session_id,
+            zip_path=zip_path,
+            gallery_html=gallery_html,
+            entries=entries,
+        )
 
         try:
-            with zipfile.ZipFile(
-                zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=ZIP_COMPRESSION_LEVEL,
-            ) as zf:
-                # 1. Write the gallery index.html
-                zf.writestr("index.html", gallery_html)
-                steps_done += 1
-                await self._update_progress(
-                    db, session, "assembling_zip",
-                    int(steps_done / max(total_steps, 1) * 100),
-                )
-
-                # 2. Write image resources at their designated paths (6.2)
-                batch_size = 10
-                for i, (safe_path, storage_path) in enumerate(entries):
-                    try:
-                        zf.write(storage_path, safe_path)
-                    except Exception as exc:
-                        # Counted, never fatal (D1/1.1).
-                        integrity.count_failed()
-                        logger.warning(
-                            "Failed to add resource to ZIP: session=%s path=%s exc=%s",
-                            session_id, safe_path, exc,
-                        )
-                    steps_done += 1
-                    await self._update_progress(
-                        db, session, "assembling_zip",
-                        int(steps_done / max(total_steps, 1) * 100),
-                        flush=(i + 1) % batch_size == 0 or (i + 1) == len(entries),
-                    )
+            # A worker exception propagates to the error handling below
+            # unchanged (6.6): session marked failed, partial file removed.
+            failed_writes = await self._run_zip_writer(db, session, plan)
+            if failed_writes:
+                integrity.count_failed(failed_writes)
 
             await self._update_progress(db, session, "assembling_zip", 100)
             return zip_path
@@ -1187,6 +1438,39 @@ class ZipAssemblerService:
             logger.error("Images-only ZIP assembly error: session=%s exc=%r", session_id, exc)
             await self._mark_failed(db, session, "Images-only ZIP assembly failed")
             return None
+
+    def _build_images_only_zip_plan(
+        self,
+        *,
+        session_id: str,
+        zip_path: str,
+        gallery_html: str,
+        entries: list[tuple[str, str]],
+    ) -> _ZipWritePlan:
+        """Freeze the images-only (gallery) archive plan (D6 threaded writer).
+
+        Mirrors the previous inline loop exactly: the gallery
+        ``index.html`` first (boundary flush), then one progress step per
+        image entry with a DB flush every 10 entries and at the last one.
+        Entry resolution and its missing-skip accounting already happened
+        in the gather phase above, so the worker only reads bytes from
+        disk — never the DB session or ORM objects.
+        """
+        builder = _ZipPlanBuilder(total_steps=len(entries) + 1)  # +index.html
+
+        # 1. The gallery index.html
+        builder.write("index.html", payload=gallery_html)
+        builder.progress(flush=True)
+
+        # 2. Image resources at their designated paths (6.2)
+        batch_size = 10
+        for i, (safe_path, storage_path) in enumerate(entries):
+            builder.write(safe_path, storage_path=storage_path)
+            builder.progress(
+                flush=(i + 1) % batch_size == 0 or (i + 1) == len(entries),
+            )
+
+        return builder.build(session_id=session_id, zip_path=zip_path)
 
     # ------------------------------------------------------------------
     # Text-only assembly (text-native-downloads 3.2)
@@ -1287,19 +1571,22 @@ class ZipAssemblerService:
             await self._update_progress(db, session, "assembling_zip", 100)
             return out_path
 
-        # Multiple documents → ZIP (same compression envelope as the HTML zip)
+        # Multiple documents → ZIP (same compression envelope as the HTML
+        # zip). server-runtime-reliability D6: the archive writes run in
+        # the shared threaded writer. This branch reports no step-wise
+        # progress — exactly as before, only the final boundary flush
+        # after the archive is written.
         zip_filename = generate_safe_filename(session.url, ".zip")
         zip_path = os.path.join(session_dir, zip_filename)
+        plan = self._build_text_zip_plan(
+            session_id=session_id,
+            zip_path=zip_path,
+            files=files,
+        )
         try:
-            with zipfile.ZipFile(
-                zip_path, "w",
-                compression=zipfile.ZIP_DEFLATED,
-                compresslevel=ZIP_COMPRESSION_LEVEL,
-            ) as zf:
-                for archive_name, text in files:
-                    safe_name = sanitize_zip_path(archive_name)
-                    if safe_name:
-                        zf.writestr(safe_name, text)
+            # A worker exception propagates to the error handling below
+            # unchanged (6.6): session marked failed, partial file removed.
+            await self._run_zip_writer(db, session, plan)
         except Exception as exc:
             if os.path.exists(zip_path):
                 try:
@@ -1313,6 +1600,29 @@ class ZipAssemblerService:
             return None
         await self._update_progress(db, session, "assembling_zip", 100)
         return zip_path
+
+    def _build_text_zip_plan(
+        self,
+        *,
+        session_id: str,
+        zip_path: str,
+        files: list[tuple[str, str]],
+    ) -> _ZipWritePlan:
+        """Freeze the text-only multi-document archive plan (D6 threaded writer).
+
+        Mirrors the previous inline loop exactly: one ``writestr`` per
+        text document at its sanitized archive path; a document whose
+        sanitized path is blank is skipped silently (no integrity
+        counting in this branch, as before). No progress checkpoints —
+        the branch never updates progress during writing; the final
+        100% boundary flush stays in the caller.
+        """
+        builder = _ZipPlanBuilder(total_steps=len(files))
+        for archive_name, text in files:
+            safe_name = sanitize_zip_path(archive_name)
+            if safe_name:
+                builder.write(safe_name, payload=text)
+        return builder.build(session_id=session_id, zip_path=zip_path)
 
     # ------------------------------------------------------------------
     # Single-file HTML assembly (6.5)
@@ -1353,9 +1663,15 @@ class ZipAssemblerService:
             )
             await self._update_progress(db, session, "assembling_zip", 50)
 
-            # Embed content.txt if present (6.5 spec)
+            # Embed content.txt if present (6.5 spec). The read-modify-write
+            # of the (possibly large) inlined HTML is synchronous file I/O,
+            # so it runs in a worker thread like the main single-file write
+            # above — the event loop never performs the file writes
+            # (server-runtime-reliability D6, task 4.3).
             if content_text is not None:
-                self._embed_content_txt(html_path, content_text)
+                await asyncio.to_thread(
+                    self._embed_content_txt, html_path, content_text,
+                )
 
             await self._update_progress(db, session, "assembling_zip", 100)
 

@@ -13,10 +13,19 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _file_mode(path: str) -> str:
+    """Octal permission bits of ``path`` for error messages."""
+    try:
+        return oct(stat.S_IMODE(os.stat(path).st_mode))
+    except OSError:
+        return "?"
 
 
 def validate_tls_config(
@@ -45,6 +54,19 @@ def validate_tls_config(
             )
         elif not os.path.isfile(path):
             errors.append(f"{env_var}={path} does not exist or is not readable")
+        else:
+            # isfile alone misses permission bits that hide an existing
+            # file from the runtime uid (startup-resilience D1): read a
+            # byte so the failure surfaces at startup instead of as a
+            # lazy PermissionError on the first gRPC call.
+            try:
+                with open(path, "rb") as f:
+                    f.read(1)
+            except OSError as exc:
+                errors.append(
+                    f"{env_var}={path} is not readable by uid {os.geteuid()} "
+                    f"(mode {_file_mode(path)}): {exc}"
+                )
     return errors
 
 

@@ -64,3 +64,17 @@ def _disable_disk_guard(monkeypatch):
     quota.reset_disk_cache()
     yield
     quota.reset_disk_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_storage_probe_cache():
+    """Health's storage write probe caches its result for 30 s (D2 of
+    server-runtime-reliability). Reset around every test so a failure
+    cached by one suite cannot leak a "degraded" status into another
+    suite's expectations (e.g. the real /health handler call in
+    test_streaming_gzip.py)."""
+    from app.services import storage_probe
+
+    storage_probe.reset_probe_cache()
+    yield
+    storage_probe.reset_probe_cache()

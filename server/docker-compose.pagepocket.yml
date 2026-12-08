@@ -1,0 +1,96 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# PagePocket cloud OVERLAY — layers on top of docker-compose.yml (the base).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml up -d
+#
+# It supplies everything the standalone base deliberately omits:
+#   - archive-service / auth-service gRPC addresses + mTLS cert paths
+#   - PROTO_DIR (the generated proto bundle, mounted read-only)
+#   - the read-only cert mounts from ../pagepocket/certs
+#   - attachment to the external `pagepocket-monolith` network (confinement,
+#     D12/2.17: that network carries ONLY archive-service + auth-service)
+#
+# The production server/.env MUST set
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.pagepocket.yml
+# so plain `docker compose ...` commands (runbook, scripts) always render the
+# overlay-applied config — a forgotten overlay means SILENT cloud-feature
+# loss: the app boots healthy with cloud binding/push disabled
+# (scripts/prod/README.md §2, §Monolith release).
+#
+# The pagepocket stack must be up once first (its compose project creates the
+# pagepocket-monolith network), or create it manually:
+#   docker network create pagepocket-monolith
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+  app:
+    environment:
+      # gRPC mTLS peers on the pagepocket-monolith network (resolved via
+      # docker's embedded DNS on that network only).
+      - ARCHIVE_SERVICE_ADDR=archive-service:50052
+      - AUTH_SERVICE_ADDR=auth-service:50051
+      # mTLS material — see the narrowed mounts below for the host layout.
+      - ARCHIVE_CA_CERT=/app/certs/ca.pem
+      - ARCHIVE_CLIENT_KEY=/app/certs/extension-server-key.pem
+      - ARCHIVE_CLIENT_CERT=/app/certs/extension-server.pem
+      - AUTH_CA_CERT=/app/certs/ca.pem
+      - AUTH_CLIENT_KEY=/app/certs/extension-server-key.pem
+      - AUTH_CLIENT_CERT=/app/certs/extension-server.pem
+      # Generated gRPC stubs shared with the pagepocket stack (read-only).
+      - PROTO_DIR=/app/proto_generated
+    volumes:
+      - ../pagepocket/shared/proto_generated:/app/proto_generated:ro
+      # deploy-pipeline-hardening (production-runtime "Private Key File
+      # Protection" + monolith release checklist): the cert mount is NARROWED
+      # to exactly the three files the monolith reads. Do NOT widen this back
+      # to the whole ../pagepocket/certs directory: with group_add below the
+      # container could then read every other service's 0640 private key in
+      # that directory. Operator prerequisite (host, one-time — monolith
+      # release checklist step 3):
+      #   sudo scripts/prod/fix-cert-perms.sh        # dry-run, review plan
+      #   sudo scripts/prod/fix-cert-perms.sh --apply
+      # which makes the dir 0750 root:pagepocket-certs, the *-key.pem files
+      # 0640 root:pagepocket-certs, non-key certs 0644, and moves ca-key.pem
+      # out of the mounted path entirely. group_add below MUST be present in
+      # the same window as that chmod (apply one without the other and the
+      # app either loses its key or keeps world-readable keys — runbook §9).
+      # Individual-file mounts re-resolve on container recreate only, which
+      # is exactly when cert rotation (runbook §9) recreates the stack.
+      - ../pagepocket/certs/ca.pem:/app/certs/ca.pem:ro
+      - ../pagepocket/certs/extension-server-key.pem:/app/certs/extension-server-key.pem:ro
+      - ../pagepocket/certs/extension-server.pem:/app/certs/extension-server.pem:ro
+    # deploy-pipeline-hardening (production-runtime "Private Key File
+    # Protection"): client keys are intended 0640 root:pagepocket-certs, so
+    # the container process (uid 10001 since the rootless image, primary
+    # group 10001) supplements its groups with the FIXED GID 10002 — the
+    # host group `pagepocket-certs` created by scripts/prod/fix-cert-perms.sh.
+    # The GID is written NUMERICALLY (same convention as
+    # pagepocket/docker-compose.prod.yml) because the image's /etc/group has
+    # no `pagepocket-certs` entry — a group NAME here would fail container
+    # creation. If deploy-pipeline-hardening later adds the group to
+    # server/Dockerfile, the name may replace the number.
+    # Operator step + verification are in the deploy-pipeline-hardening
+    # monolith release checklist (runbook §Monolith release step 3/7:
+    # `docker exec server-app-1 id` must list group 10002 and reading
+    # /app/certs/extension-server-key.pem must succeed).
+    group_add:
+      - "10002"
+    networks:
+      # `default` keeps app<->db traffic (the app resolves the `db` host on
+      # it); pagepocket-monolith is the confined cloud link. Listing networks
+      # explicitly replaces the implicit default-only attachment, so BOTH
+      # must be named (same pattern as the pre-split single compose file).
+      - default
+      # D12/2.17 (confinement): the network that carries ONLY archive-service
+      # and auth-service — docker's embedded DNS does not resolve
+      # search-/library-/share-service on it, so they are unreachable from
+      # here (no iptables involved). Declared external below; requires the
+      # pagepocket stack to be up once. Apply + verification:
+      # scripts/prod/README.md §Monolith network confinement.
+      - pagepocket-monolith
+
+# The external network is created by the pagepocket compose project
+# (pagepocket/docker-compose.yml) — bring the pagepocket stack up first, or
+# create it manually: docker network create pagepocket-monolith.
+networks:
+  pagepocket-monolith:
+    external: true

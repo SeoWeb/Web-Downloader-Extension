@@ -366,7 +366,7 @@ async def upload_resource(
         raw_budget = budget_result.scalar()
         if raw_budget == -1:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={
                     "error": "resources_count_exceeded",
                     "message": (
@@ -422,7 +422,7 @@ async def upload_resource(
 
             if inflate_cap <= 0:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail={
                         "error": "session_size_exceeded",
                         "message": f"Session already at size limit ({settings.max_session_size_mb}MB)",
@@ -437,7 +437,7 @@ async def upload_resource(
             # bytes actually written (9.4).
             if remaining_budget <= 0:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail={
                         "error": "session_size_exceeded",
                         "message": f"Session already at size limit ({settings.max_session_size_mb}MB)",
@@ -480,7 +480,7 @@ async def upload_resource(
                             received += len(chunk)
                             if received > inflate_cap:
                                 raise HTTPException(
-                                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                                     detail={
                                         "error": "inflated_size_exceeded",
                                         "message": "Compressed payload exceeds the per-resource "
@@ -501,7 +501,7 @@ async def upload_resource(
                         )
                     except _GzipBombError:
                         raise HTTPException(
-                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                             detail={
                                 "error": "inflated_size_exceeded",
                                 "message": "Inflated resource size exceeds the per-resource "
@@ -538,7 +538,7 @@ async def upload_resource(
                 # behavior; the inflate cap already bounds this in practice).
                 if current_total + original_size > max_session_bytes:
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail={
                             "error": "session_size_exceeded",
                             "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",
@@ -574,7 +574,7 @@ async def upload_resource(
                             break
                         if written + len(chunk) > remaining_budget:
                             raise HTTPException(
-                                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                                 detail={
                                     "error": "session_size_exceeded",
                                     "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",
@@ -602,7 +602,7 @@ async def upload_resource(
                 # the documented final gate on the aggregate invariant.
                 if current_total + original_size > max_session_bytes:
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail={
                             "error": "session_size_exceeded",
                             "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",
@@ -649,7 +649,7 @@ async def upload_resource(
             )).scalar()
             if locked_budget == -1:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail={
                         "error": "resources_count_exceeded",
                         "message": (
@@ -663,7 +663,7 @@ async def upload_resource(
             locked_total = int(locked_budget or 0)
             if locked_total + original_size > max_session_bytes:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail={
                         "error": "session_size_exceeded",
                         "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",
@@ -864,7 +864,7 @@ async def upload_filename_map(
         or map_entries > settings.max_filename_map_entries
     ):
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail={
                 "error": "filename_map_too_large",
                 "message": "Filename map exceeds the maximum allowed size",

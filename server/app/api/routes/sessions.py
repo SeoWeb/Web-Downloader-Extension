@@ -936,7 +936,7 @@ async def upload_content(
     max_content_bytes = settings.max_content_text_mb * 1024 * 1024
     if content_size > max_content_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail={
                 "error": "content_too_large",
                 "message": (
@@ -980,7 +980,7 @@ async def upload_content(
     current_total = int(resource_bytes) + int(chunk_bytes) + existing_content_bytes
     if current_total + content_size > max_session_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail={
                 "error": "session_size_exceeded",
                 "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",
@@ -1062,7 +1062,7 @@ async def upload_page_content(
     max_content_bytes = settings.max_content_text_mb * 1024 * 1024
     if text_size > max_content_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail={
                 "error": "content_too_large",
                 "message": (
@@ -1129,7 +1129,7 @@ async def upload_page_content(
     charged_size = text_size - replaced_bytes
     if current_total + charged_size > max_session_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail={
                 "error": "session_size_exceeded",
                 "message": f"Upload would exceed session size limit ({settings.max_session_size_mb}MB)",

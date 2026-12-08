@@ -205,6 +205,49 @@ class HtmlMergerService:
         job.last_activity = time.time()
         return job
 
+    def ensure_job(
+        self,
+        session_id: str,
+        page_url_hash: str,
+        page_type: str = "main",
+        page_url: Optional[str] = None,
+    ) -> AssemblyJob:
+        """Return the page's job, rebuilding it from disk when memory lost it.
+
+        Server-runtime-reliability D5: whenever the in-memory state for a
+        page is missing (e.g. after a restart), the persisted chunk files
+        and skeleton are authoritative.  The job is rebuilt from disk via
+        ``_load_job_from_disk`` — restoring skeleton_path/initialized/
+        skeleton_source_scroll_index and registering all persisted chunks —
+        and only falls back to ``get_or_create_job``'s blank job when
+        nothing is persisted for the page.  The route-level
+        ``not job.initialized`` → skeleton branch therefore fires only for
+        a genuinely first chunk.
+
+        Raises:
+            ValueError: Same contract as ``get_or_create_job`` for an
+                invalid ``page_type``.
+        """
+        if page_type not in VALID_PAGE_TYPES:
+            raise ValueError(
+                f"Invalid page type {page_type!r}: must be one of "
+                f"{sorted(VALID_PAGE_TYPES)}"
+            )
+        key = self._job_key(session_id, page_url_hash)
+        if key in self._jobs:
+            job = self._jobs[key]
+            job.last_activity = time.time()
+            return job
+
+        rebuilt = self._load_job_from_disk(session_id, page_type, page_url_hash)
+        if rebuilt is not None:
+            rebuilt.last_activity = time.time()
+            return rebuilt
+
+        return self.get_or_create_job(
+            session_id, page_url_hash, page_type=page_type, page_url=page_url
+        )
+
     def get_job(self, session_id: str, page_url_hash: str) -> Optional[AssemblyJob]:
         key = self._job_key(session_id, page_url_hash)
         return self._jobs.get(key)
@@ -216,9 +259,9 @@ class HtmlMergerService:
     def remove_session_jobs(self, session_id: str) -> int:
         """Drop every in-memory job of a session (forces disk reload).
 
-        ``merge_session`` falls back to ``_load_jobs_from_disk`` only when
-        NO in-memory job exists for the session, so a possibly inconsistent
-        job must be dropped together with its siblings.
+        ``merge_session`` rebuilds every persisted page that is missing
+        from in-memory jobs, so a possibly inconsistent job must be dropped
+        together with its siblings.
         """
         keys = [k for k, j in self._jobs.items() if j.session_id == session_id]
         for key in keys:
@@ -398,14 +441,35 @@ class HtmlMergerService:
         """
         results: dict[str, MergeResult] = {}
 
-        # Find all jobs for this session
+        # In-memory jobs are authoritative for the pages they cover.
         session_jobs = [
             job for job in self._jobs.values() if job.session_id == session_id
         ]
+        seen_keys = {
+            self._job_key(job.session_id, job.page_url_hash)
+            for job in session_jobs
+        }
 
-        if not session_jobs:
-            # No in-memory jobs — load from disk
-            session_jobs = self._load_jobs_from_disk(session_id)
+        # Per-page union (server-runtime-reliability D5): a partially
+        # repopulated memory (one page rebuilt after a restart, another
+        # never touched) must no longer hide disk-only pages — rebuild
+        # every persisted page that is missing from memory before merging.
+        chunks_base = os.path.join(self.storage_root, session_id, "chunks")
+        for pt in ("main", "linked"):
+            pt_dir = os.path.join(chunks_base, pt)
+            if not os.path.isdir(pt_dir):
+                continue
+            for page_hash in os.listdir(pt_dir):
+                if not os.path.isdir(os.path.join(pt_dir, page_hash)):
+                    continue
+                key = self._job_key(session_id, page_hash)
+                if key in seen_keys:
+                    continue
+                job = self._load_job_from_disk(session_id, pt, page_hash)
+                if job is None:
+                    continue
+                session_jobs.append(job)
+                seen_keys.add(key)
 
         for job in session_jobs:
             result = self._merge_job(job)
@@ -1042,7 +1106,9 @@ class HtmlMergerService:
         """Load assembly jobs from the chunk files on disk.
 
         This is used when in-memory jobs have been lost (e.g. server restart)
-        and we need to assemble from the stored chunk files.
+        and we need to assemble from the stored chunk files.  Iterates the
+        persisted page directories and delegates each page to
+        ``_load_job_from_disk``.
         """
         jobs: list[AssemblyJob] = []
         chunks_base = os.path.join(self.storage_root, session_id, "chunks")
@@ -1061,113 +1127,154 @@ class HtmlMergerService:
                 if not os.path.isdir(page_dir):
                     continue
 
-                job = self.get_or_create_job(
-                    session_id=session_id,
-                    page_url_hash=page_hash,
-                    page_type=pt,
-                )
-
-                # Find skeleton
-                skeleton_path = os.path.join(
-                    self.storage_root, session_id, "skeletons", f"{page_hash}.html"
-                )
-                skeleton_from_first_chunk = False
-                skip_scroll_zero = False
-                if os.path.exists(skeleton_path):
-                    job.skeleton_path = skeleton_path
-                    job.initialized = True
-                    with open(skeleton_path, "r", encoding="utf-8") as f:
-                        skeleton_html = f.read()
-                    job.total_size = len(skeleton_html.encode("utf-8"))
-
-                    # Restart-during-upload dedup (3.6): the skeleton is built
-                    # from the scrollIndex-0 chunk, so its content is contained
-                    # in the skeleton document. If the 0.html chunk on disk IS
-                    # the skeleton source, mark it consumed so the merge below
-                    # does not emit the first screen a second time.
-                    first_chunk_path = os.path.join(
-                        self.storage_root, session_id,
-                        "chunks", pt, page_hash, "0.html",
-                    )
-                    if os.path.exists(first_chunk_path):
-                        with open(first_chunk_path, "r", encoding="utf-8") as f:
-                            first_chunk_html = f.read()
-                        if (
-                            first_chunk_html
-                            and first_chunk_html in skeleton_html
-                        ):
-                            skip_scroll_zero = True
-                            logger.info(
-                                "Skeleton already contains scroll-0 chunk — "
-                                "marked consumed: session=%s page=%s",
-                                session_id, page_hash,
-                            )
-                else:
-                    # No explicit skeleton file — fall back to using the first
-                    # chunk (scrollIndex 0) as the skeleton.  This handles
-                    # server restarts where in-memory jobs are lost and the
-                    # skeleton was never written because the upload route
-                    # previously didn't call initialize_skeleton().
-                    first_chunk_path = os.path.join(
-                        self.storage_root, session_id,
-                        "chunks", pt, page_hash, "0.html",
-                    )
-                    if os.path.exists(first_chunk_path):
-                        # Write the skeleton file from the first chunk
-                        with open(first_chunk_path, "r", encoding="utf-8") as f:
-                            first_chunk_html = f.read()
-                        self.initialize_skeleton(job, first_chunk_html)
-                        skeleton_from_first_chunk = True
-                        logger.info(
-                            "Reconstructed skeleton from first chunk: session=%s page=%s",
-                            session_id, page_hash,
-                        )
-                    # else: no first chunk either — job won't be initialized
-
-                # Find chunk files (sorted by scroll index from filename)
-                chunk_files: list[tuple[int, str]] = []
-                for fname in os.listdir(page_dir):
-                    fpath = os.path.join(page_dir, fname)
-                    if os.path.isfile(fpath) and fname.endswith(".html"):
-                        try:
-                            scroll_idx = int(fname.replace(".html", ""))
-                            chunk_files.append((scroll_idx, fpath))
-                        except ValueError:
-                            # Non-numeric filename — include at end
-                            chunk_files.append((999999, fpath))
-
-                chunk_files.sort(key=lambda x: x[0])
-
-                # Determine whether scrollIndex 0 was consumed by the skeleton:
-                # either it was used to reconstruct the skeleton above, or an
-                # existing skeleton document already contains its content
-                # (both mean the merge must not emit it a second time).
-                skip_scroll_zero = skip_scroll_zero or skeleton_from_first_chunk
-
-                for scroll_idx, fpath in chunk_files:
-                    # Skip the first chunk if it was used as the skeleton
-                    if skip_scroll_zero and scroll_idx == 0:
-                        continue
-                    size = os.path.getsize(fpath)
-                    # Compute hash for dedup tracking
-                    with open(fpath, "r", encoding="utf-8") as f:
-                        content = f.read()
-                    content_hash = self.compute_content_hash(content)
-
-                    dedup_key = f"{content_hash}:{scroll_idx}"
-                    if dedup_key not in job.chunk_dedup_keys:
-                        job.chunk_dedup_keys.add(dedup_key)
-                        job.chunks.append(fpath)
-                        job.chunk_sizes[fpath] = size
-                        job.total_size += size
-
-                if job.initialized:
+                job = self._load_job_from_disk(session_id, pt, page_hash)
+                if job is not None:
                     jobs.append(job)
-                else:
-                    # No skeleton — can't merge
-                    self.remove_job(session_id, page_hash)
 
         return jobs
+
+    def _load_job_from_disk(
+        self, session_id: str, page_type: str, page_url_hash: str
+    ) -> Optional[AssemblyJob]:
+        """Rebuild a single page's assembly job from persisted files.
+
+        Restores ``skeleton_path``/``initialized``/
+        ``skeleton_source_scroll_index`` and registers all persisted chunks
+        in scroll order (the scroll-0 chunk is consumed by the skeleton via
+        the existing containment check, so the merge never emits the first
+        screen twice).  The rebuilt job is registered in ``_jobs`` so the
+        merge's post-merge cleanup removes it.
+
+        Returns:
+            The rebuilt job, or ``None`` when nothing mergeable is
+            persisted for the page (no skeleton file and no first chunk to
+            reconstruct it from).
+        """
+        key = self._job_key(session_id, page_url_hash)
+        chunk_dir = os.path.join(
+            self.storage_root,
+            session_id,
+            "chunks",
+            page_type,
+            page_url_hash,
+        )
+        job = AssemblyJob(
+            job_id=key,
+            session_id=session_id,
+            page_url_hash=page_url_hash,
+            page_type=page_type,
+            page_url=None,
+            chunk_dir=chunk_dir,
+        )
+
+        # Find skeleton
+        skeleton_path = os.path.join(
+            self.storage_root, session_id, "skeletons", f"{page_url_hash}.html"
+        )
+        skeleton_from_first_chunk = False
+        skip_scroll_zero = False
+        if os.path.exists(skeleton_path):
+            job.skeleton_path = skeleton_path
+            job.initialized = True
+            # The extension protocol always initializes the skeleton from
+            # the scrollIndex-0 chunk (route-level initialize_skeleton with
+            # scroll_index=body.scrollIndex on the genuinely first chunk).
+            job.skeleton_source_scroll_index = 0
+            with open(skeleton_path, "r", encoding="utf-8") as f:
+                skeleton_html = f.read()
+            job.total_size = len(skeleton_html.encode("utf-8"))
+
+            # Restart-during-upload dedup (3.6): the skeleton is built
+            # from the scrollIndex-0 chunk, so its content is contained
+            # in the skeleton document. If the 0.html chunk on disk IS
+            # the skeleton source, mark it consumed so the merge below
+            # does not emit the first screen a second time.
+            first_chunk_path = os.path.join(chunk_dir, "0.html")
+            if os.path.exists(first_chunk_path):
+                with open(first_chunk_path, "r", encoding="utf-8") as f:
+                    first_chunk_html = f.read()
+                if (
+                    first_chunk_html
+                    and first_chunk_html in skeleton_html
+                ):
+                    skip_scroll_zero = True
+                    logger.info(
+                        "Skeleton already contains scroll-0 chunk — "
+                        "marked consumed: session=%s page=%s",
+                        session_id, page_url_hash,
+                    )
+        else:
+            # No explicit skeleton file — fall back to using the first
+            # chunk (scrollIndex 0) as the skeleton.  This handles
+            # server restarts where in-memory jobs are lost and the
+            # skeleton was never written because the upload route
+            # previously didn't call initialize_skeleton().
+            first_chunk_path = os.path.join(chunk_dir, "0.html")
+            if os.path.exists(first_chunk_path):
+                # Write the skeleton file from the first chunk
+                with open(first_chunk_path, "r", encoding="utf-8") as f:
+                    first_chunk_html = f.read()
+                self.initialize_skeleton(job, first_chunk_html)
+                skeleton_from_first_chunk = True
+                # The reconstructed skeleton consumes the scroll-0 chunk —
+                # record its dedup key so a caller that has just persisted
+                # that chunk (ensure_job on the upload route, which writes
+                # the file before registering) recognizes it as already
+                # consumed instead of appending the first screen on top of
+                # the skeleton a second time.
+                job.chunk_dedup_keys.add(
+                    f"{self.compute_content_hash(first_chunk_html)}:0"
+                )
+                logger.info(
+                    "Reconstructed skeleton from first chunk: session=%s page=%s",
+                    session_id, page_url_hash,
+                )
+            # else: no first chunk either — job won't be initialized
+
+        # Find chunk files (sorted by scroll index from filename)
+        chunk_files: list[tuple[int, str]] = []
+        if os.path.isdir(chunk_dir):
+            for fname in os.listdir(chunk_dir):
+                fpath = os.path.join(chunk_dir, fname)
+                if os.path.isfile(fpath) and fname.endswith(".html"):
+                    try:
+                        scroll_idx = int(fname.replace(".html", ""))
+                        chunk_files.append((scroll_idx, fpath))
+                    except ValueError:
+                        # Non-numeric filename — include at end
+                        chunk_files.append((999999, fpath))
+
+        chunk_files.sort(key=lambda x: x[0])
+
+        # Determine whether scrollIndex 0 was consumed by the skeleton:
+        # either it was used to reconstruct the skeleton above, or an
+        # existing skeleton document already contains its content
+        # (both mean the merge must not emit it a second time).
+        skip_scroll_zero = skip_scroll_zero or skeleton_from_first_chunk
+
+        for scroll_idx, fpath in chunk_files:
+            # Skip the first chunk if it was used as the skeleton
+            if skip_scroll_zero and scroll_idx == 0:
+                continue
+            size = os.path.getsize(fpath)
+            # Compute hash for dedup tracking
+            with open(fpath, "r", encoding="utf-8") as f:
+                content = f.read()
+            content_hash = self.compute_content_hash(content)
+
+            dedup_key = f"{content_hash}:{scroll_idx}"
+            if dedup_key not in job.chunk_dedup_keys:
+                job.chunk_dedup_keys.add(dedup_key)
+                job.chunks.append(fpath)
+                job.chunk_sizes[fpath] = size
+                job.total_size += size
+
+        if not job.initialized:
+            # No skeleton — can't merge
+            return None
+
+        self._jobs[key] = job
+        return job
 
     # ------------------------------------------------------------------
     # Helper methods

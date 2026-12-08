@@ -155,7 +155,7 @@ async def upload_html_chunk(
         max_chunk_mb = settings.max_html_chunk_size_mb
         if chunk_size > max_chunk_mb * 1024 * 1024:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={
                     "error": "chunk_too_large",
                     "message": f"HTML chunk size ({chunk_size} bytes) exceeds limit ({max_chunk_mb}MB)",
@@ -248,7 +248,7 @@ async def upload_html_chunk(
         charged_size = chunk_size - superseded_size if replace_mode else chunk_size
         if current_total - superseded_size + chunk_size > max_session_bytes:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={
                     "error": "session_size_exceeded",
                     "message": f"HTML chunk upload would exceed session size limit ({settings.max_session_size_mb}MB)",
@@ -406,7 +406,11 @@ async def upload_html_chunk(
         # (D3), which REGENERATES the skeleton instead.
         from app.services.html_merger import html_merger_service
         try:
-            job = html_merger_service.get_or_create_job(
+            # Server-runtime-reliability D5: rebuild the job from the
+            # persisted skeleton/chunks when the in-memory state is missing
+            # (e.g. after a restart), so this chunk is not mistaken for a
+            # genuinely first chunk below.
+            job = html_merger_service.ensure_job(
                 session_id=session_id,
                 page_url_hash=page_url_hash,
                 # Validated enum value (5.1, D11) — never the raw body string.

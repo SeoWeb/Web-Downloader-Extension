@@ -46,6 +46,9 @@
 #   stat -c '%a %U:%G %n' pagepocket/certs pagepocket/certs/*-key.pem
 #   sudo ls -la /root/pagepocket-ca/
 #   docker compose ... up -d --force-recreate   # with group_add landed
+#   # monolith: cd server && docker compose -f docker-compose.yml \
+#   #     -f docker-compose.pagepocket.yml up -d --force-recreate app
+#   # (the overlay carries the monolith's group_add + cert mounts)
 #   # then: gateway<->service mTLS + backend health gate + monolith client cert
 
 set -euo pipefail

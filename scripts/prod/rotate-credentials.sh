@@ -13,7 +13,8 @@
 #        pagepocket/.env   MYSQL_ROOT_PASSWORD
 #   3. ALTER USER in both running MySQL containers (root@localhost, root@%,
 #      and monolith webdownloader@%) + FLUSH PRIVILEGES
-#   4. recreate affected containers with --no-deps (monolith db+app; pagepocket
+#   4. recreate affected containers with --no-deps (monolith db+app through
+#      the base+overlay compose pair so cloud features survive; pagepocket
 #      mysql + the 5 services; gateway restarted for its gRPC channels)
 #   5. verify: monolith GET /api/v1/health shows mysql ok; pagepocket gateway
 #      GET /api/v1/health returns 200; compose reports the services healthy
@@ -140,8 +141,17 @@ alter_users "$PP_CONTAINER" "$CUR_PP_PW" \
 log "credentials rotated inside MySQL"
 
 # 4. Recreate affected containers (--no-deps, scoped).
+# Overlay-safe (server-runtime-reliability D4): the monolith's cloud env,
+# ../pagepocket mounts and the pagepocket-monolith network live in
+# docker-compose.pagepocket.yml, so the app MUST be recreated through the
+# base+overlay pair or it comes back with cloud features silently disabled.
+# (The REQUIRED COMPOSE_FILE line in server/.env makes bare `docker compose`
+# equivalent, but explicit flags do not depend on the .env state.)
+MONOLITH_COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml)
 log "recreating monolith db + app (server/)"
-(cd "$REPO_ROOT/server" && docker compose up -d --no-deps --force-recreate db && docker compose up -d --no-deps --force-recreate app)
+(cd "$REPO_ROOT/server" \
+  && "${MONOLITH_COMPOSE[@]}" up -d --no-deps --force-recreate db \
+  && "${MONOLITH_COMPOSE[@]}" up -d --no-deps --force-recreate app)
 log "recreating pagepocket mysql + services (pagepocket/)"
 (cd "$REPO_ROOT/pagepocket" \
   && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps --force-recreate mysql \

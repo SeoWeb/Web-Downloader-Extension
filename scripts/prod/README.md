@@ -53,11 +53,21 @@ Health endpoints (both **GET only** — the monolith returns 405 for HEAD):
 
 `server/.env` (0600) — new interpolated keys (5.12):
 
-| Variable                        | Required?        | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MYSQL_ROOT_PASSWORD`           | REQUIRED by 5.12 | legacy default `root_password` remains only as a dev fallback                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `MYSQL_USER` / `MYSQL_PASSWORD` | REQUIRED by 5.12 | feed `MYSQL_CONNECTION_STRING` + the db container                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `TRUST_PROXY`                   | REQUIRED in prod | `true` — REQUIRED for TWO reasons behind nginx: (1) without it `download_url` is built from uvicorn's http scheme behind the proxy → the extension rejects the download; (2) without it the per-IP **registration** limiter keys every client by the nginx peer address, so all registrants share the proxy's single 5/min bucket (shared-bucket collapse → mass registration 429s). The monolith logs a rate-limited WARNING when requests carry `X-Forwarded-For` while `TRUST_PROXY` is off — treat it as a prod-config alarm |
+| Variable                        | Required?                                    | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MYSQL_ROOT_PASSWORD`           | REQUIRED by 5.12                             | legacy default `root_password` remains only as a dev fallback                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `MYSQL_USER` / `MYSQL_PASSWORD` | REQUIRED by 5.12                             | feed `MYSQL_CONNECTION_STRING` + the db container                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `TRUST_PROXY`                   | REQUIRED in prod                             | `true` — REQUIRED for TWO reasons behind nginx: (1) without it `download_url` is built from uvicorn's http scheme behind the proxy → the extension rejects the download; (2) without it the per-IP **registration** limiter keys every client by the nginx peer address, so all registrants share the proxy's single 5/min bucket (shared-bucket collapse → mass registration 429s). The monolith logs a rate-limited WARNING when requests carry `X-Forwarded-For` while `TRUST_PROXY` is off — treat it as a prod-config alarm                                                                                        |
+| `COMPOSE_FILE`                  | **REQUIRED** (server-runtime-reliability D4) | `docker-compose.yml:docker-compose.pagepocket.yml` — pins the base + cloud overlay so plain `docker compose …` commands in server/ always render the overlay-applied config. WITHOUT it the monolith boots STANDALONE: cloud binding/push silently disabled (the app still starts healthy — nothing crashes, `ARCHIVE_*`/`AUTH_*` just interpolate empty), so the loss is easy to miss. Compose reads this from the project `.env`, which is why runbook/script commands stay overlay-safe even where they spell out no `-f` flags. Rollback note: remove this line when reverting to the old single compose file (§10) |
+
+`COMPOSE_FILE` mechanics: `server/docker-compose.yml` is now the STANDALONE
+base (app + db, `./storage` mount, credentials, loopback port — no
+`../pagepocket` mounts, no external network, no hard-coded gRPC env); the
+cloud integration lives in `server/docker-compose.pagepocket.yml` (service
+addresses, cert paths, `PROTO_DIR`, the two `../pagepocket` mounts, the
+`pagepocket-monolith` network, and the cert `group_add`/narrowed cert mount
+owned by `deploy-pipeline-hardening`). See `server/README.md` for the full
+standalone-vs-pagepocket matrix.
 
 `TRUST_PROXY` and the registration limiter: the per-IP registration
 throttle (5/min) is keyed by `get_client_ip` — the peer address unless
@@ -103,12 +113,23 @@ and the compose changes interlock (prod compose requires `REDIS_PASSWORD`).
    `/var/www/Web-Downloader-Extension/server` with the pagepocket stack
    already up (step 3 created the `pagepocket-monolith` network):
    ```
-   docker compose -f docker-compose.yml build app
-   docker compose -f docker-compose.yml run --rm app alembic upgrade head
-   docker compose -f docker-compose.yml up -d
+   docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml build app
+   docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml run --rm app alembic upgrade head
+   docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml up -d
    ```
-   The new compose attaches the confinement network (`pagepocket-monolith`)
-   and the mTLS env is compose-provided — no new server/.env keys needed.
+   The commands name the overlay explicitly (belt and suspenders): with the
+   REQUIRED `COMPOSE_FILE=docker-compose.yml:docker-compose.pagepocket.yml`
+   line in `server/.env` (§2), plain `docker compose …` resolves to exactly
+   the same config, but the explicit flags keep the intent visible and work
+   even in a shell where the env file was replaced. The compose attaches the
+   confinement network (`pagepocket-monolith`) and the mTLS env is
+   compose-provided by the overlay — no new server/.env keys needed.
+   **Ownership/key preflight:** the app FAILS AT BOOT (not on first request)
+   when `server/storage` is not writable by uid 10001 or a configured cert
+   is unreadable — the error message names the path, uid and remedy and
+   points at the `deploy-pipeline-hardening` **monolith release checklist**
+   (chown `server/storage`, `fix-cert-perms.sh`, cert group). Complete that
+   checklist BEFORE the rebuild (§Monolith release step 3).
    **Alembic on the legacy DB:** if `upgrade head` fails because tables
    predate alembic_version, inspect first (`alembic current`, table list),
    `alembic stamp head` ONLY if the schema matches current models, then
@@ -423,7 +444,7 @@ docker network inspect pagepocket-monolith >/dev/null && echo "network exists"
 
 # 1. switch the monolith (recreate with the new networks config)
 cd /var/www/Web-Downloader-Extension/server
-docker compose up -d --no-deps --force-recreate app
+docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml up -d --no-deps --force-recreate app
 
 # 2. verify ALLOWED services resolve and connect
 docker exec server-app-1 python -c "import socket;socket.create_connection(('archive-service',50052),timeout=3);print('archive OK')"
@@ -439,8 +460,13 @@ curl -s http://127.0.0.1:8000/api/v1/health | grep '"mysql":"ok"'
 ```
 
 Rollback: `cd server && git checkout <previous-commit> -- docker-compose.yml
-&& docker compose up -d --no-deps --force-recreate app` (or revert the
-commit and recreate) — the monolith rejoins `pagepocket_default`.
+docker-compose.pagepocket.yml && docker compose -f docker-compose.yml -f
+docker-compose.pagepocket.yml up -d --no-deps --force-recreate app` (or
+revert the commit and recreate) — the monolith rejoins `pagepocket_default`.
+If you roll back to a commit predating the compose split, also remove the
+`COMPOSE_FILE` line from `server/.env` (§10) — the old single compose file
+must not be rendered through a `COMPOSE_FILE` pointing at an overlay that
+no longer exists.
 
 ## 8. Archive maintenance sidecar (5.9)
 
@@ -531,7 +557,9 @@ End state on the host, applied by `scripts/prod/fix-cert-perms.sh`:
   pin `group_add: ["10002"]` on every service mounting `certs/` (the
   pagepocket mTLS services + archive-maintenance in
   `pagepocket/docker-compose.prod.yml`, and the monolith `app` in
-  `server/docker-compose.yml`). The `0750` DIRECTORY is the actual access
+  `server/docker-compose.pagepocket.yml` — the cloud overlay; the standalone
+  base has no cert mount and therefore no group). The `0750` DIRECTORY is
+  the actual access
   gate (group traverse); the `0644` certs are world-readable by design —
   the group ownership on them is for uniformity, not access.
 - `ca-key.pem` leaves every container-mounted path (spec hard requirement).
@@ -547,7 +575,7 @@ End state on the host, applied by `scripts/prod/fix-cert-perms.sh`:
   sudo scripts/prod/fix-cert-perms.sh --apply    # 3. apply (needs root)
   cd /var/www/Web-Downloader-Extension/pagepocket
   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate
-  cd ../server && docker compose up -d --force-recreate app   # 4. recreate monolith too
+  cd ../server && docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml up -d --force-recreate app   # 4. recreate monolith too (COMPOSE_FILE in server/.env makes plain `docker compose up -d --force-recreate app` equivalent)
   # 5. verify: stat -c '%a %U:%G %n' ../pagepocket/certs ../pagepocket/certs/*-key.pem
   #    sudo ls -la /root/pagepocket-ca/
   #    then gateway<->service mTLS + backend health gate + monolith client
@@ -620,6 +648,15 @@ api-gateway` after reverting the offending commit.
 - **DB users (D12/2.16):** `pagepocket/.env.bak-<ts>` holds the pre-run
   `DB_PASSWORD_*`; restore it, re-run `rotate-db-users.sh --yes` (re-grants
   - rotates back to those values), and the services come up as before.
+- **Monolith compose split (server-runtime-reliability D4):** reverting to
+  the old single `server/docker-compose.yml` (a pre-split commit) REQUIRES
+  removing the `COMPOSE_FILE=docker-compose.yml:docker-compose.pagepocket.yml`
+  line from `server/.env` in the same step — otherwise every compose command
+  tries to render an overlay file that no longer exists (or, on the old
+  single file, composes nothing useful). After removing the line, bare
+  `docker compose …` renders the old single file exactly as before. No other
+  state changes: images are content-addressed, the `server_mysql_data`
+  volume and `server_default` network survive the revert untouched.
 - **mTLS key/cert permissions (7A.1/D10):** the old guidance here — make
   the mounted `pagepocket/certs/*.pem` group/other-readable (`chmod 0644`)
   for the rootless uid 999 — is SUPERSEDED and RETIRED: it was the root
@@ -680,7 +717,9 @@ pre-deploy-<sha12> --db website_downloader` (container `server-db-1`).
    Record the exact dump path from the log
    (`$BACKUP_DIR/pre-deploy/website_downloader_pre-deploy-<sha12>_<ts>.sql.gz`).
    A non-zero exit = STOP, no release.
-3. **(user/sudo — ONE-TIME until ownership drifts)**
+3. **(user/sudo — ONE-TIME until ownership drifts; the `deploy-pipeline-hardening`
+   MONOLITH RELEASE CHECKLIST owns these steps — its repo section is the
+   authoritative procedure, this is the runbook mirror)**
    `sudo chown -R 10001:10001 server/storage` — the host dir is currently
    `root:root 0755` while the new image runs uid 10001
    (`server/Dockerfile`), which cannot write a root-owned bind mount.
@@ -688,15 +727,23 @@ pre-deploy-<sha12> --db website_downloader` (container `server-db-1`).
    Also make the monolith's client key readable by uid 10001: after
    `fix-cert-perms.sh` the keys are `0640 root:pagepocket-certs`, so the
    container MUST carry the supplemental group —
-   `server/docker-compose.yml` `app` ALREADY has `group_add: ["10002"]`
+   `server/docker-compose.pagepocket.yml` (the cloud overlay; the standalone
+   base has no cert mount) `app` ALREADY has `group_add: ["10002"]`
    (verified in-repo); the actual requirement is therefore that the §9
    cert hardening was applied on the host AND the app container is
-   recreated after it (step 6 does that). Spot-check in step 7:
+   recreated after it (step 6 does that). The app enforces this at BOOT
+   since server-runtime-reliability D1: a startup preflight fails fast with
+   the path, uid, owner/mode and a pointer to THIS checklist — an app that
+   crash-loops at startup with that message means step 3 (or the key
+   readability half of it) was skipped, not a code bug.
+   Spot-check in step 7:
    `docker exec server-app-1 id` must include group `10002` and
    `docker exec server-app-1 ls -l /app/certs/extension-server-key.pem`
    must succeed.
-4. `docker compose -f docker-compose.yml build app`
-5. `docker compose -f docker-compose.yml run --rm app alembic upgrade head`
+4. `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml build app`
+   (with the REQUIRED `COMPOSE_FILE` line in `server/.env`, §2, plain
+   `docker compose build app` resolves identically)
+5. `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml run --rm app alembic upgrade head`
    — **this release carries `009_client_api_key_hash_only` (IRREVERSIBLE:
    plaintext API keys are NULLed; a downgrade mints random placeholder
    keys and breaks every registered client) and
@@ -705,8 +752,15 @@ pre-deploy-<sha12> --db website_downloader` (container `server-db-1`).
    after**:
    `docker exec server-db-1 sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" website_downloader -N -e "SELECT COUNT(*) FROM clients; SELECT COUNT(*) FROM html_chunks;"'`
    — both numbers go into the log. The step-2 dump is the only way back.
-6. `docker compose -f docker-compose.yml up -d` (recreates `app` with the
-   current compose: uid 10001, `group_add`, confinement network, limits).
+6. `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml up -d`
+   (recreates `app` with the current compose: uid 10001, the overlay's
+   `group_add` + narrowed cert mounts, confinement network, limits).
+   **Sanity-check the overlay is actually applied** (this is what
+   `COMPOSE_FILE` in server/.env guarantees for bare commands): the rendered
+   config must contain `pagepocket-monolith` and `ARCHIVE_SERVICE_ADDR` —
+   `docker compose config | grep -E 'pagepocket-monolith|ARCHIVE_SERVICE_ADDR'`.
+   Without the overlay the monolith boots healthy but with cloud features
+   SILENTLY disabled (standalone base) — health alone will not catch it.
 7. **Health + round-trip:** `curl -s https://server.pagepocket.app/api/v1/health`
    → `{"status":"ok","mysql":"ok",...}`, then ONE register →
    authenticated-write round-trip with a scratch client (register → create
@@ -747,8 +801,10 @@ lesson).
 - [ ] Apply the cert/key permission hardening (7A.1/D10) — SUPERSEDES the
       retired `chmod 0644` advice: `sudo scripts/prod/fix-cert-perms.sh`
       (dry-run, review) → `--apply`, TOGETHER with the compose
-      `group_add: ["10002"]` (already in both prod compose files) + a
-      container recreate, then verify per §9 "Key-permission hardening".
+      `group_add: ["10002"]` (already in `pagepocket/docker-compose.prod.yml`
+      and, since the compose split, `server/docker-compose.pagepocket.yml` —
+      the monolith's cert mounts live on that overlay now) + a container
+      recreate, then verify per §9 "Key-permission hardening".
       Never run the script without the compose group + recreate landing in
       the same window.
 - [ ] Cert expiry work is NOT needed (valid to 2036); the `make certs` rename
@@ -772,7 +828,7 @@ lesson).
 | `fix-cert-perms.sh`            | one-shot host cert/key hardening (7A.1/D10): group `pagepocket-certs` fixed GID 10002, keys `0640`, non-key certs `0644`, dir `0750`, `ca-key.pem` moved to `/root/pagepocket-ca/` `0600` (DRY-RUN by default; `--apply` needs root). MUST be applied together with the compose `group_add: ["10002"]` + container recreate (§9)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `systemd/pagepocket-frontend*` | the supervised-frontend units (`pagepocket-frontend.service`, `-frontend-health.service`, `-frontend-health.timer`): User=siim, WorkingDirectory=`pagepocket/frontend-current`, absolute-node ExecStart, Restart=always, journald; 2-min three-probe health timer (§4a — install steps in the unit headers)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `restore-drill.sh`             | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `rotate-credentials.sh`        | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `rotate-credentials.sh`        | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default). Monolith recreate is overlay-safe: runs `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml` in server/ (equivalently guarded by the REQUIRED COMPOSE_FILE line in server/.env)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `rotate-db-users.sh`           | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `roll-redis-password.sh`       | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `archive-maintenance/loop.py`  | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

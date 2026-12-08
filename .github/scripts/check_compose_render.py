@@ -55,8 +55,11 @@ STACKS = [
         "must_be_required": "MYSQL_ROOT_PASSWORD",
     },
     {
-        "name": "server (monolith stack)",
-        "files": ["server/docker-compose.yml"],
+        "name": "server (monolith stack, base + pagepocket overlay)",
+        "files": [
+            "server/docker-compose.yml",
+            "server/docker-compose.pagepocket.yml",
+        ],
         "must_be_required": None,
     },
 ]
