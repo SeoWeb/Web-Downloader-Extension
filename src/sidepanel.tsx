@@ -34,6 +34,7 @@ import {
   shouldWatchdogFire,
   collectWatchdogSessionIds,
   shouldDeclareInterruptedForAll,
+  isPhaseSilentTerminalKey,
 } from "./sidepanel/utils/downloadWatchdog";
 import { useDownloadWatchdog } from "./sidepanel/hooks/useDownloadWatchdog";
 import {
@@ -609,6 +610,15 @@ export default function SidePanel() {
           // above already re-pinned; it is not a user-visible line.
           if (data.message?.key === "status.serverSessionPinned") {
             break;
+          }
+          // A terminal push that leaves the phase on uploading/assembling
+          // (e.g. cloud-push failure) must disarm the dead-worker watchdog,
+          // else it fires 45 s later with a false "service restarted".
+          if (
+            panelRouting === "terminal-apply" &&
+            isPhaseSilentTerminalKey(data.message?.key)
+          ) {
+            resolvedTerminalRef.current = "failed";
           }
           setMessages((prev) => [...prev, data.message]);
           if (data.message?.options?.isPaused !== undefined) {

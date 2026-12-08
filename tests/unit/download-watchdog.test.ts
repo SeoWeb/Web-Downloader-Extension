@@ -362,3 +362,49 @@ describe("panel wiring: phase + tracked feed the watchdog", () => {
     idle.unmount();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Regression: cloud-push failure ("Storage limit reached") left the watchdog
+// armed and produced a false "service was restarted" card 45 s later.
+// ---------------------------------------------------------------------------
+import { isPhaseSilentTerminalKey } from "../../src/sidepanel/utils/downloadWatchdog";
+import { applyServerModeMessage } from "../../src/sidepanel/server-mode-state";
+
+const TERMINAL_KEYS = [
+  "status.complete",
+  "status.cancelled",
+  "status.failedWithError",
+  "status.noDownloadableContent",
+  "status.serverError",
+  "status.memoryLimitError",
+  "status.networkError",
+  "status.cloudNotLinked",
+  "status.cloudIdentityMismatch",
+  "status.pagepocketUploadComplete",
+  "status.pagepocketUploadError",
+];
+
+describe("isPhaseSilentTerminalKey", () => {
+  it("flags terminal pushes that leave the phase on assembling", () => {
+    expect(isPhaseSilentTerminalKey("status.pagepocketUploadError")).toBe(true);
+    expect(isPhaseSilentTerminalKey("status.noDownloadableContent")).toBe(true);
+  });
+
+  it("does not flag progress keys or phase-moving terminals", () => {
+    expect(isPhaseSilentTerminalKey("status.assemblyProgress")).toBe(false);
+    expect(isPhaseSilentTerminalKey("status.complete")).toBe(false);
+    expect(isPhaseSilentTerminalKey(undefined)).toBe(false);
+  });
+
+  it("covers every terminal key whose reducer leaves an armed phase", () => {
+    for (const key of TERMINAL_KEYS) {
+      const next = applyServerModeMessage(
+        { phase: "assembling" } as never,
+        key,
+        {},
+      );
+      const stillArmed = next.phase === "assembling";
+      expect(isPhaseSilentTerminalKey(key), key).toBe(stillArmed);
+    }
+  });
+});

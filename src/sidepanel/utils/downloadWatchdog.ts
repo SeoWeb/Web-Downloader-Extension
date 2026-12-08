@@ -153,3 +153,37 @@ export function shouldDeclareInterruptedForAll(
   if (probes.length === 0) return true;
   return probes.every((p) => shouldWatchdogDeclareInterrupted(p));
 }
+
+// ---------------------------------------------------------------------------
+// Terminal pushes that leave the server-mode phase on uploading/assembling.
+//
+// DEFECT: a cloud-push failure ("Storage limit reached") is pushed as
+// `status.pagepocketUploadError`. applyServerModeMessage has no case for it
+// (phase stays "assembling"), the push never sets resolvedTerminalRef, and the
+// background stops all heartbeats once the poll settles — so the still-armed
+// watchdog fired 45 s later, the liveness probe answered dead, and the panel
+// replaced the real error with "interrupted during server assembly because
+// the extension service was restarted".
+//
+// These terminal keys end the run without moving the phase, so the panel must
+// mark the run terminal-resolved itself (which disarms the watchdog).
+// status.complete / status.cancelled / status.serverError already move the
+// phase to a non-armed value and are intentionally NOT listed.
+// ---------------------------------------------------------------------------
+const PHASE_SILENT_TERMINAL_KEYS: ReadonlySet<string> = new Set([
+  "status.pagepocketUploadComplete",
+  "status.pagepocketUploadError",
+  "status.noDownloadableContent",
+  "status.cloudNotLinked",
+  "status.cloudIdentityMismatch",
+  "status.networkError",
+  "status.memoryLimitError",
+  "status.failedWithError",
+]);
+
+/** True for a terminal push that must disarm the watchdog by itself. */
+export function isPhaseSilentTerminalKey(
+  key: string | undefined | null,
+): boolean {
+  return key != null && PHASE_SILENT_TERMINAL_KEYS.has(key);
+}
