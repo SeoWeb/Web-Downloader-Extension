@@ -58,7 +58,26 @@ export type RoutingDecision =
   /** Terminal outcome for the tracked download — always resolve the UI. */
   | "terminal-apply"
   /** Terminal outcome provably for a different download — never resolve. */
-  | "terminal-ignore";
+  | "terminal-ignore"
+  /**
+   * Progress-class message from the origin tab naming a DIFFERENT session
+   * than the pinned one, while the pinned one is not live and the named one
+   * was never retired — the background works on another session than the
+   * panel pinned (e.g. an orphaned pre-created one). Apply it AND re-pin
+   * the identity to `msg.serverSessionId`.
+   */
+  | "repin";
+
+/** Extra facts the routing needs to decide a session-id mismatch. */
+export interface RoutingContext {
+  /** The pinned session answered live on the last probe/poll. */
+  pinnedSessionLive?: boolean;
+  /**
+   * Sessions of earlier downloads (replaced pins, resolved terminals).
+   * Pushes naming them are stale and never re-pin.
+   */
+  retiredSessionIds?: ReadonlySet<string>;
+}
 
 /** The routing-relevant fields of a pushed message. */
 export interface RoutableMessage {
@@ -108,6 +127,7 @@ export function classifyDownloadMessage(
   identity: DownloadIdentity | null,
   msg: RoutableMessage,
   messageClass: MessageClass,
+  context: RoutingContext = {},
 ): RoutingDecision {
   if (messageClass === "terminal") {
     // Terminals are always evaluated (D1). Ignore only on a provable
@@ -131,9 +151,19 @@ export function classifyDownloadMessage(
   // Progress-class: strict identity match.
   // A session id on both sides is authoritative.
   if (msg.serverSessionId != null && identity?.serverSessionId != null) {
-    return msg.serverSessionId === identity.serverSessionId
-      ? "apply"
-      : "ignore";
+    if (msg.serverSessionId === identity.serverSessionId) return "apply";
+    // Defence in depth: the origin tab reports another session while the
+    // pinned one is dead — the pin is wrong, not the push. Stale pushes of
+    // an older download are excluded via the retired set.
+    if (
+      msg.tabId !== undefined &&
+      msg.tabId === identity.originTabId &&
+      context.pinnedSessionLive === false &&
+      !context.retiredSessionIds?.has(msg.serverSessionId)
+    ) {
+      return "repin";
+    }
+    return "ignore";
   }
   // Unscoped pushes belong to the tracked download (D1 risk note) — and,
   // when nothing is tracked at all, keep the legacy always-accept behavior

@@ -54,6 +54,10 @@ vi.mock("../../src/background/server-client", () => {
         this.name = "ServerUnavailableError";
       }
     },
+    HttpError: class HttpError extends Error {
+      statusCode = 0;
+      errorCode?: string;
+    },
     AuthenticationError: class AuthenticationError extends Error {
       constructor(msg: string) {
         super(msg);
@@ -141,6 +145,17 @@ describe("messageWorker — server-mode message actions", () => {
   // 13.1 — SERVER_CREATE_SESSION
   // -----------------------------------------------------------------------
   describe("SERVER_CREATE_SESSION", () => {
+    it("rejects (no orphan stored under undefined) when tabId is missing", async () => {
+      const result = await messageWorker(
+        messageActions.SERVER_CREATE_SESSION,
+        { url: "https://example.com" },
+        addMessage,
+      );
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/tabId/);
+      expect(mock("createSession")).not.toHaveBeenCalled();
+    });
+
     it("creates a server session and returns the session ID", async () => {
       mock("createSession").mockResolvedValue("sess-123");
 
@@ -148,6 +163,7 @@ describe("messageWorker — server-mode message actions", () => {
         messageActions.SERVER_CREATE_SESSION,
         {
           url: "https://example.com",
+          tabId: 1,
           options: { singleFile: false },
           setActive: true,
         },
@@ -166,7 +182,7 @@ describe("messageWorker — server-mode message actions", () => {
 
       const result = await messageWorker(
         messageActions.SERVER_CREATE_SESSION,
-        { url: "https://example.com", setActive: true },
+        { url: "https://example.com", setActive: true, tabId: 1 },
         addMessage,
       );
 
@@ -178,7 +194,7 @@ describe("messageWorker — server-mode message actions", () => {
 
       const result = await messageWorker(
         messageActions.SERVER_CREATE_SESSION,
-        { url: "https://example.com" },
+        { url: "https://example.com", tabId: 1 },
         addMessage,
       );
 
@@ -797,7 +813,7 @@ describe("messageWorker — server-mode message actions", () => {
       const actions: Array<[string, Record<string, unknown>]> = [
         [
           messageActions.SERVER_CREATE_SESSION,
-          { url: "https://example.com", setActive: true },
+          { url: "https://example.com", setActive: true, tabId: 1 },
         ],
         [
           messageActions.SERVER_UPLOAD_HTML_CHUNK,

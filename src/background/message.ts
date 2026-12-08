@@ -18,6 +18,8 @@ import {
   clearScraperSnapshot,
 } from "./scraper-snapshot";
 import {
+  createSessionWithCloudRetry,
+  resolveCloudCredential,
   resumeServerDownload,
   resumeFromParkedScrape,
   finalizeParkedDownload,
@@ -78,7 +80,14 @@ async function createServerSession(
   setActive: boolean = true,
 ): Promise<{ success: boolean; sessionId?: string; error?: string }> {
   try {
-    const sessionId = await serverClient.createSession(url, options);
+    // A pre-created session is REUSED by download-core, so it must carry the
+    // same cloud identity download-core would have sent (the panel cannot
+    // resolve it — the credential lives in background-owned storage).
+    const pagepocketUserId = await resolveCloudCredential();
+    const sessionId = await createSessionWithCloudRetry(url, {
+      ...options,
+      ...(pagepocketUserId ? { pagepocketUserId } : {}),
+    });
     if (setActive) {
       setActiveServerSession(tabId, sessionId);
     }
@@ -719,6 +728,17 @@ export async function messageWorker(
       // for a new download).
       // Delegates to shared createServerSession helper (unified with
       // INITIALIZE_DIFFERENTIAL_SCRAPING session creation).
+      // The session is stored per tab so download-core's
+      // getActiveServerSessionId(tabId) reuses it. Without a tab id it would
+      // be stored under `undefined` and orphaned (download-core then creates
+      // a second one), so reject instead. (Panel messages carry no
+      // sender.tab; the tab id travels in the payload.)
+      if (typeof data.tabId !== "number") {
+        return {
+          success: false,
+          error: "SERVER_CREATE_SESSION requires a tabId",
+        };
+      }
       return await createServerSession(
         data.url,
         data.options,

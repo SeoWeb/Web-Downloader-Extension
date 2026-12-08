@@ -406,6 +406,9 @@ export function useScrapingDownloader({
           messageActions.SERVER_CREATE_SESSION,
           {
             url: target.tabUrl,
+            // Per-tab storage key: download-core reuses the session stored
+            // for this tab (otherwise it would create a second one).
+            tabId: target.tabId,
             options: {
               singleFile: downloadOptionsRef.current?.singleFile ?? false,
               // Forwarded so the pre-created session (reused by
@@ -636,6 +639,14 @@ export function useScrapingDownloader({
             setDownloadResponse(null);
             onDownloadSettledRef.current?.();
           });
+      } else if (serverSessionIdRef.current) {
+        // Stopped before any content: the pre-created session will never be
+        // used — delete it (best effort; server TTL is the backstop) so no
+        // orphan is left, and clear the tab's active-session pointer.
+        void sendMessageToBackground(messageActions.SERVER_DELETE_SESSION, {
+          sessionId: serverSessionIdRef.current,
+          tabId: targetRef.current.tabId,
+        }).catch(() => {});
       }
       return;
     }

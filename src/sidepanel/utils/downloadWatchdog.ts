@@ -66,7 +66,11 @@ export function shouldArmWatchdog({
  * must not keep a dead worker alive.
  */
 export function shouldResetWatchdog(decision: RoutingDecision): boolean {
-  return decision === "apply" || decision === "terminal-apply";
+  return (
+    decision === "apply" ||
+    decision === "repin" ||
+    decision === "terminal-apply"
+  );
 }
 
 /** Inputs for the timeout-transition guard. */
@@ -124,4 +128,28 @@ export function shouldWatchdogDeclareInterrupted(
 ): boolean {
   if (!probe) return true;
   return !probe.live && !probe.heartbeatFresh;
+}
+
+/**
+ * Pick the session ids the watchdog must probe before declaring: the pinned
+ * ids first, then every id carried by recent pushes from the origin tab
+ * (the background may work on a session other than the pinned one).
+ */
+export function collectWatchdogSessionIds(
+  pinned: ReadonlyArray<string | null | undefined>,
+  recentPushed: ReadonlyArray<string>,
+): string[] {
+  const out: string[] = [];
+  for (const id of [...pinned, ...recentPushed]) {
+    if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** Combine probes: interrupted only when EVERY probed session is dead. */
+export function shouldDeclareInterruptedForAll(
+  probes: ReadonlyArray<WatchdogLivenessProbe | null | undefined>,
+): boolean {
+  if (probes.length === 0) return true;
+  return probes.every((p) => shouldWatchdogDeclareInterrupted(p));
 }

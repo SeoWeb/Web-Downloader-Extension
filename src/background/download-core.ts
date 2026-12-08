@@ -591,6 +591,14 @@ export async function downloadResources(
     }
     context.serverSessionId = serverSessionId;
 
+    // Tell the panel which session this download ACTUALLY uses so it can
+    // re-pin its identity/poll target (defence in depth: a mismatched pin
+    // used to make the watchdog declare a false "service restarted").
+    pushToPanelSafely(sendMessage, {
+      key: "status.serverSessionPinned",
+      options: { serverSessionId },
+    });
+
     const storage = new ServerStorageAdapter(serverClient);
     storage.setSessionId(serverSessionId);
 

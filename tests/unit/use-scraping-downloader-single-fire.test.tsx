@@ -339,6 +339,9 @@ describe("useScrapingDownloader — single-fire START_DOWNLOAD (Fix A)", () => {
       );
     expect(createCalls).toHaveLength(1);
     expect((createCalls[0][1] as any).url).toBe(ORIGIN.tabUrl);
+    // The pre-created session must be keyed by the press-time tab so
+    // download-core reuses it (otherwise it is orphaned under undefined).
+    expect((createCalls[0][1] as any).tabId).toBe(ORIGIN.tabId);
     unmount();
   });
 });

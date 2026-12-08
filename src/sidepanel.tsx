@@ -32,6 +32,8 @@ import {
   shouldArmWatchdog,
   shouldResetWatchdog,
   shouldWatchdogFire,
+  collectWatchdogSessionIds,
+  shouldDeclareInterruptedForAll,
 } from "./sidepanel/utils/downloadWatchdog";
 import { useDownloadWatchdog } from "./sidepanel/hooks/useDownloadWatchdog";
 import {
@@ -42,10 +44,7 @@ import {
 import type { PausedDownload } from "./sidepanel/components/DownloadStatus";
 import { interruptedPresentation } from "./sidepanel/utils/interruptedRouting";
 import { choosePausedResumeAction } from "./sidepanel/utils/pausedRouting";
-import {
-  shouldWatchdogDeclareInterrupted,
-  type WatchdogLivenessProbe,
-} from "./sidepanel/utils/downloadWatchdog";
+import { type WatchdogLivenessProbe } from "./sidepanel/utils/downloadWatchdog";
 import { usePagePocket } from "./hooks/usePagePocket";
 import { usePagePocketStore } from "./stores/pagepocketStore";
 import {
@@ -208,6 +207,14 @@ export default function SidePanel() {
   // never against the live focused tab (useActiveTabInfo re-pins that on
   // every tabs.onActivated, which used to drop progress and terminal pushes
   // alike the moment the user switched tabs).
+  // Sessions of earlier downloads / replaced pins — pushes naming them are
+  // stale and must never re-pin the identity (downloadRouting "repin").
+  const retiredSessionIdsRef = useRef<Set<string>>(new Set());
+  // Session ids carried by recent pushes from the origin tab — probed by the
+  // watchdog in addition to the pinned id.
+  const recentPushedSessionIdsRef = useRef<string[]>([]);
+  // Last CHECK_DOWNLOAD_LIVE answer for the pinned session.
+  const pinnedSessionLiveRef = useRef(false);
   const downloadIdentityRef = useRef<DownloadIdentity>({
     originTabId: 0,
     serverSessionId: null,
@@ -232,7 +239,12 @@ export default function SidePanel() {
   // (onDownloadStarted), when a reopened panel adopts a live download, and
   // by the resume/restart paths.
   const pinDownloadIdentity = useCallback((identity: DownloadIdentity) => {
+    const prev = downloadIdentityRef.current.serverSessionId;
+    if (prev && prev !== identity.serverSessionId) {
+      retiredSessionIdsRef.current.add(prev);
+    }
     downloadIdentityRef.current = identity;
+    recentPushedSessionIdsRef.current = [];
   }, []);
 
   // (Fix 2 — 2.3) Render-time mirror of downloadOptions — read by the
@@ -482,22 +494,35 @@ export default function SidePanel() {
       const identity = downloadIdentityRef.current;
       const watchdogSessionId =
         identity.serverSessionId ?? liveSessionId ?? pollSessionId ?? undefined;
+      // Never declare while ANY of the tab's sessions is live: also probe
+      // ids carried by recent origin-tab pushes (the background may work on
+      // a session other than the pinned one).
+      const probeIds = collectWatchdogSessionIds(
+        [watchdogSessionId, liveSessionId, pollSessionId],
+        recentPushedSessionIdsRef.current,
+      );
       // (multipage-download-fixes 5.3a) PROVE liveness before declaring:
       // the probe reads the background's live flag AND the persisted
       // heartbeat's freshness (the CHECK_DOWNLOAD_LIVE evidence fields).
       // A probe answering live resets the watchdog instead of declaring —
       // a long silent server merge is not worker death. A failed probe
       // (null) declares — genuinely dead workers must still surface.
-      let probe: WatchdogLivenessProbe | null = null;
-      try {
-        probe = (await sendMessageToBackground(
-          messageActions.CHECK_DOWNLOAD_LIVE,
-          watchdogSessionId ? { sessionId: watchdogSessionId } : {},
-        )) as WatchdogLivenessProbe | null;
-      } catch {
-        probe = null;
-      }
-      if (!shouldWatchdogDeclareInterrupted(probe)) {
+      const probeOne = async (
+        sessionId: string | undefined,
+      ): Promise<WatchdogLivenessProbe | null> => {
+        try {
+          return (await sendMessageToBackground(
+            messageActions.CHECK_DOWNLOAD_LIVE,
+            sessionId ? { sessionId } : {},
+          )) as WatchdogLivenessProbe | null;
+        } catch {
+          return null;
+        }
+      };
+      const probes = await Promise.all(
+        (probeIds.length > 0 ? probeIds : [undefined]).map(probeOne),
+      );
+      if (!shouldDeclareInterruptedForAll(probes)) {
         resetWatchdog();
         return;
       }
@@ -526,11 +551,35 @@ export default function SidePanel() {
         msg: { tabId?: number; serverSessionId?: string | null },
         messageClass: "progress" | "terminal",
       ) => {
-        const decision = classifyDownloadMessage(
-          downloadIdentityRef.current,
-          msg,
-          messageClass,
-        );
+        const identity = downloadIdentityRef.current;
+        const decision = classifyDownloadMessage(identity, msg, messageClass, {
+          pinnedSessionLive: pinnedSessionLiveRef.current,
+          retiredSessionIds: retiredSessionIdsRef.current,
+        });
+        if (
+          msg.serverSessionId &&
+          msg.tabId !== undefined &&
+          msg.tabId === identity.originTabId &&
+          !recentPushedSessionIdsRef.current.includes(msg.serverSessionId)
+        ) {
+          recentPushedSessionIdsRef.current = [
+            ...recentPushedSessionIdsRef.current,
+            msg.serverSessionId,
+          ].slice(-5);
+        }
+        if (decision === "repin" && msg.serverSessionId) {
+          // The background works on another session than the pinned one —
+          // follow it so polling, routing and the watchdog track the real run.
+          pinDownloadIdentity({
+            originTabId: identity.originTabId,
+            serverSessionId: msg.serverSessionId,
+          });
+          pinnedSessionLiveRef.current = false;
+          setPollSessionId(msg.serverSessionId);
+        }
+        if (decision === "terminal-apply" && identity.serverSessionId) {
+          retiredSessionIdsRef.current.add(identity.serverSessionId);
+        }
         if (shouldResetWatchdog(decision)) resetWatchdog();
         return decision;
       };
@@ -554,6 +603,11 @@ export default function SidePanel() {
             messageClassForPanelKey(data.message?.key),
           );
           if (panelRouting === "ignore" || panelRouting === "terminal-ignore") {
+            break;
+          }
+          // Authoritative-session announcement from download-core: routing
+          // above already re-pinned; it is not a user-visible line.
+          if (data.message?.key === "status.serverSessionPinned") {
             break;
           }
           setMessages((prev) => [...prev, data.message]);
@@ -951,6 +1005,9 @@ export default function SidePanel() {
             snapshotSessionId ? { sessionId: snapshotSessionId } : {},
           );
         if (cancelled || !snapshot) return;
+        if (snapshotSessionId === downloadIdentityRef.current.serverSessionId) {
+          pinnedSessionLiveRef.current = snapshot.live === true;
+        }
         const decision = decideLivePollStep({
           snapshot,
           sawLive: sawLiveRef.current,
@@ -1124,10 +1181,17 @@ export default function SidePanel() {
     // is the same press-time snapshot useScrapingDownloader's Effect 1 pins
     // for this run (both read the same render's tabId); the server session
     // id is pinned later, once created/resumed (onDownloadStarted).
+    if (downloadIdentityRef.current.serverSessionId) {
+      retiredSessionIdsRef.current.add(
+        downloadIdentityRef.current.serverSessionId,
+      );
+    }
     downloadIdentityRef.current = {
       originTabId: liveTabIdRef.current,
       serverSessionId: null,
     };
+    recentPushedSessionIdsRef.current = [];
+    pinnedSessionLiveRef.current = false;
     resolvedTerminalRef.current = null;
     // (Fix 2 — 2.3) A fresh press carries its own options — drop any
     // interrupted run's snapshot.
