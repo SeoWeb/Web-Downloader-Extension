@@ -96,3 +96,8 @@ C'est tout ! Enregistrez votre première page en quelques secondes.
 ---
 
 NB ! Certains sites web font de grands efforts pour empêcher quiconque de télécharger leur contenu, et par conséquent, pour certains sites web, le HTML téléchargé peut différer du HTML original.
+
+---
+
+Privacy and data
+When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy

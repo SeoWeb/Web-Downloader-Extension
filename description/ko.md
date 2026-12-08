@@ -96,3 +96,8 @@
 ---
 
 참고! 일부 웹사이트는 누군가가 콘텐츠를 다운로드하는 것을 방지하기 위해 많은 노력을 기울이므로 일부 웹사이트의 경우 다운로드된 HTML이 원본 HTML과 다를 수 있습니다.
+
+---
+
+Privacy and data
+When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy

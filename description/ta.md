@@ -26,3 +26,8 @@
 4. உங்கள் பதிவிறக்கங்கள் கோப்புறையில் உங்கள் காப்பகத்தை அணுகவும்
 
 குறிப்பு! சில இணையதளங்கள் தங்கள் உள்ளடக்கத்தை யாரும் பதிவிறக்குவதைத் தடுக்க பெரும் முயற்சிகளை மேற்கொள்கின்றன.
+
+---
+
+Privacy and data
+When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy

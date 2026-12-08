@@ -26,3 +26,8 @@ Peamised Funktsioonid
 4. Pääsege oma arhiivile juurde Allalaadimised kaustas
 
 MÄRKUS! Mõned veebisaidid teevad suuri jõupingutusi, et takistada kellegi nende sisu allalaadimist.
+
+---
+
+Privacy and data
+When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
