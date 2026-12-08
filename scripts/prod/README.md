@@ -1588,6 +1588,35 @@ code)` in both SW and panel consoles so any residual failure names itself).
   with the operator's rebuild + reload. Runbook note: CI backend lint floats
   with unpinned ruff (see 2026-11-11 record) — pinning still recommended.
 
+### Deploy record — 2026-12-08 (Cloudflare Email Service + password reset rollout, `d598b19`)
+
+- `93f3713` feat(auth): password reset via email — CI+Deploy success ~13:47 UTC;
+  `931d11e` fix(server,gateway) — CI+Deploy success ~14:21 UTC (both
+  pushed/verified by a parallel session); monolith `server-app-1` rebuilt
+  14:28 UTC.
+- Host `pagepocket/.env`: appended Cloudflare Email Service SMTP block —
+  `SMTP_HOST=smtp.mx.cloudflare.net`, `SMTP_PORT=465`,
+  `SMTP_USER=api_token` (literal string),
+  `SMTP_PASSWORD=<Cloudflare API token, Email Sending: Edit — value not
+recorded here>`, `MAIL_FROM=noreply@pagepocket.app`,
+  `MAIL_FROM_NAME=PagePocket`. Backup at
+  `pagepocket/.env.bak-20261208-smtp`. auth-service recreated (both compose
+  files, `--no-deps`), api-gateway restarted after (safety rules 1+2).
+- `d598b19` fix(frontend): BFF auth catch-all
+  (`pagepocket/frontend/src/app/api/v1/auth/[...path]/route.ts`) now
+  allowlists `password/forgot` + `password/reset` — before this, public
+  `/api/v1/auth/password/*` returned 404 "Unknown auth endpoint" from the
+  frontend BFF while the gateway itself served them (deploy verification
+  finding). CI+Deploy success ~15:0x UTC.
+- Post-deploy verification: public POSTs → 202 with identical
+  anti-enumeration message (`/api/v1/auth/password/forgot`,
+  `/api/session/forgot`, bogus address identical); gateway
+  `{"status":"ok"}`, frontend 200, auth-service loglines matching
+  smtp/error = 0; external ports 8000/8090/33060 closed. Live SMTP test
+  through `smtp.mx.cloudflare.net:465` sent OK (wrangler OAuth + API token
+  verified; sending domain `pagepocket.app` onboarded/enabled, DNS
+  MX/SPF/DKIM/DMARC confirmed via `wrangler email sending`).
+
 ### Ops record — 2026-12-07 (outage: host power-cycle → frontend supervision: @reboot cron → systemd user unit)
 
 - Outage: abrupt host power-cycle ~15:05 CET (no shutdown record in wtmp —
