@@ -190,6 +190,14 @@ describe("linked-page assets feed the per-download failure tally (item 3)", () =
       vi.spyOn(fileHandlers, name).mockImplementation(
         async (...args: any[]) => {
           calls.push(args[5]);
+          // Each handler records one failure under its own category.
+          const category = {
+            addCssFiles: "css",
+            addJsFiles: "js",
+            addImageFiles: "images",
+            addDocumentFiles: "documents",
+          }[name] as "css" | "js" | "images" | "documents";
+          args[5].failureTally[category] = 1;
           return new Map();
         },
       );
@@ -215,9 +223,17 @@ describe("linked-page assets feed the per-download failure tally (item 3)", () =
 
     expect(calls).toHaveLength(4);
     for (const options of calls) {
-      expect(options.failureTally).toBe(context.failureTally);
+      // A per-category private tally (settled exactly once into the
+      // context's tally after the wait), never undefined.
+      expect(options.failureTally).toBeDefined();
       expect(options.signal).toBe(context.abortController.signal);
       expect(options.documentUrl).toBe("https://site.example.com/linked.html");
     }
+    expect(context.failureTally).toEqual({
+      css: 1,
+      js: 1,
+      images: 1,
+      documents: 1,
+    });
   });
 });
