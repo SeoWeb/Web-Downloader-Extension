@@ -80,6 +80,11 @@ def validate_prod_config(
             )
 
 
+def app_base_url() -> str:
+    """Public web-app origin used for the sign-in link in notification emails."""
+    return (os.environ.get("PUBLIC_APP_URL") or "https://pagepocket.app").strip().rstrip("/")
+
+
 def google_credentials() -> tuple[str, str]:
     """Read the Google OAuth client credentials from the environment.
 

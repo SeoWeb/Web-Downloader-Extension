@@ -30,12 +30,15 @@ TEST_SECRET = "asset-token-test-secret"
 TTL = 604800
 
 
-def _mint(page_id="p1", user_id="u1", secret=TEST_SECRET, *, exp=None, now=None, ttl=TTL):
+def _mint(page_id="p1", user_id="u1", secret=TEST_SECRET, *, exp=None, now=None, ttl=TTL, ver=1):
     """Mint a token in the EXACT wire format (mirrors the BFF contract)."""
     if exp is None:
         current = int(time.time()) if now is None else now
         exp = (current // ttl + 2) * ttl
-    payload = json.dumps({"p": page_id, "u": user_id, "e": exp}, separators=(",", ":")).encode()
+    claims = {"p": page_id, "u": user_id, "e": exp}
+    if ver is not None:
+        claims["v"] = ver
+    payload = json.dumps(claims, separators=(",", ":")).encode()
     payload_b64 = base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
     mac = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
     mac_b64 = base64.urlsafe_b64encode(mac).rstrip(b"=").decode("ascii")
@@ -65,8 +68,22 @@ class TestVerifyAssetToken(unittest.TestCase):
         token = _mint(page_id="p1", user_id="u1")
         self.assertEqual(
             verify(token, "p1", now=1_700_000_000),
-            "u1",
+            ("u1", 1),
         )
+
+    def test_missing_or_non_integer_version_rejected(self):
+        self.assertIsNone(verify(_mint(ver=None), "p1"))
+        for bad in ("1", 1.0, True, None):
+            payload = json.dumps(
+                {"p": "p1", "u": "u1", "v": bad, "e": 2**31}, separators=(",", ":")
+            ).encode()
+            payload_b64 = base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
+            mac = hmac.new(TEST_SECRET.encode(), payload_b64.encode(), hashlib.sha256).digest()
+            token = payload_b64 + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
+            self.assertIsNone(verify(token, "p1", now=0), repr(bad))
+
+    def test_version_is_returned(self):
+        self.assertEqual(verify(_mint(ver=7), "p1"), ("u1", 7))
 
     def test_empty_secret_disables_feature(self):
         token = _mint(secret=TEST_SECRET)
@@ -84,7 +101,7 @@ class TestVerifyAssetToken(unittest.TestCase):
     def test_expired_token_rejected(self):
         token = _mint(exp=1_700_000_000)
         self.assertIsNone(verify(token, "p1", now=1_700_000_000))
-        self.assertEqual(verify(token, "p1", now=1_699_999_999), "u1")
+        self.assertEqual(verify(token, "p1", now=1_699_999_999), ("u1", 1))
 
     def test_malformed_tokens_rejected(self):
         for bad in ("", "nodot", ".mac", "payload.", "..", "a.b.c"):
@@ -109,7 +126,7 @@ class TestVerifyAssetToken(unittest.TestCase):
     def test_missing_or_empty_user_rejected(self):
         self.assertIsNone(verify(_mint(user_id=""), "p1"))
         # u absent entirely: hand-build the payload.
-        payload = json.dumps({"p": "p1", "e": 2**31}, separators=(",", ":")).encode()
+        payload = json.dumps({"p": "p1", "v": 1, "e": 2**31}, separators=(",", ":")).encode()
         payload_b64 = base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
         mac = hmac.new(TEST_SECRET.encode(), payload_b64.encode(), hashlib.sha256).digest()
         self.assertIsNone(verify(payload_b64 + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode(), "p1"))
@@ -117,7 +134,7 @@ class TestVerifyAssetToken(unittest.TestCase):
     def test_non_integer_expiry_rejected(self):
         # Floats and bools are not epoch seconds — fail closed.
         for bad_exp in (1_700_000_000.0, True):
-            payload = json.dumps({"p": "p1", "u": "u1", "e": bad_exp}, separators=(",", ":")).encode()
+            payload = json.dumps({"p": "p1", "u": "u1", "v": 1, "e": bad_exp}, separators=(",", ":")).encode()
             payload_b64 = base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
             mac = hmac.new(TEST_SECRET.encode(), payload_b64.encode(), hashlib.sha256).digest()
             token = payload_b64 + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
@@ -132,7 +149,7 @@ class TestVerifyAssetToken(unittest.TestCase):
         token = _mint(user_id="u1")
         _, _, mac_b64 = token.partition(".")
         forged = base64.urlsafe_b64encode(
-            json.dumps({"p": "p1", "u": "attacker", "e": 2**31}, separators=(",", ":")).encode()
+            json.dumps({"p": "p1", "u": "attacker", "v": 1, "e": 2**31}, separators=(",", ":")).encode()
         ).rstrip(b"=").decode()
         self.assertIsNone(verify(forged + "." + mac_b64, "p1"))
 
@@ -195,7 +212,7 @@ class TestExpiryBucketing(unittest.TestCase):
         b = _mint(now=129, ttl=ttl)  # same bucket (floor 12) → identical URL
         self.assertEqual(a, b)
         # e = (12 + 2) * 10 = 140: valid through second 139, gone at 140.
-        self.assertEqual(verify(a, "p1", now=139), "u1")
+        self.assertEqual(verify(a, "p1", now=139), ("u1", 1))
         self.assertIsNone(verify(a, "p1", now=140))
 
 
@@ -219,6 +236,15 @@ class TestArchiveFileTokenFlow(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"ASSET_TOKEN_SECRET": TEST_SECRET})
         env.start()
         self.addCleanup(env.stop)
+        # token_version lookups: every user is at version 1 unless a test changes it.
+        from token_version import version_cache
+
+        self.versions = {}
+        vp = mock.patch.object(version_cache, "_fetcher", lambda uid: self.versions.get(uid, 1))
+        vp.start()
+        self.addCleanup(vp.stop)
+        version_cache.clear()
+        self.addCleanup(version_cache.clear)
 
     def _get(self, url, **kwargs):
         with TestClient(self.main.app) as client:
@@ -239,6 +265,23 @@ class TestArchiveFileTokenFlow(unittest.TestCase):
         self.assertEqual(call.user_id, "u1")  # from the token, not a header
         self.assertEqual(call.page_id, "p1")
         self.assertEqual(call.file_path, "index.html")  # token segment stripped
+
+    def test_stale_version_token_401(self):
+        self.versions["u1"] = 2  # logout / password change bumped the version
+        r = self._get(_token_url(_mint(ver=1)))
+        self.assertEqual(r.status_code, 401)
+        self.stub.GetArchiveFile.assert_not_called()
+
+    def test_missing_version_token_401(self):
+        r = self._get(_token_url(_mint(ver=None)))
+        self.assertEqual(r.status_code, 401)
+        self.stub.GetArchiveFile.assert_not_called()
+
+    def test_current_version_token_200(self):
+        self._serve_ok()
+        self.versions["u1"] = 3
+        r = self._get(_token_url(_mint(ver=3)))
+        self.assertEqual(r.status_code, 200)
 
     def test_expired_token_401(self):
         url = _token_url(_mint(exp=int(time.time()) - 100))
@@ -277,7 +320,7 @@ class TestArchiveFileTokenFlow(unittest.TestCase):
         from jwt_utils import issue_access_token
 
         self._serve_ok()
-        bearer, _ = issue_access_token("jwt-user", "u@example.com", "free")
+        bearer, _ = issue_access_token("jwt-user", "u@example.com", "free", 1)
         # Token embeds a DIFFERENT user — the JWT claim must win.
         url = _token_url(_mint(user_id="tok-user"))
         r = self._get(url, headers={"Authorization": f"Bearer {bearer}"})

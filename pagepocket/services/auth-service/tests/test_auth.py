@@ -7,6 +7,7 @@ import sys
 import time
 import unittest
 import unittest.mock
+from datetime import UTC, datetime
 
 # ---------------------------------------------------------------------------
 # Path setup — pre-load shared/db.py as 'db' to avoid name collision with
@@ -74,7 +75,7 @@ def _init_db():
 
 class TestJWTUtils(unittest.TestCase):
     def test_issue_and_verify_access_token(self):
-        token, _expires_at = issue_access_token("user-1", "a@b.com", "free")
+        token, _expires_at = issue_access_token("user-1", "a@b.com", "free", 1)
         payload = verify_access_token(token)
         self.assertIsNotNone(payload)
         self.assertEqual(payload["sub"], "user-1")
@@ -92,7 +93,7 @@ class TestJWTUtils(unittest.TestCase):
             "jwt_utils.time.time",
             return_value=time.time() - ACCESS_TOKEN_EXPIRY - 7200,
         ):
-            token, _ = issue_access_token("user-1", "a@b.com", "free")
+            token, _ = issue_access_token("user-1", "a@b.com", "free", 1)
         payload = verify_access_token(token)
         self.assertIsNone(payload)
 
@@ -109,14 +110,14 @@ class TestJWTUtils(unittest.TestCase):
         self.assertEqual(ACCESS_TOKEN_EXPIRY, 3600)
         self.assertEqual(REFRESH_TOKEN_EXPIRY, 30 * 24 * 3600)
 
-        token, expires_at = issue_access_token("user-1", "a@b.com", "free")
+        token, expires_at = issue_access_token("user-1", "a@b.com", "free", 1)
         payload = verify_access_token(token)
         self.assertIsNotNone(payload)
         self.assertEqual(payload["exp"] - payload["iat"], 3600)
         self.assertEqual(expires_at, payload["exp"])
 
     def test_wrong_secret_returns_none(self):
-        token, _ = issue_access_token("user-1", "a@b.com", "free")
+        token, _ = issue_access_token("user-1", "a@b.com", "free", 1)
         with unittest.mock.patch("jwt_utils.JWT_SECRET", "wrong-secret"):
             payload = verify_access_token(token)
         self.assertIsNone(payload)
@@ -160,10 +161,17 @@ class TestAuthServicer(unittest.TestCase):
 
     # -- helpers --
 
-    def _register(self, email="alice@example.com", password="secret1234", name="Alice"):
+    def _register_raw(self, email="alice@example.com", password="secret1234", name="Alice"):
+        """Bare Register RPC — which never returns tokens."""
         ctx = _FakeRpcContext()
         req = auth_pb2.RegisterRequest(email=email, password=password, name=name)
         return self.svc.Register(req, ctx), ctx
+
+    def _register(self, email="alice@example.com", password="secret1234", name="Alice"):
+        """Register, then sign in (Register itself issues no tokens), and
+        return the Login response — a full session for the new user."""
+        self._register_raw(email, password, name)
+        return self._login(email, password)
 
     def _login(self, email="alice@example.com", password="secret1234"):
         ctx = _FakeRpcContext()
@@ -181,7 +189,7 @@ class TestAuthServicer(unittest.TestCase):
         the monolith binding flow stores what Verify returns."""
         registered, _ = self._register()
         user_id = registered.user.id
-        token, _ = issue_access_token(user_id, "alice@example.com", "free")
+        token, _ = issue_access_token(user_id, "alice@example.com", "free", 1)
 
         # User upgrades to pro AFTER the token was issued.
         with db_session(self.engine) as s:
@@ -193,7 +201,7 @@ class TestAuthServicer(unittest.TestCase):
         self.assertEqual(resp.plan, "pro")
 
     def test_verify_falls_back_to_token_claims_without_user_row(self):
-        token, _ = issue_access_token("ghost-user", "ghost@example.com", "team")
+        token, _ = issue_access_token("ghost-user", "ghost@example.com", "team", 1)
         resp, _ = self._verify(token)
         self.assertTrue(resp.valid)
         self.assertEqual(resp.plan, "team")
@@ -201,31 +209,77 @@ class TestAuthServicer(unittest.TestCase):
     # -- Register --
 
     def test_register_success(self):
-        resp, ctx = self._register()
+        resp, ctx = self._register_raw()
         self.assertIsNone(ctx.code)
-        self.assertTrue(resp.access_token)
-        self.assertTrue(resp.refresh_token)
-        self.assertTrue(resp.expires_at > 0)
-        self.assertEqual(resp.user.email, "alice@example.com")
-        self.assertEqual(resp.user.plan, "free")
-        self.assertFalse(resp.user.is_verified)
+        # Non-enumerable, token-less generic response (fix-register-user-enumeration).
+        self.assertEqual(resp.SerializeToString(), b"")
+        self.assertFalse(resp.access_token)
+        self.assertFalse(resp.refresh_token)
+        self.assertEqual(resp.expires_at, 0)
 
         with db_session(self.engine) as s:
             user = s.query(User).one()
             self.assertEqual(user.email, "alice@example.com")
+            self.assertEqual(user.plan, "free")
+            self.assertFalse(user.is_verified)
+            self.assertEqual(user.token_version, 1)
             self.assertNotEqual(user.password_hash, "secret1234")
+            self.assertEqual(s.query(RefreshToken).count(), 0)
 
-    def test_register_duplicate_email(self):
-        self._register()
-        _resp, ctx = self._register()
-        self.assertEqual(ctx.code, grpc.StatusCode.ALREADY_EXISTS)
+    def test_register_duplicate_email_is_indistinguishable(self):
+        new_resp, new_ctx = self._register_raw()
+        dup_resp, dup_ctx = self._register_raw(password="another-pass1", name="Mallory")
+        self.assertIsNone(dup_ctx.code)
+        self.assertEqual(dup_ctx.code, new_ctx.code)
+        self.assertEqual(dup_ctx.details, new_ctx.details)
+        self.assertEqual(dup_resp.SerializeToString(), new_resp.SerializeToString())
+        with db_session(self.engine) as s:
+            self.assertEqual(s.query(User).count(), 1)
+            # The original account is untouched by the duplicate attempt.
+            self.assertEqual(s.query(User).one().name, "Alice")
 
-    def test_register_concurrent_insert_maps_to_duplicate_response(self):
+    def test_register_hashes_password_on_every_path(self):
+        """Timing parity: new and duplicate registrations each pay exactly one
+        bcrypt hash."""
+        with unittest.mock.patch.object(
+            _servicer_mod.pwd_context, "hash", wraps=_servicer_mod.pwd_context.hash
+        ) as hasher:
+            self._register_raw()
+            self.assertEqual(hasher.call_count, 1)
+            self._register_raw()
+            self.assertEqual(hasher.call_count, 2)
+
+    def test_register_duplicate_notifies_owner_off_thread(self):
+        self._register_raw()
+        with unittest.mock.patch.object(_servicer_mod, "_queue_throttled_mail") as queue:
+            self._register_raw()
+            queue.assert_called_once()
+            kind, email, subject, body = queue.call_args.args
+        self.assertEqual((kind, email), ("dupreg", "alice@example.com"))
+        self.assertEqual(subject, "PagePocket registration attempt for your email")
+        self.assertIn("remains safe", body)
+        self.assertNotIn("http://", body)
+
+    def test_register_new_email_sends_no_notification(self):
+        with unittest.mock.patch.object(_servicer_mod, "_queue_throttled_mail") as queue:
+            self._register_raw()
+            queue.assert_not_called()
+
+    def test_register_response_identical_when_notification_fails(self):
+        self._register_raw()
+        baseline, base_ctx = self._register_raw()
+        with unittest.mock.patch.object(
+            _servicer_mod, "_queue_throttled_mail", side_effect=RuntimeError("smtp down")
+        ):
+            resp, ctx = self._register_raw()
+        self.assertEqual(resp.SerializeToString(), baseline.SerializeToString())
+        self.assertEqual((ctx.code, ctx.details), (base_ctx.code, base_ctx.details))
+
+    def test_register_concurrent_insert_maps_to_generic_response(self):
         """Two Registers for one email race past the existence pre-check; the
         loser's INSERT hits the unique index (IntegrityError). It must get the
-        exact duplicate-email response, never an unhandled 500."""
-        self._register()
-        _dup_resp, dup_ctx = self._register()
+        exact generic response, never an unhandled 500."""
+        new_resp, _ = self._register_raw()
 
         real_select = _servicer_mod.select
 
@@ -235,30 +289,33 @@ class TestAuthServicer(unittest.TestCase):
                 return stmt.where(sqlalchemy.false())  # pre-check sees nothing
             return stmt
 
-        with unittest.mock.patch.object(_servicer_mod, "select", _blind_precheck):
-            resp, ctx = self._register()
-        self.assertEqual(ctx.code, dup_ctx.code)
-        self.assertEqual(ctx.details, dup_ctx.details)
-        self.assertFalse(resp.access_token)
+        with (
+            unittest.mock.patch.object(_servicer_mod, "select", _blind_precheck),
+            unittest.mock.patch.object(_servicer_mod, "_queue_throttled_mail") as queue,
+        ):
+            resp, ctx = self._register_raw()
+        self.assertIsNone(ctx.code)
+        self.assertEqual(resp.SerializeToString(), new_resp.SerializeToString())
+        queue.assert_called_once()  # the loser is a duplicate: owner is notified
         with db_session(self.engine) as s:
             self.assertEqual(s.query(User).count(), 1)
 
     def test_register_invalid_email(self):
-        _resp, ctx = self._register(email="not-an-email")
+        _resp, ctx = self._register_raw(email="not-an-email")
         self.assertEqual(ctx.code, grpc.StatusCode.INVALID_ARGUMENT)
 
     def test_register_short_password(self):
-        _resp, ctx = self._register(password="abc")
+        _resp, ctx = self._register_raw(password="abc")
         self.assertEqual(ctx.code, grpc.StatusCode.INVALID_ARGUMENT)
 
     def test_register_empty_name(self):
-        _resp, ctx = self._register(name="")
+        _resp, ctx = self._register_raw(name="")
         self.assertEqual(ctx.code, grpc.StatusCode.INVALID_ARGUMENT)
 
     # -- Login --
 
     def test_login_success(self):
-        self._register()
+        self._register_raw()
         resp, ctx = self._login()
         self.assertIsNone(ctx.code)
         self.assertTrue(resp.access_token)
@@ -270,15 +327,47 @@ class TestAuthServicer(unittest.TestCase):
         self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
         self.assertEqual(ctx.details, "invalid credentials")
 
+    def test_login_unknown_email_runs_exactly_one_dummy_verify(self):
+        with unittest.mock.patch.object(
+            _servicer_mod.pwd_context, "verify", wraps=_servicer_mod.pwd_context.verify
+        ) as verify:
+            _resp, ctx = self._login(email="nobody@example.com", password="secret1234")
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        self.assertEqual(ctx.details, "invalid credentials")
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[1], _servicer_mod._DUMMY_HASH)
+
+    def test_login_null_password_hash_runs_exactly_one_dummy_verify(self):
+        self._register_raw()
+        with db_session(self.engine) as s:
+            s.query(User).one().password_hash = None
+        with unittest.mock.patch.object(
+            _servicer_mod.pwd_context, "verify", wraps=_servicer_mod.pwd_context.verify
+        ) as verify:
+            _resp, ctx = self._login()
+        self.assertEqual((ctx.code, ctx.details), (grpc.StatusCode.UNAUTHENTICATED, "invalid credentials"))
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[1], _servicer_mod._DUMMY_HASH)
+
+    def test_login_wrong_password_runs_exactly_one_real_verify(self):
+        self._register_raw()
+        with unittest.mock.patch.object(
+            _servicer_mod.pwd_context, "verify", wraps=_servicer_mod.pwd_context.verify
+        ) as verify:
+            _resp, ctx = self._login(password="wrong-password")
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        verify.assert_called_once()
+        self.assertNotEqual(verify.call_args.args[1], _servicer_mod._DUMMY_HASH)
+
     def test_login_wrong_password_same_error(self):
-        self._register()
+        self._register_raw()
         _resp, ctx = self._login(password="wrong-password")
         self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
         self.assertEqual(ctx.details, "invalid credentials")
 
     def test_login_error_messages_identical(self):
         _, ctx_bad_email = self._login(email="no@no.com")
-        self._register()
+        self._register_raw()
         _, ctx_bad_pw = self._login(password="wrong")
         self.assertEqual(ctx_bad_email.code, ctx_bad_pw.code)
         self.assertEqual(ctx_bad_email.details, ctx_bad_pw.details)
@@ -382,6 +471,142 @@ class TestAuthServicer(unittest.TestCase):
         with db_session(self.engine) as s:
             self.assertEqual(s.query(RefreshToken).count(), 0)
 
+    # -- token_version / `ver` claim (server-side-session-revocation) --
+
+    def _stored_version(self, user_id):
+        with db_session(self.engine) as s:
+            return s.query(User).filter(User.id == user_id).one().token_version
+
+    def _get_version(self, user_id):
+        ctx = _FakeRpcContext()
+        resp = self.svc.GetTokenVersion(auth_pb2.GetTokenVersionRequest(user_id=user_id), ctx)
+        return resp, ctx
+
+    def test_login_and_refresh_embed_current_ver(self):
+        login_resp, _ = self._register()
+        self.assertEqual(verify_access_token(login_resp.access_token)["ver"], 1)
+        with db_session(self.engine) as s:
+            s.query(User).one().token_version = 7
+        ctx = _FakeRpcContext()
+        refreshed = self.svc.Refresh(
+            auth_pb2.RefreshRequest(refresh_token=login_resp.refresh_token), ctx
+        )
+        self.assertIsNone(ctx.code)
+        self.assertEqual(verify_access_token(refreshed.access_token)["ver"], 7)
+        again, _ = self._login()
+        self.assertEqual(verify_access_token(again.access_token)["ver"], 7)
+
+    def test_verify_rejects_stale_ver_but_accepts_current_and_legacy(self):
+        reg, _ = self._register()
+        uid = reg.user.id
+        self.assertTrue(self._verify(reg.access_token)[0].valid)
+        with db_session(self.engine) as s:
+            s.query(User).one().token_version = 2
+        self.assertFalse(self._verify(reg.access_token)[0].valid)
+        fresh, _ = issue_access_token(uid, "alice@example.com", "free", 2)
+        self.assertTrue(self._verify(fresh)[0].valid)
+
+    def test_logout_bumps_token_version(self):
+        reg, _ = self._register()
+        before = self._stored_version(reg.user.id)
+        self.svc.Logout(auth_pb2.LogoutRequest(user_id=reg.user.id), _FakeRpcContext())
+        self.assertEqual(self._stored_version(reg.user.id), before + 1)
+        self.assertEqual(self._get_version(reg.user.id)[0].version, before + 1)
+
+    def test_logout_resolves_user_from_refresh_token(self):
+        reg, _ = self._register()
+        self._login()  # another session
+        ctx = _FakeRpcContext()
+        resp = self.svc.Logout(auth_pb2.LogoutRequest(refresh_token=reg.refresh_token), ctx)
+        self.assertIsNone(ctx.code)
+        self.assertTrue(resp.success)
+        with db_session(self.engine) as s:
+            self.assertEqual(s.query(RefreshToken).count(), 0)
+        self.assertEqual(self._stored_version(reg.user.id), 2)
+
+    def test_logout_with_nothing_to_revoke_changes_no_state(self):
+        reg, _ = self._register()
+        for request in (
+            auth_pb2.LogoutRequest(),
+            auth_pb2.LogoutRequest(refresh_token="not-a-real-token"),
+        ):
+            ctx = _FakeRpcContext()
+            resp = self.svc.Logout(request, ctx)
+            self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+            self.assertFalse(resp.success)
+        self.assertEqual(self._stored_version(reg.user.id), 1)
+        with db_session(self.engine) as s:
+            self.assertEqual(s.query(RefreshToken).count(), 1)
+
+    def test_logout_ignores_expired_or_revoked_refresh_token(self):
+        reg, _ = self._register()
+        with db_session(self.engine) as s:
+            s.query(RefreshToken).update({"revoked_at": datetime.now(UTC)})
+        ctx = _FakeRpcContext()
+        self.svc.Logout(auth_pb2.LogoutRequest(refresh_token=reg.refresh_token), ctx)
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        self.assertEqual(self._stored_version(reg.user.id), 1)
+
+    def test_get_token_version_unknown_user_not_found(self):
+        _resp, ctx = self._get_version("ghost")
+        self.assertEqual(ctx.code, grpc.StatusCode.NOT_FOUND)
+
+    # -- ChangePassword --
+
+    def _change_password(self, user_id, current="secret1234", new="brand-new-pass1"):
+        ctx = _FakeRpcContext()
+        req = auth_pb2.ChangePasswordRequest(
+            user_id=user_id, current_password=current, new_password=new
+        )
+        return self.svc.ChangePassword(req, ctx), ctx
+
+    def test_change_password_rotates_everything_but_keeps_current_device(self):
+        reg, _ = self._register()
+        other, _ = self._login()  # another device
+        resp, ctx = self._change_password(reg.user.id)
+        self.assertIsNone(ctx.code)
+        self.assertTrue(resp.access_token)
+        self.assertEqual(verify_access_token(resp.access_token)["ver"], 2)
+        # Old password dead, new works.
+        _r, bad_ctx = self._login(password="secret1234")
+        self.assertEqual(bad_ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        _r, ok_ctx = self._login(password="brand-new-pass1")
+        self.assertIsNone(ok_ctx.code)
+        # Other device's access token is stale; refresh tokens revoked/deleted.
+        self.assertFalse(self._verify(other.access_token)[0].valid)
+        rctx = _FakeRpcContext()
+        self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=other.refresh_token), rctx)
+        self.assertEqual(rctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        # The returned pair keeps working.
+        self.assertTrue(self._verify(resp.access_token)[0].valid)
+        rctx2 = _FakeRpcContext()
+        self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=resp.refresh_token), rctx2)
+        self.assertIsNone(rctx2.code)
+
+    def test_change_password_wrong_current_is_unauthenticated_without_changes(self):
+        reg, _ = self._register()
+        _resp, ctx = self._change_password(reg.user.id, current="nope-nope-1")
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        self.assertEqual(self._stored_version(reg.user.id), 1)
+        self.assertIsNone(self._login()[1].code)
+
+    def test_change_password_weak_new_password(self):
+        reg, _ = self._register()
+        _resp, ctx = self._change_password(reg.user.id, new="short")
+        self.assertEqual(ctx.code, grpc.StatusCode.INVALID_ARGUMENT)
+        self.assertEqual(self._stored_version(reg.user.id), 1)
+
+    def test_change_password_google_only_account_is_failed_precondition(self):
+        reg, _ = self._register()
+        with db_session(self.engine) as s:
+            s.query(User).one().password_hash = None
+        _resp, ctx = self._change_password(reg.user.id)
+        self.assertEqual(ctx.code, grpc.StatusCode.FAILED_PRECONDITION)
+
+    def test_change_password_unknown_user_is_unauthenticated(self):
+        _resp, ctx = self._change_password("ghost-user")
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+
 
 class TestConcurrentRefresh(unittest.TestCase):
     """Rotation must be atomic: two simultaneous presentations of the SAME
@@ -421,8 +646,12 @@ class TestConcurrentRefresh(unittest.TestCase):
 
         from sqlalchemy import event
 
-        reg = self.svc.Register(
+        self.svc.Register(
             auth_pb2.RegisterRequest(email="race@example.com", password="secret1234", name="R"),
+            _FakeRpcContext(),
+        )
+        reg = self.svc.Login(
+            auth_pb2.LoginRequest(email="race@example.com", password="secret1234"),
             _FakeRpcContext(),
         )
         # Force the worst interleaving: both requests have READ the token as

@@ -538,47 +538,66 @@ class TestMissingBodyFieldsReturn400(unittest.TestCase):
 
 
 class TestLogoutEndpoint(unittest.TestCase):
-    """Task 1.13: the typed-Request handler reaches AuthService.Logout."""
+    """Logout is a public path whose handler demands its own credential
+    (valid bearer OR refresh_token in the body) — server-side-session-revocation."""
 
     def setUp(self):
         self.stub = MagicMock()
         p = patch.object(auth_routes, "auth_stub", return_value=self.stub)
         p.start()
         self.addCleanup(p.stop)
+        main = _load_main_module()
+        from fastapi.testclient import TestClient
 
-    def test_logout_handler_reaches_the_rpc(self):
-        request = _fake_request(user_id="u1")
-        resp = _run(auth_routes.logout(request))
-        self.assertEqual(resp, {"success": True})
+        self.client = TestClient(main.app)
+        self.addCleanup(self.client.close)
+
+    def _bearer(self, user_id="u1"):
+        from jwt_utils import issue_access_token
+
+        token, _ = issue_access_token(user_id, f"{user_id}@example.com", "free", 1)
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_logout_with_no_credential_is_401_and_never_reaches_rpc(self):
+        r = self.client.post("/api/v1/auth/logout")
+        self.assertEqual(r.status_code, 401)
+        self.stub.Logout.assert_not_called()
+
+    def test_logout_with_valid_bearer_reaches_rpc(self):
+        r = self.client.post("/api/v1/auth/logout", headers=self._bearer())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"success": True})
         sent = self.stub.Logout.call_args.args[0]
         self.assertEqual(sent.user_id, "u1")
         self.assertEqual(self.stub.Logout.call_args.kwargs.get("timeout"), 30)
 
-    def test_logout_with_no_session_is_401_via_middleware(self):
-        """Regression: the endpoint must 401 (middleware) — never 422 from the
-        old untyped `request` query-param binding."""
-        main = _load_main_module()
-        with patch.object(auth_routes, "auth_stub", return_value=self.stub):
-            from fastapi.testclient import TestClient
+    def test_logout_with_refresh_token_only_revokes(self):
+        r = self.client.post("/api/v1/auth/logout", json={"refresh_token": "rt-123"})
+        self.assertEqual(r.status_code, 200)
+        sent = self.stub.Logout.call_args.args[0]
+        self.assertEqual((sent.user_id, sent.refresh_token), ("", "rt-123"))
 
-            with TestClient(main.app) as client:
-                r = client.post("/api/v1/auth/logout")
+    def test_logout_with_garbage_bearer_and_refresh_token_still_revokes(self):
+        r = self.client.post(
+            "/api/v1/auth/logout",
+            headers={"Authorization": "Bearer not-a-jwt"},
+            json={"refresh_token": "rt-123"},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.stub.Logout.call_args.args[0].user_id, "")
+
+    def test_logout_with_garbage_bearer_alone_is_401(self):
+        r = self.client.post("/api/v1/auth/logout", headers={"Authorization": "Bearer nope"})
         self.assertEqual(r.status_code, 401)
         self.stub.Logout.assert_not_called()
 
-    def test_logout_with_valid_session_reaches_rpc_and_returns_200(self):
-        from jwt_utils import issue_access_token
+    def test_logout_upstream_auth_failure_maps_to_401(self):
+        import grpc
 
-        token, _ = issue_access_token("u1", "u1@example.com", "free")
-        main = _load_main_module()
-        with patch.object(auth_routes, "auth_stub", return_value=self.stub):
-            from fastapi.testclient import TestClient
-
-            with TestClient(main.app) as client:
-                r = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"success": True})
-        self.assertEqual(self.stub.Logout.call_args.args[0].user_id, "u1")
+        err = _FakeRpcError(grpc.StatusCode.UNAUTHENTICATED, "nothing to revoke")
+        self.stub.Logout.side_effect = err
+        r = self.client.post("/api/v1/auth/logout", json={"refresh_token": "dead"})
+        self.assertEqual(r.status_code, 401)
 
 
 class TestListPageImagesRoutes(unittest.TestCase):

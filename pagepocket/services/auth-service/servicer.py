@@ -25,9 +25,10 @@ import auth_pb2_grpc
 # StatusResponse lives in common.proto (single source of truth since
 # harden-pagepocket-platform): auth.proto no longer defines its own.
 import common_pb2
-from config import google_credentials
+from config import app_base_url, google_credentials
 from db import db_session, get_engine
 from jwt_utils import issue_access_token, issue_refresh_token, verify_access_token
+from mailer import email_fingerprint, mask_email, send_best_effort
 from models import RefreshToken, User
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,78 @@ def _bcrypt_truncate(password: str) -> str:
     return password.encode("utf-8")[:72].decode("utf-8", errors="ignore")
 
 
+# Constant dummy hash (harden-login-security D6): failed logins for unknown
+# emails / NULL password_hash accounts verify against this so every failure
+# path pays one cost-12 bcrypt verify. Computed once at import.
+_DUMMY_HASH = pwd_context.hash(_bcrypt_truncate("pagepocket-dummy-password-for-timing"))
+
+# Notification emails (fix-register-user-enumeration D5): at most one per
+# recipient per hour per kind. Keys hold a hash of the address, never the
+# address itself.
+_MAIL_THROTTLE_SECONDS = 3600
+
+_DUPLICATE_REGISTRATION_SUBJECT = "PagePocket registration attempt for your email"
+_TAKEOVER_SUBJECT = "Security notice: Google sign-in linked to your PagePocket account"
+
+_redis_client = None
+_redis_lock = threading.Lock()
+
+
+def _get_redis():
+    """Lazy Redis client for the mail throttle; None when not configured."""
+    global _redis_client
+    with _redis_lock:
+        if _redis_client is None:
+            url = os.environ.get("REDIS_URL")
+            if not url:
+                return None
+            import redis
+
+            _redis_client = redis.Redis.from_url(
+                url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1
+            )
+        return _redis_client
+
+
+def _mail_throttle_allows(kind: str, email: str) -> bool:
+    """SET NX EX 3600 — True only for the first send per recipient/hour.
+
+    Fail-CLOSED: Redis down or unset means "do not send" (no SMTP flood when
+    the throttle is unavailable).
+    """
+    try:
+        client = _get_redis()
+        if client is None:
+            return False
+        key = f"mail:{kind}:{email_fingerprint(email)}"
+        return bool(client.set(key, "1", nx=True, ex=_MAIL_THROTTLE_SECONDS))
+    except Exception as exc:
+        logger.warning("mail throttle unavailable (%s) — skipping send", exc.__class__.__name__)
+        return False
+
+
+def _throttled_mail_worker(kind: str, email: str, subject: str, body: str) -> None:
+    try:
+        if _mail_throttle_allows(kind, email):
+            send_best_effort(email, subject, body)
+        else:
+            logger.info("mail %s skipped (throttled or throttle unavailable) to=%s", kind, mask_email(email))
+    except Exception as exc:
+        logger.warning("mail %s worker failed: %s", kind, exc.__class__.__name__)
+
+
+def _queue_throttled_mail(kind: str, email: str, subject: str, body: str) -> threading.Thread:
+    """Throttle check + send on a daemon thread; never delays the RPC."""
+    thread = threading.Thread(
+        target=_throttled_mail_worker,
+        args=(kind, email, subject, body),
+        name=f"mail-{kind}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
     def __init__(self):
         self.engine = get_engine()
@@ -76,12 +149,26 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         self._jwks_expires_at = 0.0
         self._jwks_lock = threading.Lock()
 
-    def _auth_response_for(self, session, user) -> auth_pb2.AuthResponse:
+    @staticmethod
+    def _bump_token_version(session, user) -> None:
+        """Atomically increment users.token_version (revokes outstanding
+        access tokens at the gateway) and reload the instance."""
+        session.execute(
+            update(User)
+            .where(User.id == user.id)
+            .values(token_version=User.token_version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        session.refresh(user, ["token_version"])
+
+    def _auth_response_for(self, session, user, *, password_login_removed: bool = False) -> auth_pb2.AuthResponse:
         """Issue the platform's normal token pair for `user` — the exact
         issuance path shared with Register/Login/Refresh (jwt_utils access
         JWT + persisted rotating refresh token), factored so GoogleAuth
         cannot drift from it and the existing RPCs stay untouched."""
-        access_token, expires_at = issue_access_token(user.id, user.email, user.plan)
+        access_token, expires_at = issue_access_token(
+            user.id, user.email, user.plan, user.token_version or 1
+        )
         raw_refresh, refresh_hash, refresh_expires = issue_refresh_token()
         rt = RefreshToken(
             user_id=user.id,
@@ -102,6 +189,7 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                 is_verified=user.is_verified,
                 created_at=user.created_at.isoformat(),
             ),
+            password_login_removed=password_login_removed,
         )
 
     # -- Google sign-in helpers (all failure modes return None and log; the
@@ -266,24 +354,31 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
 
         The structured audit event is the shipped behavior and fires on every
         takeover; the timestamp rides the log record itself (`ts` under
-        LOG_FORMAT=json, asctime otherwise). This hook must never raise into
-        the RPC — the caller additionally swallows anything that slips as a
-        second belt (spec "Notification failure does not block sign-in").
+        LOG_FORMAT=json, asctime otherwise). The address is logged masked
+        plus a hash fingerprint (never in plaintext). The email goes through
+        the shared mailer on a daemon thread, throttled to <=1 per recipient
+        per hour. This hook must never raise into the RPC — the caller
+        additionally swallows anything that slips as a second belt (spec
+        "Notification failure does not block sign-in").
         """
+        email = user.email
         logger.warning(
             "audit event=google_takeover_unverified_account "
-            "user_id=%s email=%s outcome=password_removed_sessions_revoked",
+            "user_id=%s email=%s email_fp=%s outcome=password_removed_sessions_revoked",
             user.id,
-            user.email,
+            mask_email(email),
+            email_fingerprint(email),
         )
-        # TODO(fix-register-user-enumeration / auth-email-notifications):
-        # send the owner notification email HERE once that change lands
-        # `mailer.py` — one best-effort call in its own try/except, throttled
-        # to <=1 per recipient per hour (Redis `SET mail:takeover:{email} NX
-        # EX 3600`, the same pattern as that change's duplicate-registration
-        # throttle). Content per spec: Google sign-in was linked to this
-        # address, password sign-in was removed, recover via "Forgot
-        # password" if this was not you.
+        body = (
+            "Hello,\n\n"
+            "Google sign-in was just linked to the PagePocket account for this email address. "
+            "Because this account had never been verified, its password sign-in was removed and "
+            "every existing session was signed out.\n\n"
+            "From now on, sign in with Google. If this was not you, use \"Forgot password\" at "
+            f"{app_base_url()}/login to regain access and contact support.\n\n"
+            "- The PagePocket team\n"
+        )
+        _queue_throttled_mail("takeover", email, _TAKEOVER_SUBJECT, body)
 
     def GoogleAuth(self, request, context):
         body = self._exchange_google_code(request.code, request.code_verifier, request.redirect_uri)
@@ -312,6 +407,7 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         # Verification succeeded — only now is the DB touched.
         with db_session(self.engine) as session:
             # (a) Returning Google user: match on google_sub, no email logic.
+            removed_password_login = False
             user = session.execute(
                 select(User).where(User.google_sub == sub)
             ).scalar_one_or_none()
@@ -338,13 +434,10 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                         # just proved the real owner controls it: drop the
                         # squatter's password and kill every session they
                         # hold BEFORE linking, and mark the email verified.
-                        # TODO(server-side-session-revocation): when per-user
-                        # token_version lands (users.token_version + the `ver`
-                        # JWT claim), bump it HERE in the SAME transaction so
-                        # outstanding access tokens die immediately. Until
-                        # then a stolen pre-takeover access token keeps
-                        # working for at most its 1-hour lifetime (residual
-                        # window documented in the runbook security notes).
+                        # token_version is bumped in the SAME transaction so
+                        # outstanding access tokens die at the gateway within
+                        # its version-cache bound (server-side-session-
+                        # revocation D1) instead of living out their hour.
                         user.password_hash = None
                         session.execute(
                             update(RefreshToken)
@@ -353,6 +446,8 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                             .values(revoked_at=datetime.now(UTC))
                         )
                         user.is_verified = True
+                        self._bump_token_version(session, user)
+                        removed_password_login = True
                         # Audit + owner notification — best-effort, NEVER
                         # blocks the sign-in (spec "Notification failure
                         # does not block sign-in").
@@ -386,17 +481,28 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     context.set_details(_GOOGLE_FAIL_DETAIL)
                     return auth_pb2.AuthResponse()
 
-            return self._auth_response_for(session, user)
+            return self._auth_response_for(
+                session, user, password_login_removed=removed_password_login
+            )
 
     @staticmethod
-    def _duplicate_registration_response(context) -> auth_pb2.AuthResponse:
-        """The single response for "email already has an account" — used by
-        both the pre-check and the concurrent-insert (IntegrityError) path so
-        the two can never drift apart. fix-register-user-enumeration will
-        change this to the uniform generic success in ONE place."""
-        context.set_code(grpc.StatusCode.ALREADY_EXISTS)
-        context.set_details("Email already registered")
+    def _generic_register_response() -> auth_pb2.AuthResponse:
+        """The ONE response for every successful-looking Register — new and
+        duplicate emails alike (fix-register-user-enumeration D1): no tokens,
+        no user, nothing an observer could diff."""
         return auth_pb2.AuthResponse()
+
+    @staticmethod
+    def _notify_duplicate_registration(email: str) -> None:
+        body = (
+            "Hello,\n\n"
+            "Someone just tried to register a PagePocket account with this email address. "
+            "Your existing account was not changed and remains safe.\n\n"
+            f"If this was you, simply sign in at {app_base_url()}/login. "
+            "If it was not you, no action is needed - you can ignore this message.\n\n"
+            "- The PagePocket team\n"
+        )
+        _queue_throttled_mail("dupreg", email, _DUPLICATE_REGISTRATION_SUBJECT, body)
 
     def Register(self, request, context):
         email = request.email.strip().lower()
@@ -418,47 +524,41 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
             context.set_details("Name is required")
             return auth_pb2.AuthResponse()
 
+        # Timing parity (D2): exactly one bcrypt hash on EVERY path (new,
+        # duplicate, concurrent-insert loser), paid before the existence
+        # lookup so no branch is cheaper than another.
+        password_hash = pwd_context.hash(_bcrypt_truncate(password))
+
+        duplicate = False
         with db_session(self.engine) as session:
             existing = session.execute(select(User).where(User.email == email)).scalar_one_or_none()
             if existing:
-                return self._duplicate_registration_response(context)
+                duplicate = True
+            else:
+                user = User(
+                    email=email,
+                    password_hash=password_hash,
+                    name=name,
+                    plan="free",
+                    is_verified=False,
+                    token_version=1,
+                )
+                session.add(user)
+                try:
+                    session.flush()
+                except IntegrityError:
+                    # A concurrent Register for the same email won the unique
+                    # index between our check and the INSERT: identical to
+                    # the duplicate path (no 500, no different message).
+                    session.rollback()
+                    duplicate = True
 
-            password_hash = pwd_context.hash(_bcrypt_truncate(password))
-            user = User(email=email, password_hash=password_hash, name=name, plan="free", is_verified=False)
-            session.add(user)
+        if duplicate:
             try:
-                session.flush()
-            except IntegrityError:
-                # A concurrent Register for the same email won the unique
-                # index between our existence check and the INSERT. Must be
-                # observably identical to the duplicate-email path above (no
-                # 500, no different message — see openspec
-                # fix-register-user-enumeration).
-                session.rollback()
-                return self._duplicate_registration_response(context)
-
-            access_token, expires_at = issue_access_token(user.id, user.email, user.plan)
-            raw_refresh, refresh_hash, refresh_expires = issue_refresh_token()
-            rt = RefreshToken(
-                user_id=user.id,
-                token_hash=refresh_hash,
-                expires_at=datetime.fromtimestamp(refresh_expires, tz=UTC),
-            )
-            session.add(rt)
-
-            return auth_pb2.AuthResponse(
-                access_token=access_token,
-                refresh_token=raw_refresh,
-                expires_at=expires_at,
-                user=auth_pb2.User(
-                    id=user.id,
-                    email=user.email,
-                    name=user.name,
-                    plan=user.plan,
-                    is_verified=user.is_verified,
-                    created_at=user.created_at.isoformat(),
-                ),
-            )
+                self._notify_duplicate_registration(email)
+            except Exception as exc:
+                logger.warning("duplicate-registration notification failed: %s", exc.__class__.__name__)
+        return self._generic_register_response()
 
     def Login(self, request, context):
         email = request.email.strip().lower()
@@ -469,39 +569,20 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
             # Google-only accounts have a NULL password_hash (easier-auth):
             # they can never password-login and get the SAME generic
             # "invalid credentials" as a wrong password — no enumeration.
-            # (passlib's verify() would also return False for a None hash;
-            # the explicit check keeps that contract independent of passlib.)
-            if (
-                not user
-                or not user.password_hash
-                or not pwd_context.verify(_bcrypt_truncate(password), user.password_hash)
-            ):
+            # Every failure path runs exactly ONE bcrypt verify (harden-login-
+            # security D6): unknown email / NULL hash verify a dummy hash and
+            # discard the result, so timing does not reveal account existence.
+            if user is None or not user.password_hash:
+                pwd_context.verify(_bcrypt_truncate(password), _DUMMY_HASH)
+                password_ok = False
+            else:
+                password_ok = pwd_context.verify(_bcrypt_truncate(password), user.password_hash)
+            if not password_ok:
                 context.set_code(grpc.StatusCode.UNAUTHENTICATED)
                 context.set_details("invalid credentials")
                 return auth_pb2.AuthResponse()
 
-            access_token, expires_at = issue_access_token(user.id, user.email, user.plan)
-            raw_refresh, refresh_hash, refresh_expires = issue_refresh_token()
-            rt = RefreshToken(
-                user_id=user.id,
-                token_hash=refresh_hash,
-                expires_at=datetime.fromtimestamp(refresh_expires, tz=UTC),
-            )
-            session.add(rt)
-
-            return auth_pb2.AuthResponse(
-                access_token=access_token,
-                refresh_token=raw_refresh,
-                expires_at=expires_at,
-                user=auth_pb2.User(
-                    id=user.id,
-                    email=user.email,
-                    name=user.name,
-                    plan=user.plan,
-                    is_verified=user.is_verified,
-                    created_at=user.created_at.isoformat(),
-                ),
-            )
+            return self._auth_response_for(session, user)
 
     def Verify(self, request, context):
         payload = verify_access_token(request.token)
@@ -519,6 +600,12 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                 ).scalar_one_or_none()
                 if user is not None:
                     plan = user.plan
+                    # A token stamped with an older token_version was revoked
+                    # (logout / password change / takeover). Version-less
+                    # legacy tokens are tolerated until they expire (<=1 h).
+                    token_ver = payload.get("ver")
+                    if token_ver is not None and token_ver != (user.token_version or 1):
+                        return auth_pb2.VerifyResponse(valid=False)
         except Exception as exc:
             # DB unavailable — serve the token claims rather than fail Verify.
             logger.warning(
@@ -590,30 +677,79 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                 context.set_details("invalid refresh token")
                 return auth_pb2.AuthResponse()
 
-            access_token, expires_at = issue_access_token(user.id, user.email, user.plan)
-            new_raw, new_hash, new_expires = issue_refresh_token()
-            new_rt = RefreshToken(
-                user_id=user.id,
-                token_hash=new_hash,
-                expires_at=datetime.fromtimestamp(new_expires, tz=UTC),
-            )
-            session.add(new_rt)
-
-            return auth_pb2.AuthResponse(
-                access_token=access_token,
-                refresh_token=new_raw,
-                expires_at=expires_at,
-                user=auth_pb2.User(
-                    id=user.id,
-                    email=user.email,
-                    name=user.name,
-                    plan=user.plan,
-                    is_verified=user.is_verified,
-                    created_at=user.created_at.isoformat(),
-                ),
-            )
+            return self._auth_response_for(session, user)
 
     def Logout(self, request, context):
+        """Revoke every session for a user (delete all refresh rows) and bump
+        token_version so outstanding access tokens stop validating at the
+        gateway. The user comes from `user_id`, or — when absent — from the
+        refresh token (SHA-256 lookup), so logout works with an expired
+        access token (server-side-session-revocation D3/D4)."""
         with db_session(self.engine) as session:
-            session.query(RefreshToken).filter(RefreshToken.user_id == request.user_id).delete()
+            user_id = request.user_id
+            if not user_id and request.refresh_token:
+                token_hash = hashlib.sha256(request.refresh_token.encode()).hexdigest()
+                rt = session.execute(
+                    select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+                ).scalar_one_or_none()
+                if rt is not None and rt.revoked_at is None:
+                    expires_at = rt.expires_at.replace(tzinfo=None) if rt.expires_at.tzinfo else rt.expires_at
+                    if expires_at >= datetime.now(UTC).replace(tzinfo=None):
+                        user_id = rt.user_id
+            if not user_id:
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details("nothing to revoke")
+                return common_pb2.StatusResponse(success=False)
+
+            session.query(RefreshToken).filter(RefreshToken.user_id == user_id).delete()
+            session.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(token_version=User.token_version + 1)
+                .execution_options(synchronize_session=False)
+            )
         return common_pb2.StatusResponse(success=True)
+
+    def ChangePassword(self, request, context):
+        """Rotate the password, bump token_version, revoke every refresh
+        token, and return a fresh pair for the calling device only (D6)."""
+        new_password = request.new_password
+        if not new_password or len(new_password) < 8:
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details("Password must be at least 8 characters")
+            return auth_pb2.AuthResponse()
+
+        with db_session(self.engine) as session:
+            user = session.execute(
+                select(User).where(User.id == request.user_id)
+            ).scalar_one_or_none()
+            if user is None:
+                pwd_context.verify(_bcrypt_truncate(request.current_password), _DUMMY_HASH)
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details("invalid credentials")
+                return auth_pb2.AuthResponse()
+            if not user.password_hash:
+                # Google-only account: there is no password to change.
+                context.set_code(grpc.StatusCode.FAILED_PRECONDITION)
+                context.set_details("account has no password")
+                return auth_pb2.AuthResponse()
+            if not pwd_context.verify(_bcrypt_truncate(request.current_password), user.password_hash):
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details("invalid credentials")
+                return auth_pb2.AuthResponse()
+
+            user.password_hash = pwd_context.hash(_bcrypt_truncate(new_password))
+            session.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete()
+            self._bump_token_version(session, user)
+            return self._auth_response_for(session, user)
+
+    def GetTokenVersion(self, request, context):
+        with db_session(self.engine) as session:
+            version = session.execute(
+                select(User.token_version).where(User.id == request.user_id)
+            ).scalar_one_or_none()
+        if version is None:
+            context.set_code(grpc.StatusCode.NOT_FOUND)
+            context.set_details("user not found")
+            return auth_pb2.GetTokenVersionResponse()
+        return auth_pb2.GetTokenVersionResponse(version=int(version))

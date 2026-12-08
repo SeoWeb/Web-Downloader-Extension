@@ -11,6 +11,11 @@ service AuthService {
   rpc Verify(VerifyRequest) returns (VerifyResponse);
   rpc Refresh(RefreshRequest) returns (AuthResponse);
   rpc Logout(LogoutRequest) returns (common.StatusResponse);
+  // server-side-session-revocation: rotate the password, bump token_version,
+  // revoke every refresh token, and hand back a fresh pair for the caller.
+  rpc ChangePassword(ChangePasswordRequest) returns (AuthResponse);
+  // Gateway-only: the user's current token_version (access-token revocation).
+  rpc GetTokenVersion(GetTokenVersionRequest) returns (GetTokenVersionResponse);
 }
 
 message RegisterRequest {
@@ -44,6 +49,24 @@ message RefreshRequest {
 
 message LogoutRequest {
   string user_id = 1;
+  // Optional revocation credential: when user_id is empty the service
+  // resolves the user from this refresh token (SHA-256 lookup), so logout
+  // works with an expired access token.
+  string refresh_token = 2;
+}
+
+message ChangePasswordRequest {
+  string user_id = 1;
+  string current_password = 2;
+  string new_password = 3;
+}
+
+message GetTokenVersionRequest {
+  string user_id = 1;
+}
+
+message GetTokenVersionResponse {
+  int64 version = 1;
 }
 
 message User {
@@ -60,6 +83,9 @@ message AuthResponse {
   string refresh_token = 2;
   int64 expires_at = 3;
   User user = 4;
+  // GoogleAuth only: true when this sign-in removed an unverified password
+  // login (pre-account-takeover guard) — the UI shows a one-time notice.
+  bool password_login_removed = 5;
 }
 
 message VerifyResponse {

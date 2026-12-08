@@ -80,14 +80,20 @@ validate_jwt_secret(
 JWT_SECRET = os.environ[JWT_SECRET_ENV]
 
 
-def issue_access_token(user_id: str, email: str, plan: str) -> tuple[str, int]:
-    """Issue an HS256 JWT access token. Returns (token, expires_at_unix)."""
+def issue_access_token(user_id: str, email: str, plan: str, ver: int) -> tuple[str, int]:
+    """Issue an HS256 JWT access token. Returns (token, expires_at_unix).
+
+    `ver` is the user's `token_version` at issuance (server-side-session-
+    revocation D1): the gateway rejects the token once the stored version
+    moves past it (logout, password change, takeover).
+    """
     now = int(time.time())
     expires_at = now + ACCESS_TOKEN_EXPIRY
     payload = {
         "sub": user_id,
         "email": email,
         "plan": plan,
+        "ver": int(ver),
         "iat": now,
         "exp": expires_at,
     }

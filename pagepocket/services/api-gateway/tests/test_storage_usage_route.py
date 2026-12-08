@@ -70,7 +70,7 @@ class TestStorageUsageMiddleware(unittest.TestCase):
         from jwt_utils import issue_access_token
 
         self.stub.GetStorageUsage.return_value = _stub_response()
-        token, _ = issue_access_token("u-jwt", "u-jwt@example.com", "pro")
+        token, _ = issue_access_token("u-jwt", "u-jwt@example.com", "pro", 1)
 
         with TestClient(self.main.app) as client:
             r = client.get(

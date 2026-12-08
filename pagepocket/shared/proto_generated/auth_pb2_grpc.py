@@ -65,6 +65,16 @@ class AuthServiceStub:
                 request_serializer=auth__pb2.LogoutRequest.SerializeToString,
                 response_deserializer=common__pb2.StatusResponse.FromString,
                 _registered_method=True)
+        self.ChangePassword = channel.unary_unary(
+                '/auth.AuthService/ChangePassword',
+                request_serializer=auth__pb2.ChangePasswordRequest.SerializeToString,
+                response_deserializer=auth__pb2.AuthResponse.FromString,
+                _registered_method=True)
+        self.GetTokenVersion = channel.unary_unary(
+                '/auth.AuthService/GetTokenVersion',
+                request_serializer=auth__pb2.GetTokenVersionRequest.SerializeToString,
+                response_deserializer=auth__pb2.GetTokenVersionResponse.FromString,
+                _registered_method=True)
 
 
 class AuthServiceServicer:
@@ -106,6 +116,21 @@ class AuthServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ChangePassword(self, request, context):
+        """server-side-session-revocation: rotate the password, bump token_version,
+        revoke every refresh token, and hand back a fresh pair for the caller.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetTokenVersion(self, request, context):
+        """Gateway-only: the user's current token_version (access-token revocation).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_AuthServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -138,6 +163,16 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     servicer.Logout,
                     request_deserializer=auth__pb2.LogoutRequest.FromString,
                     response_serializer=common__pb2.StatusResponse.SerializeToString,
+            ),
+            'ChangePassword': grpc.unary_unary_rpc_method_handler(
+                    servicer.ChangePassword,
+                    request_deserializer=auth__pb2.ChangePasswordRequest.FromString,
+                    response_serializer=auth__pb2.AuthResponse.SerializeToString,
+            ),
+            'GetTokenVersion': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetTokenVersion,
+                    request_deserializer=auth__pb2.GetTokenVersionRequest.FromString,
+                    response_serializer=auth__pb2.GetTokenVersionResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -302,6 +337,60 @@ class AuthService:
             '/auth.AuthService/Logout',
             auth__pb2.LogoutRequest.SerializeToString,
             common__pb2.StatusResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ChangePassword(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/auth.AuthService/ChangePassword',
+            auth__pb2.ChangePasswordRequest.SerializeToString,
+            auth__pb2.AuthResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetTokenVersion(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/auth.AuthService/GetTokenVersion',
+            auth__pb2.GetTokenVersionRequest.SerializeToString,
+            auth__pb2.GetTokenVersionResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -125,7 +125,7 @@ class TestMalformedBodyHandling(unittest.TestCase):
             # bearer token the middleware accepts (signed with the test secret).
             from jwt_utils import issue_access_token
 
-            token, _ = issue_access_token("u1", "u1@example.com", "free")
+            token, _ = issue_access_token("u1", "u1@example.com", "free", 1)
             r = client.post(
                 "/api/v1/share",
                 json={"is_public": True},

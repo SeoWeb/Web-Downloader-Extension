@@ -5,7 +5,7 @@ import sys
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, String
+from sqlalchemy import Boolean, DateTime, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared"))
@@ -34,6 +34,12 @@ class User(Base):
     plan: Mapped[str] = mapped_column(String(50), nullable=False, default="free")
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now)
+    # server-side-session-revocation D1: embedded as the `ver` claim in every
+    # access token; bumped on logout / password change / account takeover so
+    # previously issued access tokens stop validating at the gateway.
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
 
 
 class RefreshToken(Base):

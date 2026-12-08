@@ -13,7 +13,7 @@ Token format (the BFF mints; the gateway only validates — never re-mint):
     payload_b64url + "." + mac_b64url
 
 - payload_b64url: base64url (unpadded) of the compact JSON
-  ``{"p": <page_id>, "u": <user_id>, "e": <exp_epoch_seconds>}``
+  ``{"p": <page_id>, "u": <user_id>, "v": <token_version>, "e": <exp_epoch_seconds>}``
 - mac_b64url: HMAC-SHA256(key=ASSET_TOKEN_SECRET, msg=payload_b64url),
   base64url unpadded
 
@@ -64,13 +64,20 @@ def _b64url_decode(part: str) -> bytes:
     return base64.b64decode(padded, validate=True)
 
 
-def verify_asset_token(token: str, *, page_id: str, secret: str, now: int | None = None) -> str | None:
-    """Validate a signed asset token; return the embedded user_id, or None.
+def verify_asset_token(
+    token: str, *, page_id: str, secret: str, now: int | None = None
+) -> tuple[str, int] | None:
+    """Validate a signed asset token; return ``(user_id, ver)``, or None.
+
+    ``ver`` is the session `token_version` the BFF minted the token under
+    (server-side-session-revocation 7.1); the caller compares it with the
+    user's current version so logout / password change revoke asset URLs.
 
     Fails closed on EVERY problem: empty secret (feature disabled), wrong
     shape, undecodable payload/MAC, MAC mismatch (constant-time compare),
-    non-dict payload, missing or mismatched page binding, empty user, or a
-    non-integer/expired ``e``. Returns the token's ``u`` on success only.
+    non-dict payload, missing or mismatched page binding, empty user, a
+    missing/non-integer ``v``, or a non-integer/expired ``e``. Returns
+    ``(u, v)`` on success only.
     """
     if not secret:
         return None
@@ -105,4 +112,7 @@ def verify_asset_token(token: str, *, page_id: str, secret: str, now: int | None
     # masquerade as epoch second 1.
     if isinstance(expiry, bool) or not isinstance(expiry, int) or expiry <= now:
         return None
-    return user_id
+    ver = payload.get("v")
+    if isinstance(ver, bool) or not isinstance(ver, int):
+        return None
+    return user_id, ver

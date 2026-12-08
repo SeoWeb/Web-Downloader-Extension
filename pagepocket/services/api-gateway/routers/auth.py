@@ -4,17 +4,37 @@ import os
 import sys
 
 import grpc
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+from token_version import version_cache
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "shared"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "shared", "proto_generated"))
 
 import auth_pb2
 from grpc_clients import auth_stub
+from jwt_utils import verify_access_token
+from middleware import verify_bearer_token
 
 from routers import handle_grpc_error, require_field
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+# fix-register-user-enumeration D7: ONE constant body for every successful
+# registration — new and duplicate emails are indistinguishable.
+REGISTER_GENERIC_MESSAGE = (
+    "If this email is new, we've created your account. Sign in to continue."
+)
+
+
+def _bearer_token(request: Request) -> str | None:
+    auth = request.headers.get("Authorization") or ""
+    return auth[7:] if auth.startswith("Bearer ") and len(auth) > 7 else None
+
+
+def _unauthorized() -> HTTPException:
+    return HTTPException(status_code=401, detail={"detail": "Invalid token", "api_version": "v1"})
 
 
 @router.post("/register")
@@ -23,7 +43,7 @@ async def register(body: dict):
     password = require_field(body, "password")
     name = require_field(body, "name")
     try:
-        resp = await run_in_threadpool(
+        await run_in_threadpool(
             auth_stub().Register,
             auth_pb2.RegisterRequest(
                 email=email,
@@ -34,19 +54,8 @@ async def register(body: dict):
         )
     except grpc.RpcError as e:
         handle_grpc_error(e)
-    return {
-        "access_token": resp.access_token,
-        "refresh_token": resp.refresh_token,
-        "expires_at": resp.expires_at,
-        "user": {
-            "id": resp.user.id,
-            "email": resp.user.email,
-            "name": resp.user.name,
-            "plan": resp.user.plan,
-            "is_verified": resp.user.is_verified,
-            "created_at": resp.user.created_at,
-        },
-    }
+    # Same status + body for new and existing emails; never any tokens.
+    return JSONResponse(status_code=202, content={"message": REGISTER_GENERIC_MESSAGE})
 
 
 @router.post("/login")
@@ -114,6 +123,9 @@ async def google(body: dict):
             "is_verified": resp.user.is_verified,
             "created_at": resp.user.created_at,
         },
+        # True when this sign-in removed an unverified password login: the
+        # frontend shows a one-time notice.
+        "password_login_removed": resp.password_login_removed,
     }
 
 
@@ -139,16 +151,95 @@ async def refresh(body: dict):
 
 @router.post("/logout")
 async def logout(request: Request):
-    # Typed Request parameter (task 1.13): an untyped `request` was bound as a
-    # required query param → the endpoint 422ed and AuthService.Logout (the
-    # server-side refresh-token revocation) never ran.
-    user_id = request.state.user_id
+    """Revoke every session for the caller (server-side-session-revocation).
+
+    Public path (exempt from the bearer middleware) because an expired access
+    token must not block revocation; the handler demands a credential itself:
+    a signature-valid bearer, or a `refresh_token` in the JSON body.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 — empty / non-JSON body is fine
+        body = {}
+    refresh_token = body.get("refresh_token") if isinstance(body, dict) else None
+    if not isinstance(refresh_token, str):
+        refresh_token = ""
+
+    user_id = ""
+    bearer = _bearer_token(request)
+    if bearer:
+        # Signature + expiry only: a stale version still identifies the owner.
+        payload = verify_access_token(bearer)
+        if payload and payload.get("sub"):
+            user_id = payload["sub"]
+    if not user_id and not refresh_token:
+        raise _unauthorized()
+
     try:
         await run_in_threadpool(
             auth_stub().Logout,
-            auth_pb2.LogoutRequest(user_id=user_id),
+            auth_pb2.LogoutRequest(user_id=user_id, refresh_token=refresh_token),
             timeout=30,
         )
     except grpc.RpcError as e:
         handle_grpc_error(e)
+    if user_id:
+        version_cache.invalidate(user_id)
     return {"success": True}
+
+
+@router.get("/session")
+async def session_status(request: Request):
+    """Report (never enforce) whether the bearer is a verified, current
+    session: signature, expiry and token version — the same helper the auth
+    middleware uses."""
+    token = _bearer_token(request)
+    payload = await verify_bearer_token(token) if token else None
+    if payload is None:
+        return {"authenticated": False}
+    return {
+        "authenticated": True,
+        "user": {
+            "id": payload["sub"],
+            "email": payload.get("email", ""),
+            "plan": payload.get("plan", "free"),
+        },
+    }
+
+
+@router.post("/password")
+async def change_password(request: Request, body: dict):
+    current_password = require_field(body, "current_password")
+    new_password = require_field(body, "new_password")
+    user_id = request.state.user_id
+    try:
+        resp = await run_in_threadpool(
+            auth_stub().ChangePassword,
+            auth_pb2.ChangePasswordRequest(
+                user_id=user_id,
+                current_password=current_password,
+                new_password=new_password,
+            ),
+            timeout=30,
+        )
+    except grpc.RpcError as e:
+        code = e.code()
+        # Wrong current password is 400, NEVER 401: the frontend signs the
+        # user out on any 401, and a form typo must not nuke the session.
+        if code == grpc.StatusCode.UNAUTHENTICATED:
+            raise HTTPException(
+                status_code=400,
+                detail={"detail": "Current password is incorrect", "api_version": "v1"},
+            ) from e
+        if code == grpc.StatusCode.FAILED_PRECONDITION:
+            raise HTTPException(
+                status_code=409,
+                detail={"detail": "This account has no password to change", "api_version": "v1"},
+            ) from e
+        handle_grpc_error(e)
+    version_cache.invalidate(user_id)
+    return {
+        "access_token": resp.access_token,
+        "refresh_token": resp.refresh_token,
+        "expires_at": resp.expires_at,
+    }

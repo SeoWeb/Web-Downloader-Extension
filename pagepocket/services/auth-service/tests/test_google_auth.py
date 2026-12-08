@@ -307,9 +307,12 @@ class TestGoogleAuth(unittest.TestCase):
             )
 
     def _register(self, email="alice@example.com", password="secret1234", name="Alice"):
+        """Register, then sign in (Register issues no tokens) — returns the
+        Login response, i.e. a live session for the new account."""
         ctx = _FakeRpcContext()
         req = auth_pb2.RegisterRequest(email=email, password=password, name=name)
-        return self.svc.Register(req, ctx), ctx
+        self.svc.Register(req, ctx)
+        return self._login(email, password)
 
     def _login(self, email="alice@example.com", password="secret1234"):
         ctx = _FakeRpcContext()
@@ -473,8 +476,50 @@ class TestGoogleAuth(unittest.TestCase):
         self.assertEqual(len(audit), 1)
         victim = self._user_by_email("victim@example.com")
         self.assertIn(f"user_id={victim.id}", audit[0])
-        self.assertIn("email=victim@example.com", audit[0])
+        # PII hygiene: masked address + fingerprint, never the plaintext email.
+        self.assertNotIn("victim@example.com", audit[0])
+        self.assertIn("email=v***@e***.com", audit[0])
+        self.assertIn("email_fp=", audit[0])
         self.assertIn("outcome=password_removed_sessions_revoked", audit[0])
+
+    def test_takeover_queues_security_email_and_bumps_token_version(self):
+        reg, _ = self._register(email="victim@example.com", password="attacker-pass")
+        old_ver = verify_access_token(reg.access_token)["ver"]
+        with unittest.mock.patch.object(_servicer_mod, "_queue_throttled_mail") as queue:
+            resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        queue.assert_called_once()
+        kind, email, subject, body = queue.call_args.args
+        self.assertEqual((kind, email), ("takeover", "victim@example.com"))
+        self.assertIn("Security notice", subject)
+        self.assertIn("password sign-in was removed", body)
+        # Old access tokens die via token_version; the new pair carries the new ver.
+        self.assertEqual(verify_access_token(resp.access_token)["ver"], old_ver + 1)
+        verify_ctx = _FakeRpcContext()
+        stale = self.svc.Verify(auth_pb2.VerifyRequest(token=reg.access_token), verify_ctx)
+        self.assertFalse(stale.valid)
+        self.assertTrue(self.svc.Verify(auth_pb2.VerifyRequest(token=resp.access_token), verify_ctx).valid)
+        # One-time UI notice flag.
+        self.assertTrue(resp.password_login_removed)
+
+    def test_takeover_mailer_exception_still_returns_success(self):
+        self._register(email="victim@example.com", password="attacker-pass")
+        with unittest.mock.patch.object(
+            _servicer_mod, "_queue_throttled_mail", side_effect=RuntimeError("smtp down")
+        ):
+            resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        self.assertTrue(resp.access_token)
+        self.assertTrue(resp.password_login_removed)
+
+    def test_non_takeover_sign_ins_do_not_set_the_notice_flag(self):
+        new_resp, _ = self._google(self._id_token(sub="sub-new", email="new@example.com"))
+        self.assertFalse(new_resp.password_login_removed)
+        self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
+        linked, _ = self._google(self._id_token(sub="sub-alice", email="alice@example.com"))
+        self.assertFalse(linked.password_login_removed)
+        self.assertEqual(verify_access_token(linked.access_token)["ver"], 1)
 
     def test_takeover_notification_failure_does_not_block_sign_in(self):
         """Spec 'Notification failure does not block sign-in': a raising hook
