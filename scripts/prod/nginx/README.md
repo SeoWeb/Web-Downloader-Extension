@@ -79,6 +79,18 @@ It is never executed automatically — review, then run as root, keeping a
 second SSH session open. Beware Docker-published ports bypass ufw (they go
 through the `DOCKER` iptables chain); nginx on the host is not affected.
 
+## Host state (applied 2026-12-08)
+
+- `app.pagepocket.app` is added to the `pagepocket.app` `server_name`.
+- Each 443 named block includes `cloudflare-realip.conf`, `cloudflare-gate.conf`
+  and `header-overwrites.conf`; the old `$proxy_add_x_forwarded_for` lines are
+  replaced.
+- `zz-default-server.conf` (from `default-server.conf`) replaced the old
+  `default` site in `sites-enabled`.
+- The port-80 certbot blocks are ungated.
+- The cert covers only `pagepocket.app`. **TODO:** run `certbot --expand` for
+  `app.pagepocket.app` before switching Cloudflare to Full (strict).
+
 ## Rollout + verification
 
 Order, probes and the probe log live in the private runbook:

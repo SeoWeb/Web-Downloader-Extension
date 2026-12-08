@@ -59,12 +59,13 @@ Group=siim
 WorkingDirectory=/var/www/Web-Downloader-Extension/pagepocket/frontend-current
 Environment=NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3000
 # ABSOLUTE node path (systemd does not load nvm). VERIFY on the host and edit
-# (see install header): CI pins node 22 for the frontend; the exact patch
-# version depends on what nvm has installed for siim.
+# (see install header): matches the prod host as applied 2026-12-08
+# (node v24.15.0). A node upgrade (nvm install) CHANGES this path — update
+# this line here AND on the host, or a re-install regresses the unit.
 # Relative `node_modules/...` resolves against WorkingDirectory.
 # `next start` IGNORES the HOSTNAME env var (it binds *:3000 without -H), so the
 # loopback bind is an explicit CLI flag. Verify: ss -ltnp | grep :3000 -> 127.0.0.1:3000
-ExecStart=/home/siim/.nvm/versions/node/v22.PATCH/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
+ExecStart=/home/siim/.nvm/versions/node/v24.15.0/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
 Restart=always
 RestartSec=5
 StandardOutput=journal

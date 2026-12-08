@@ -990,6 +990,15 @@ Run in this order as a sudo-capable operator after the branch is deployed
 (`git -C /var/www/Web-Downloader-Extension log -1` shows the release commit).
 Each step: command, verification, revert. Stop at the first failed verification.
 
+**Status 2026-12-08: steps 0-8 APPLIED on the host.** Still open: (1) the
+optional ufw Cloudflare-only script (`cloudflare-ufw.sh`), run by the operator
+from a SECOND SSH session; (2) `certbot --expand` so the cert covers
+`app.pagepocket.app` (it covers only `pagepocket.app` today) — required before
+switching Cloudflare to Full (strict). Host frontend unit `ExecStart` is
+`/home/siim/.nvm/versions/node/v24.15.0/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000`;
+the repo unit now matches. A node upgrade changes that path: edit the unit in
+the repo and on the host together.
+
 1. **Root-owned scripts + units** (replaces root units that exec the checkout)
    - `cd /var/www/Web-Downloader-Extension && sudo scripts/prod/install-root-scripts.sh`
    - Alternative when the checkout is not readable by root's sudo context: copy the needed `scripts/prod` files to a staging dir (e.g. `~/host-apply-<ts>/`) and run `install-root-scripts.sh` from there; it can run from a staging dir.
