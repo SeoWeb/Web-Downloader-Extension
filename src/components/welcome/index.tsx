@@ -96,14 +96,14 @@ function Format({ icon, label }: { icon: React.ReactNode; label: string }) {
 export default function Welcome() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<PanelStatus>("idle");
-  const windowIdRef = useRef<number | null>(null);
+  const tabIdRef = useRef<number | null>(null);
   const version = getVersion();
 
-  // Resolve the window and enable the panel BEFORE any click.
+  // Resolve this tab and enable the panel for it only BEFORE any click.
   useEffect(() => {
     let cancelled = false;
     prepareSidePanel().then((id) => {
-      if (!cancelled) windowIdRef.current = id;
+      if (!cancelled) tabIdRef.current = id;
     });
     return () => {
       cancelled = true;
@@ -112,7 +112,7 @@ export default function Welcome() {
 
   const handleOpenPanel = () => {
     // No await before this call: open() needs the live user gesture.
-    openSidePanel(windowIdRef.current).then((ok) =>
+    openSidePanel(tabIdRef.current).then((ok) =>
       setStatus(ok ? "opened" : "failed"),
     );
   };

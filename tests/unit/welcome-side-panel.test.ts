@@ -11,7 +11,7 @@ function makeApi(overrides: Partial<SidePanelApi> = {}) {
   const setOptions = vi.fn().mockResolvedValue(undefined);
   const getCurrent = vi.fn().mockResolvedValue({ id: 7 });
   const api: SidePanelApi = {
-    windows: { getCurrent },
+    tabs: { getCurrent },
     sidePanel: { open, setOptions },
     ...overrides,
   };
@@ -19,32 +19,36 @@ function makeApi(overrides: Partial<SidePanelApi> = {}) {
 }
 
 describe("welcome side panel", () => {
-  it("prepare resolves the window id and enables the panel", async () => {
+  it("prepare resolves the tab id and enables the panel for that tab only", async () => {
     const { api, setOptions } = makeApi();
     await expect(prepareSidePanel(api)).resolves.toBe(7);
+    expect(setOptions).toHaveBeenCalledTimes(1);
     expect(setOptions).toHaveBeenCalledWith({
+      tabId: 7,
       path: SIDE_PANEL_PATH,
       enabled: true,
     });
+    // No global (tab-less) setOptions call.
+    expect(setOptions.mock.calls.every(([o]) => o.tabId === 7)).toBe(true);
   });
 
   it("prepare returns null when the API is missing or throws", async () => {
     await expect(prepareSidePanel({})).resolves.toBeNull();
     const { api } = makeApi({
-      windows: { getCurrent: vi.fn().mockRejectedValue(new Error("x")) },
+      tabs: { getCurrent: vi.fn().mockRejectedValue(new Error("x")) },
     });
     await expect(prepareSidePanel(api)).resolves.toBeNull();
   });
 
-  it("open calls sidePanel.open synchronously with the windowId", async () => {
+  it("open calls sidePanel.open synchronously with the tabId", async () => {
     const { api, open } = makeApi();
     const result = openSidePanel(7, api);
     // Called before any microtask has run: the user gesture is still alive.
-    expect(open).toHaveBeenCalledWith({ windowId: 7 });
+    expect(open).toHaveBeenCalledWith({ tabId: 7 });
     await expect(result).resolves.toBe(true);
   });
 
-  it("open resolves false when refused, throws, or has no window id", async () => {
+  it("open resolves false when refused, throws, or has no tab id", async () => {
     const refused = makeApi();
     refused.open.mockRejectedValue(new Error("no gesture"));
     await expect(openSidePanel(7, refused.api)).resolves.toBe(false);
