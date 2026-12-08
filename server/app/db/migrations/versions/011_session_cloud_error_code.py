@@ -1,5 +1,9 @@
 """Add cloud_error_code to sessions
 
+IRREVERSIBLE: the downgrade drops sessions.cloud_error_code and the failure
+classes recorded in it; restore from the pre-migration dump instead of
+downgrading.
+
 Revision ID: 011
 Revises: 010
 Create Date: 2026-12-08
