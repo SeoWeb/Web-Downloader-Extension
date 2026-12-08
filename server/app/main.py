@@ -16,10 +16,23 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 
+def check_proxy_trust() -> None:
+    """harden-login-security 3.3: behind nginx in production, TRUST_PROXY off
+    keys every client by the proxy's address (shared rate-limit bucket) and
+    breaks download_url's scheme — refuse to boot rather than degrade quietly."""
+    if settings.environment.strip().lower() == "production" and not settings.trust_proxy:
+        raise RuntimeError(
+            "TRUST_PROXY must be true when ENVIRONMENT=production (the "
+            "monolith runs behind nginx). Set TRUST_PROXY=true in server/.env."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
     logger.info("Server starting up...")
+
+    check_proxy_trust()
 
     # Validate cloud archive config
     from app.services.archive_client import validate_config

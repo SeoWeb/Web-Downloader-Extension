@@ -133,6 +133,11 @@ class Settings(BaseSettings):
     # Honor X-Forwarded-For for client-IP resolution ONLY when the monolith
     # sits behind a trusted reverse proxy (default: use the peer address).
     trust_proxy: bool = False
+    # Deployment mode. "production" arms startup fail-fasts (currently:
+    # refuse to boot with trust_proxy off, which silently collapses the
+    # per-IP registration limiter into one shared bucket behind nginx).
+    # Set by the pagepocket compose overlay; "development" everywhere else.
+    environment: str = "development"
 
     # Upload body caps (D7): unbounded request bodies against the 2 GB
     # oom_kill_disable single-worker container are a one-request OOM, and

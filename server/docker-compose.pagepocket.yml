@@ -37,6 +37,9 @@ services:
       - AUTH_CLIENT_CERT=/app/certs/extension-server.pem
       # Generated gRPC stubs shared with the pagepocket stack (read-only).
       - PROTO_DIR=/app/proto_generated
+      # harden-login-security 3.3: arms the TRUST_PROXY fail-fast in the app
+      # lifespan (production = behind nginx; boot refuses TRUST_PROXY=false).
+      - ENVIRONMENT=production
     volumes:
       - ../pagepocket/shared/proto_generated:/app/proto_generated:ro
       # deploy-pipeline-hardening (production-runtime "Private Key File

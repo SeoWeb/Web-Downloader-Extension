@@ -17,12 +17,12 @@
 
 ## 3. Monolith — compose-explicit `TRUST_PROXY` + production fail-fast
 
-- [ ] 3.1 In `server/docker-compose.yml` `environment:` block (lines 12-29), add `- TRUST_PROXY=${TRUST_PROXY:-true}` (host `.env`/shell still wins via interpolation); add a one-line comment explaining why it is explicit
-- [ ] 3.2 In `server/app/config.py`, add an `ENVIRONMENT` settings field (default `"development"`) with a comment mirroring the `trust_proxy` one
-- [ ] 3.3 In `server/app/main.py` `lifespan` (top, consistent with the existing `validate_config()` checks): raise `RuntimeError` naming `TRUST_PROXY` and the fix when `ENVIRONMENT == "production"` and `settings.trust_proxy` is false; boot unaffected in development
-- [ ] 3.4 Add tests (e.g. `server/tests/test_proxy_trust_failfast.py`): production + `trust_proxy=false` → startup raises; development + `trust_proxy=false` → starts normally
-- [ ] 3.5 Update `scripts/prod/README.md` §2 env table row / checklist (~lines 60-67): note `TRUST_PROXY` is now compose-explicit and add the verification command `docker exec server-app-1 printenv TRUST_PROXY` with expected output `true`; same note in `server/.env.example` (line 9) that compose now defaults it
-- [ ] 3.6 Run monolith suite: `cd server && python3 -m pytest tests/` (plus `pnpm test` at repo root if typecheck/tests touch shared code)
+- [x] 3.1 In `server/docker-compose.yml` `environment:` block (lines 12-29), add `- TRUST_PROXY=${TRUST_PROXY:-true}` (host `.env`/shell still wins via interpolation); add a one-line comment explaining why it is explicit
+- [x] 3.2 In `server/app/config.py`, add an `ENVIRONMENT` settings field (default `"development"`) with a comment mirroring the `trust_proxy` one
+- [x] 3.3 In `server/app/main.py` `lifespan` (top, consistent with the existing `validate_config()` checks): raise `RuntimeError` naming `TRUST_PROXY` and the fix when `ENVIRONMENT == "production"` and `settings.trust_proxy` is false; boot unaffected in development
+- [x] 3.4 Add tests (e.g. `server/tests/test_proxy_trust_failfast.py`): production + `trust_proxy=false` → startup raises; development + `trust_proxy=false` → starts normally
+- [x] 3.5 Update `scripts/prod/README.md` §2 env table row / checklist (~lines 60-67): note `TRUST_PROXY` is now compose-explicit and add the verification command `docker exec server-app-1 printenv TRUST_PROXY` with expected output `true`; same note in `server/.env.example` (line 9) that compose now defaults it
+- [x] 3.6 Run monolith suite: `cd server && python3 -m pytest tests/` (plus `pnpm test` at repo root if typecheck/tests touch shared code)
 
 ## 4. Cross-service verification
 
