@@ -113,7 +113,10 @@ export const TAB_SENDER_ALLOWED_ACTIONS: ReadonlySet<MessageAction> =
  * 1. Only this extension's own contexts — a foreign `sender.id` (another
  *    extension) is rejected outright.
  * 2. Tab contexts (content scripts) are rejected for every action except the
- *    explicit `TAB_SENDER_ALLOWED_ACTIONS` allowlist (empty today).
+ *    explicit `TAB_SENDER_ALLOWED_ACTIONS` allowlist (empty today). A sender
+ *    that has `sender.tab` but whose `sender.url` is under this extension's
+ *    own origin (an extension page opened in a tab) is an extension page,
+ *    not a tab context, and is allowed.
  * 3. Privileged actions (see `PRIVILEGED_ACTIONS`) must come from an
  *    extension page: `sender.url` under `chrome.runtime.getURL("")`. The
  *    optional chaining is deliberate — messages sent by the service worker
@@ -127,8 +130,16 @@ function isSenderAllowed(
   if (sender.id !== chrome.runtime.id) {
     return false;
   }
+  const fromExtensionPage =
+    typeof sender.url === "string" &&
+    sender.url.startsWith(chrome.runtime.getURL(""));
+  // `sender.tab` is also set for this extension's OWN pages opened in a tab
+  // (e2e harness, welcome page, options in a tab) — those are extension
+  // pages, not content scripts, and are allowed. A content script / web page
+  // tab (sender.url is the web page) stays restricted.
   if (
     sender.tab &&
+    !fromExtensionPage &&
     (action === undefined || !TAB_SENDER_ALLOWED_ACTIONS.has(action))
   ) {
     return false;
@@ -136,7 +147,7 @@ function isSenderAllowed(
   if (
     action !== undefined &&
     PRIVILEGED_ACTIONS.has(action) &&
-    !sender.url?.startsWith(chrome.runtime.getURL(""))
+    !fromExtensionPage
   ) {
     return false;
   }

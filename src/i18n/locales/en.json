@@ -400,6 +400,7 @@
     },
     "pagepocketToggle": {
       "checkingSignIn": "Checking sign-in…",
+      "signInUnreachable": "Can't reach PagePocket — sign-in status unknown",
       "unreachableBanner": "PagePocket is unreachable — downloads will be saved as ZIP only",
       "retryAuth": "Retry"
     },

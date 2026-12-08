@@ -318,6 +318,9 @@ const CONTINUE_WITHOUT_TEXT = resolveKey(
 const CHECKING_SIGN_IN_TEXT = resolveKey(
   "pagepocketToggle.checkingSignIn",
 ) as string;
+const SIGN_IN_UNREACHABLE_TEXT = resolveKey(
+  "pagepocketToggle.signInUnreachable",
+) as string;
 const LOGIN_REQUIRED_TEXT = resolveKey("filter.cloudLoginRequired") as string;
 const BANNER_TEXT = resolveKey("pagepocketToggle.unreachableBanner") as string;
 const RETRY_AUTH_TEXT = resolveKey("pagepocketToggle.retryAuth") as string;
@@ -553,6 +556,9 @@ describe("authUnreachable banner (D1 / task 1.7d)", () => {
     expect(ui.container.textContent).toContain(START_DOWNLOAD_TEXT);
     expect(ui.container.textContent).toContain(BANNER_TEXT);
     expect(ui.container.textContent).not.toContain(CONTINUE_WITHOUT_TEXT);
+    // The toggle no longer spins on "Checking sign-in…" forever.
+    expect(ui.container.textContent).toContain(SIGN_IN_UNREACHABLE_TEXT);
+    expect(ui.container.textContent).not.toContain(CHECKING_SIGN_IN_TEXT);
 
     // The banner's Retry re-runs auth initialization through the message
     // path (never a direct client refresh).

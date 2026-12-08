@@ -314,7 +314,12 @@ export const usePagePocketStore = create<PagePocketState>()(
               if (typeof reply?.accessToken === "string") {
                 authenticated = true;
                 user = reply.user ?? auth.user;
-              } else if (reply?.error === "transient") {
+              } else if (
+                reply?.error === "transient" ||
+                reply?.error === "forbidden"
+              ) {
+                // ("forbidden" = the sender guard refused this context; the
+                // session state is unknown, NOT signed out.)
                 // (D3 / task 2.4) Network/429/5xx — the worker kept every
                 // stored token; do NOT show the login form.
                 transientFailure = true;
@@ -342,11 +347,16 @@ export const usePagePocketStore = create<PagePocketState>()(
               // D8: bring the mirrored cloud binding back into session
               // storage alongside the restored refresh token.
               await restoreCloudBindingFromLocal();
-            } else if (reply?.error === "transient") {
+            } else if (
+              reply?.error === "transient" ||
+              reply?.error === "forbidden"
+            ) {
+              // "forbidden" = the sender guard refused this context. That is
+              // NOT a sign-out: keep the cloud binding and the unknown state.
               transientFailure = true;
-            } else {
+            } else if (reply?.error === "auth") {
               // Definitive "nothing to restore" / refresh rejected — drop
-              // the stale binding. Never on a network blip.
+              // the stale binding. Never on a network blip or a refusal.
               await clearCloudBinding();
             }
           }

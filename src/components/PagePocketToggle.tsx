@@ -12,6 +12,7 @@ export function PagePocketToggle() {
     cloudStorageEnabled,
     isAuthenticated,
     authUser,
+    authUnreachable,
     setCloudStorageEnabled,
     logout,
   } = usePagePocket();
@@ -50,7 +51,15 @@ export function PagePocketToggle() {
           {/* (extension-upgrade-cloud-mode-ux D1 / task 1.4) While the
               initial auth check has not finished, the state is UNKNOWN —
               show an in-progress status instead of "login required". */}
-          {isAuthenticated === undefined ? (
+          {isAuthenticated === undefined && authUnreachable ? (
+            // The init failed transiently: the state stays unknown, but the
+            // check is OVER — show it as unreachable (Filter's banner has
+            // the Retry) instead of spinning forever.
+            <span className="text-amber-700 flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+              {t("pagepocketToggle.signInUnreachable")}
+            </span>
+          ) : isAuthenticated === undefined ? (
             <span className="text-slate-500 flex items-center gap-1">
               <Loader2 className="w-3 h-3 animate-spin" />
               {t("pagepocketToggle.checkingSignIn")}

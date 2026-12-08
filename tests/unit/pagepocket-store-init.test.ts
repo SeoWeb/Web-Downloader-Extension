@@ -386,6 +386,20 @@ describe("pagepocketStore.initializeFromStorage (authUnreachable, D1)", () => {
     expect(clearCloudBindingMock).toHaveBeenCalled();
   });
 
+  it("a forbidden sender-guard reply is NOT a sign-out: unreachable, binding kept", async () => {
+    sendMessageToBackgroundMock.mockResolvedValue({
+      success: false,
+      error: "forbidden",
+    });
+
+    await usePagePocketStore.getState().initializeFromStorage();
+
+    const state = usePagePocketStore.getState();
+    expect(state.authUnreachable).toBe(true);
+    expect(state.isAuthenticated).toBeUndefined();
+    expect(clearCloudBindingMock).not.toHaveBeenCalled();
+  });
+
   it("8.10b: a rejected message call is treated as transient — the session is never destroyed by a channel hiccup", async () => {
     sendMessageToBackgroundMock.mockRejectedValue(
       new Error("Could not establish connection"),

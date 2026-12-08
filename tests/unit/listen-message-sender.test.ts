@@ -234,14 +234,29 @@ describe("tab senders (task 8.4c)", () => {
     expect(callback).not.toHaveBeenCalled();
   });
 
-  it("even a tab sender inside this extension's origin is denied", async () => {
-    // sender.tab is the discriminator, not the URL — a content script
-    // claiming an extension URL must not pass.
-    const spoofed = {
+  it("this extension's own page opened in a tab is allowed (sender.tab + extension url)", async () => {
+    // e2e harness / welcome page / options-in-a-tab: sender.tab is set but
+    // sender.url is the extension's own origin (browser-set, unspoofable by a
+    // content script, whose sender.url is the web page).
+    const ownPageInTab = {
       ...tabSender(),
       url: `${EXTENSION_ORIGIN}/sidePanel.html`,
     };
-    const result = await dispatch("START_DOWNLOAD", spoofed);
+    for (const action of [
+      "START_DOWNLOAD",
+      ...PRIVILEGED_LIST,
+    ] as MessageAction[]) {
+      const result = await dispatch(action, ownPageInTab);
+      expect(result.callbackInvoked, `action ${action}`).toBe(true);
+    }
+  });
+
+  it("a foreign-id sender claiming an extension url in a tab is still denied", async () => {
+    const result = await dispatch("START_DOWNLOAD", {
+      ...foreignSender(),
+      tab: { id: 7 } as chrome.tabs.Tab,
+      url: `${EXTENSION_ORIGIN}/sidePanel.html`,
+    });
     expect(result.callbackInvoked).toBe(false);
     expect(result.response).toEqual({ success: false, error: "forbidden" });
   });
