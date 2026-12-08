@@ -160,7 +160,8 @@ function startApiServer(rec, port) {
       cors(rec, res, req);
       res.writeHead(204, {
         "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
-        "Access-Control-Allow-Headers": req.headers["access-control-request-headers"] || "*",
+        "Access-Control-Allow-Headers":
+          req.headers["access-control-request-headers"] || "*",
       });
       res.end();
       return;
@@ -185,15 +186,7 @@ function startApiServer(rec, port) {
 
     // ---- health (unauthenticated) ----
     if (p === "/api/v1/health" && req.method === "GET") {
-      sendJson(rec, res, req, 200, {
-        status: "ok",
-        version: "e2e-mock",
-        mysql: "ok",
-        storage_available_mb: 1024,
-        storage_total_mb: 2048,
-        description: null,
-        api_version: "v1",
-      });
+      sendJson(rec, res, req, 200, { status: "ok" });
       return;
     }
 
@@ -272,7 +265,8 @@ function startApiServer(rec, port) {
         pageType: parsed.pageType ?? null,
         pageUrl: parsed.pageUrl ?? null,
         scrollIndex: parsed.scrollIndex ?? null,
-        html: typeof parsed.html === "string" ? parsed.html.slice(0, 400e3) : "",
+        html:
+          typeof parsed.html === "string" ? parsed.html.slice(0, 400e3) : "",
         htmlLength: typeof parsed.html === "string" ? parsed.html.length : 0,
       });
       sendJson(rec, res, req, 200, {
@@ -295,7 +289,9 @@ function startApiServer(rec, port) {
         try {
           bytes = zlib.gunzipSync(bytes);
         } catch (err) {
-          console.log(`[mock-api] gunzip failed for ${parsed?.fields?.path}: ${err.message}`);
+          console.log(
+            `[mock-api] gunzip failed for ${parsed?.fields?.path}: ${err.message}`,
+          );
         }
       }
       rec.uploads.push({
@@ -348,7 +344,8 @@ function startApiServer(rec, port) {
 
     // ---- scrape complete ----
     if (action === "scrape-complete" && req.method === "POST") {
-      if (!rec.scrapeCompleted.includes(sessionId)) rec.scrapeCompleted.push(sessionId);
+      if (!rec.scrapeCompleted.includes(sessionId))
+        rec.scrapeCompleted.push(sessionId);
       sendJson(rec, res, req, 200, {
         id: sessionId,
         status: "uploading",
@@ -380,9 +377,13 @@ function startApiServer(rec, port) {
         id: sessionId,
         status: ready ? "ready" : "assembling",
         url: "https://fixture.example/dir/page.html",
-        html_chunks: rec.htmlChunks.filter((c) => c.sessionId === sessionId).length,
-        resources_discovered: rec.uploads.filter((u) => u.sessionId === sessionId).length,
-        resources_received: rec.uploads.filter((u) => u.sessionId === sessionId).length,
+        html_chunks: rec.htmlChunks.filter((c) => c.sessionId === sessionId)
+          .length,
+        resources_discovered: rec.uploads.filter(
+          (u) => u.sessionId === sessionId,
+        ).length,
+        resources_received: rec.uploads.filter((u) => u.sessionId === sessionId)
+          .length,
         total_size: rec.uploads
           .filter((u) => u.sessionId === sessionId)
           .reduce((acc, u) => acc + u.bytes.length, 0),
@@ -446,7 +447,8 @@ function startFixtureServer(rec, port, fixturesDir) {
       cors(rec, res, req);
       res.writeHead(204, {
         "Access-Control-Allow-Methods": "GET,OPTIONS",
-        "Access-Control-Allow-Headers": req.headers["access-control-request-headers"] || "*",
+        "Access-Control-Allow-Headers":
+          req.headers["access-control-request-headers"] || "*",
       });
       res.end();
       return;
@@ -532,9 +534,13 @@ function startFixtureServer(rec, port, fixturesDir) {
       fs.statSync(file).isFile()
     ) {
       const bytes = fs.readFileSync(file);
-      const type = MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+      const type =
+        MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
       cors(rec, res, req);
-      res.writeHead(200, { "Content-Type": type, "Content-Length": bytes.length });
+      res.writeHead(200, {
+        "Content-Type": type,
+        "Content-Length": bytes.length,
+      });
       res.end(bytes);
       return;
     }
@@ -573,15 +579,20 @@ const CRC_TABLE = (() => {
 
 function crc32(buf) {
   let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  for (let i = 0; i < buf.length; i++)
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 
 const FAKE_ZIP = (() => {
-  const content = Buffer.from("e2e mock archive — pipeline completed\r\n", "utf8");
+  const content = Buffer.from(
+    "e2e mock archive — pipeline completed\r\n",
+    "utf8",
+  );
   const name = Buffer.from("e2e.txt", "utf8");
   const crc = crc32(content);
-  const dosTime = 0, dosDate = 0x5821; // arbitrary valid date
+  const dosTime = 0,
+    dosDate = 0x5821; // arbitrary valid date
 
   const local = Buffer.alloc(30);
   local.writeUInt32LE(0x04034b50, 0);

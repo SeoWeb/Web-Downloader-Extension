@@ -83,5 +83,5 @@ through the `DOCKER` iptables chain); nginx on the host is not affected.
 
 Order, probes and the probe log live in the private runbook:
 `scripts/prod/README.md` §1b ("Origin lockdown"). Short version:
-`app.pagepocket.app` first → `nginx -t` → reload → probes → remaining sites →
+first give `app.pagepocket.app` an explicit name (the host has no such block; it only falls through to the `pagepocket.app` block, and the 444 default would break it), start on the `pagepocket.app` block → `nginx -t` → reload → probes → remaining sites →
 default server → firewall (`cloudflare-ufw.sh`) → optional AOP → weekly timer.

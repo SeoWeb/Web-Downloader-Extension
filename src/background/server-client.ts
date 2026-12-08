@@ -357,14 +357,20 @@ export interface SessionStatusResponse {
   api_version: string;
 }
 
+/**
+ * Public `GET /api/v1/health` body. Newer servers return only `status`
+ * ("ok" | "degraded"); older deployments also return the detail fields, so
+ * everything except `status` is optional and callers must rely on `status`
+ * alone (details moved to the authenticated `/health/details`).
+ */
 export interface HealthResponse {
   status: string;
-  version: string;
-  mysql: string;
-  storage_available_mb: number;
-  storage_total_mb: number;
-  description: string | null;
-  api_version: string;
+  version?: string;
+  mysql?: string;
+  storage_available_mb?: number;
+  storage_total_mb?: number;
+  description?: string | null;
+  api_version?: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -98,8 +98,11 @@ export default function PrivacyPage() {
           When you save a page with the PagePocket browser extension, the
           extension uploads the captured page HTML and its assets (images,
           stylesheets, fonts and similar files) to the PagePocket server, where
-          they are processed and stored in your library. Nothing is captured or
-          uploaded for pages you do not choose to save.
+          they are processed and stored in your library. Assets from the same
+          site as the page you save are fetched using your browser&rsquo;s
+          cookies for that site, so content you are signed in to can be included
+          in the archive. Nothing is captured or uploaded for pages you do not
+          choose to save.
         </p>
 
         <h2 className="mt-10 mb-3 text-xl font-semibold">

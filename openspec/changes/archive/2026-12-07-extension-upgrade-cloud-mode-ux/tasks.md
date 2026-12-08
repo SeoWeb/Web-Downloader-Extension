@@ -61,7 +61,7 @@
   - Remove or qualify the offline-only phrasing (offline _copies_ are still produced as ZIPs).
   - Sync the other `description/*.md` files.
   - Sequence this after `remove-github-links` task 2.x, which edits the same files.
-- [ ] 4.6 Update the privacy policy (`pagepocket/frontend/src/app/(marketing)/privacy/page.tsx`):
+- [x] 4.6 Update the privacy policy (`pagepocket/frontend/src/app/(marketing)/privacy/page.tsx`):
   - Describe the upload of page HTML and assets to the operator's server, cookie-authenticated same-site asset fetches, retention, and the purpose (archive assembly).
   - Coordinate with `remove-github-links` task 2.5 (same file, different section).
 - [x] 4.7 Operator step: in the Chrome Web Store console, update the privacy-practices data-usage disclosures ("Website content") and paste the updated description. Deploy the privacy page **before** submitting the package.

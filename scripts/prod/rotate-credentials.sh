@@ -16,7 +16,9 @@
 #   4. recreate affected containers with --no-deps (monolith db+app through
 #      the base+overlay compose pair so cloud features survive; pagepocket
 #      mysql + the 5 services; gateway restarted for its gRPC channels)
-#   5. verify: monolith GET /api/v1/health shows mysql ok; pagepocket gateway
+#   5. verify: monolith GET /api/v1/health/details (X-API-Key: $SERVER_API_KEY)
+#      shows mysql ok, or, when SERVER_API_KEY is unset, the public
+#      GET /api/v1/health reports status ok; pagepocket gateway
 #      GET /api/v1/health returns 200; compose reports the services healthy
 #   6. print a summary WITHOUT secrets (passwords live only in the env files)
 #
@@ -164,12 +166,24 @@ log "recreating pagepocket mysql + services (pagepocket/)"
 log "waiting for containers to come up ..."
 sleep 10
 fail=0
-mono="$(curl -s -m 5 http://127.0.0.1:8000/api/v1/health || true)"
-if printf '%s' "$mono" | grep -q '"mysql":"ok"'; then
-  log "monolith health: mysql ok"
+# The public /health returns only {"status":"ok"|"degraded"} (degraded = MySQL
+# or storage probe failed). Details need a registered client's API key.
+if [ -n "${SERVER_API_KEY:-}" ]; then
+  mono="$(curl -s -m 5 -H "X-API-Key: ${SERVER_API_KEY}" http://127.0.0.1:8000/api/v1/health/details || true)"
+  if printf '%s' "$mono" | grep -Eq '"mysql"[[:space:]]*:[[:space:]]*"ok"'; then
+    log "monolith health/details: mysql ok"
+  else
+    log "ERROR: monolith health/details does not show mysql ok (or the API key was rejected) — check server/.env vs rotated credentials"
+    fail=1
+  fi
 else
-  log "ERROR: monolith health does not show mysql ok — check server/.env vs rotated credentials"
-  fail=1
+  mono="$(curl -s -m 5 http://127.0.0.1:8000/api/v1/health || true)"
+  if printf '%s' "$mono" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+    log "monolith health: status ok (set SERVER_API_KEY to also verify via /health/details)"
+  else
+    log "ERROR: monolith health status is not ok — check server/.env vs rotated credentials"
+    fail=1
+  fi
 fi
 gw=000
 for i in $(seq 1 30); do

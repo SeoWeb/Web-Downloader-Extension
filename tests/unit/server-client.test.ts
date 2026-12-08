@@ -804,15 +804,7 @@ describe("ServerClient", () => {
             const h = init?.headers as Headers | undefined;
             const hasApiKey = h?.has?.("X-API-Key") ?? false;
             expect(hasApiKey).toBe(false);
-            return mockResponse(200, {
-              status: "ok",
-              version: "1.0.0",
-              mysql: "connected",
-              storage_available_mb: 5000,
-              storage_total_mb: 10000,
-              description: null,
-              api_version: "v1",
-            });
+            return mockResponse(200, { status: "ok" });
           }
           return mockResponse(404, {});
         },
@@ -821,6 +813,23 @@ describe("ServerClient", () => {
       const client = createClient();
       const res = await client.checkHealth();
       expect(res.status).toBe("ok");
+    });
+
+    it("still accepts the legacy detailed health body", async () => {
+      fetchSpy.mockResolvedValue(
+        mockResponse(200, {
+          status: "ok",
+          version: "1.0.0",
+          mysql: "ok",
+          storage_available_mb: 5000,
+          storage_total_mb: 10000,
+          description: null,
+          api_version: "v1",
+        }),
+      );
+      const res = await createClient().checkHealth();
+      expect(res.status).toBe("ok");
+      expect(res.mysql).toBe("ok");
     });
 
     it("throws ServerUnavailableError when server is unreachable", async () => {

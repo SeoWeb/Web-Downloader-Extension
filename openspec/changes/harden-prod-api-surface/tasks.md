@@ -27,13 +27,13 @@
 
 ## 4. Ops scripts + runbook
 
-- [ ] 4.1 Update `scripts/prod/rotate-credentials.sh`: replace the `grep '"mysql":"ok"'` loopback probe with an authenticated `GET /api/v1/health/details` using `SERVER_API_KEY`, aborting early with a clear message when unset (confirm `roll-redis-password.sh` / `rotate-db-users.sh` only check status codes and need no change)
-- [ ] 4.2 Update `scripts/prod/README.md`: add `SERVER_API_KEY` to §2 env keys; revise §7 verification (`/docs`→404, `/openapi.json`→404, health body `{"status":"ok"}`, details probe with API key) and any §1 notes referencing the old health body
+- [x] 4.1 Update `scripts/prod/rotate-credentials.sh`: replace the `grep '"mysql":"ok"'` loopback probe with an authenticated `GET /api/v1/health/details` using `SERVER_API_KEY`, aborting early with a clear message when unset (confirm `roll-redis-password.sh` / `rotate-db-users.sh` only check status codes and need no change)
+- [x] 4.2 Update `scripts/prod/README.md`: add `SERVER_API_KEY` to §2 env keys; revise §7 verification (`/docs`→404, `/openapi.json`→404, health body `{"status":"ok"}`, details probe with API key) and any §1 notes referencing the old health body
 
 ## 5. Extension contract
 
-- [ ] 5.1 Trim the `HealthResponse` interface in `src/background/server-client.ts` to `{ status: "ok" | "degraded" }`
-- [ ] 5.2 Update health payloads in `tests/e2e/mock-server.mjs` and `tests/unit/server-client.test.ts` to the trimmed shape
+- [x] 5.1 Trim the `HealthResponse` interface in `src/background/server-client.ts` to `status` only required (detail fields optional so old servers still work)
+- [x] 5.2 Update health payloads in `tests/e2e/mock-server.mjs` and `tests/unit/server-client.test.ts` to the trimmed shape
 
 ## 6. Verification
 

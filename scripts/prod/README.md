@@ -51,7 +51,10 @@ first deploy that lands them closes the exposure.
 
 Health endpoints (both **GET only** — the monolith returns 405 for HEAD):
 
-- monolith `GET http://127.0.0.1:8000/api/v1/health` → `{"status":"ok","mysql":"ok",...}`
+- monolith `GET http://127.0.0.1:8000/api/v1/health` → `{"status":"ok"}` (public body is status-only; `ok`/`degraded`). Details
+  (`mysql`, `storage_*`, `version`) live at `GET /api/v1/health/details` with an
+  `X-API-Key` header (any registered client key; export it as `SERVER_API_KEY`
+  for `rotate-credentials.sh`, which falls back to `status == "ok"` when unset)
 - gateway `GET http://127.0.0.1:8090/api/v1/health` → `{"status":"ok","api_version":"v1","rate_limiter":"ok"}`
 
 ## 1b. Origin lockdown — Cloudflare-only origin (origin-access-control)
@@ -110,12 +113,12 @@ operator act):
 2. `sudo scripts/prod/update-cloudflare-ips.sh` (dry-run; review) →
    `sudo scripts/prod/update-cloudflare-ips.sh --apply` (installs snippets +
    reloads nginx — still harmless until sites include them)
-3. `app.pagepocket.app` FIRST: add the includes per
+3. FIRST make `app.pagepocket.app` explicit (add it to the `pagepocket.app` block's `server_name` or a dedicated block; see "Host apply steps" 4a), then on the `pagepocket.app` block add the includes per
    `scripts/prod/nginx/site-example.conf` (realip + gate +
    header-overwrites) → `sudo nginx -t` → `sudo systemctl reload nginx`
 4. Verify BOTH probes (below): site still works VIA Cloudflare; direct-IP
    probe now refused
-5. Roll to `pagepocket.app`, `server.pagepocket.app`, then the default
+5. Roll to `server.pagepocket.app` (and any dedicated `app.` block), then the default
    server (`scripts/prod/nginx/default-server.conf`, 444) — `nginx -t` +
    reload + probes after EACH
    - **GOTCHA:** before the 444 default server lands,
@@ -228,6 +231,12 @@ need no edge-side change.
 | `MYSQL_USER` / `MYSQL_PASSWORD` | REQUIRED by 5.12                             | feed `MYSQL_CONNECTION_STRING` + the db container                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `TRUST_PROXY`                   | REQUIRED in prod                             | `true` — REQUIRED for TWO reasons behind nginx: (1) without it `download_url` is built from uvicorn's http scheme behind the proxy → the extension rejects the download; (2) without it the per-IP **registration** limiter keys every client by the nginx peer address, so all registrants share the proxy's single 5/min bucket (shared-bucket collapse → mass registration 429s). The monolith logs a rate-limited WARNING when requests carry `X-Forwarded-For` while `TRUST_PROXY` is off — treat it as a prod-config alarm                                                                                        |
 | `COMPOSE_FILE`                  | **REQUIRED** (server-runtime-reliability D4) | `docker-compose.yml:docker-compose.pagepocket.yml` — pins the base + cloud overlay so plain `docker compose …` commands in server/ always render the overlay-applied config. WITHOUT it the monolith boots STANDALONE: cloud binding/push silently disabled (the app still starts healthy — nothing crashes, `ARCHIVE_*`/`AUTH_*` just interpolate empty), so the loss is easy to miss. Compose reads this from the project `.env`, which is why runbook/script commands stay overlay-safe even where they spell out no `-f` flags. Rollback note: remove this line when reverting to the old single compose file (§10) |
+
+`SERVER_API_KEY` (operator shell env, NOT a `.env` key): an API key of any
+registered client, exported when running `rotate-credentials.sh` (and by hand
+for the §7 details probe) so verification can call the authenticated
+`GET /api/v1/health/details` (`mysql`, `storage_*`, `version`). Optional for the
+script: unset falls back to the public `status == "ok"` check.
 
 `COMPOSE_FILE` mechanics: `server/docker-compose.yml` is now the STANDALONE
 base (app + db, `./storage` mount, credentials, loopback port — no
@@ -632,7 +641,7 @@ docker exec server-app-1 python -c "import socket;socket.getaddrinfo('library-se
 docker exec server-app-1 python -c "import socket;socket.getaddrinfo('share-service',50055)" && echo "LEAK: share resolvable" || echo "share blocked OK"
 
 # 4. regression check: monolith + its own db + frontend still healthy
-curl -s http://127.0.0.1:8000/api/v1/health | grep '"mysql":"ok"'
+curl -s http://127.0.0.1:8000/api/v1/health | grep '"status":"ok"'
 ```
 
 Rollback: `cd server && git checkout <previous-commit> -- docker-compose.yml
@@ -952,7 +961,9 @@ pre-deploy-<sha12> --db website_downloader` (container `server-db-1`).
    Without the overlay the monolith boots healthy but with cloud features
    SILENTLY disabled (standalone base) — health alone will not catch it.
 7. **Health + round-trip:** `curl -s https://server.pagepocket.app/api/v1/health`
-   → `{"status":"ok","mysql":"ok",...}`, then ONE register →
+   → `{"status":"ok"}`; `/docs` and `/openapi.json` → 404 (docs are off by
+   default); `curl -s -H "X-API-Key: $SERVER_API_KEY" .../api/v1/health/details`
+   shows `"mysql":"ok"`; then ONE register →
    authenticated-write round-trip with a scratch client (register → create
    session → one chunk upload), then delete the probe rows (zero residue,
    §13 style). Re-run the §7 confinement checks after a recreate
@@ -975,6 +986,7 @@ Each step: command, verification, revert. Stop at the first failed verification.
 
 1. **Root-owned scripts + units** (replaces root units that exec the checkout)
    - `cd /var/www/Web-Downloader-Extension && sudo scripts/prod/install-root-scripts.sh`
+   - Alternative when the checkout is not readable by root's sudo context: copy the needed `scripts/prod` files to a staging dir (e.g. `~/host-apply-<ts>/`) and run `install-root-scripts.sh` from there; it can run from a staging dir.
    - Verify: `ls -l /usr/local/sbin/pagepocket-frontend-health /usr/local/sbin/update-cloudflare-ips`
      (both `root root -rwxr-xr-x`); `sudo visudo -cf /etc/sudoers.d/pagepocket-frontend`
      (file must exist; create per the health unit header if not);
@@ -995,8 +1007,9 @@ Each step: command, verification, revert. Stop at the first failed verification.
 4. **nginx lockdown with the Cloudflare geo gate** (design in §1b / `scripts/prod/nginx/README.md`)
    - `sudo tar -czf ~/nginx-backup-$(date +%F).tgz /etc/nginx` then `sudo /usr/local/sbin/update-cloudflare-ips` (dry-run, review) and `sudo /usr/local/sbin/update-cloudflare-ips --apply`.
      Installs `/etc/nginx/conf.d/cloudflare-geo.conf` + `/etc/nginx/snippets/cloudflare-{gate,realip}.conf`; harmless until included. Confirm `nginx -V 2>&1 | grep -c realip_module` is 1.
-   - `app.pagepocket.app` FIRST: in its server block include `snippets/cloudflare-realip.conf`, then `snippets/cloudflare-gate.conf`, then `snippets/header-overwrites.conf` (copy the file to `/etc/nginx/snippets/` first) per `site-example.conf`. Remove any `cloudflare-allow.conf` include (allow/deny + realip blocks everyone). `sudo nginx -t && sudo systemctl reload nginx`.
-   - Verify (§1b probes): the site works through Cloudflare; `curl -sk --resolve app.pagepocket.app:443:<origin-ip> https://app.pagepocket.app/` is refused/empty reply (444); spoof `-H 'CF-Connecting-IP: 1.2.3.4' -H 'X-Forwarded-For: 9.9.9.9'` directly is also refused. Record in the §1b probe log. Then `pagepocket.app`, `server.pagepocket.app`, default server, one at a time.
+   - **Prerequisite (4a): give `app.pagepocket.app` an explicit server block BEFORE any 444 default server.** Host facts: sites are `/etc/nginx/sites-enabled/{default,pagepocket.app,server.pagepocket.app}`; certs come from certbot under `/etc/letsencrypt/live/`; the `default` site listens on port 80 ONLY. There is NO `app.pagepocket.app` block today: that hostname works only by falling through to the first 443 server (the `pagepocket.app` block). Enabling a 443 `default_server` returning 444 would break it. Fix first: add `app.pagepocket.app` to the `pagepocket.app` block's `server_name` (check the cert SANs cover it: `sudo openssl x509 -noout -ext subjectAltName -in /etc/letsencrypt/live/pagepocket.app/fullchain.pem`; else `sudo certbot certonly --expand`), or add a dedicated block per `scripts/prod/nginx/site-example.conf`. `sudo nginx -t && sudo systemctl reload nginx`; verify `curl -sI --resolve app.pagepocket.app:443:127.0.0.1 https://app.pagepocket.app/` still answers (no 444) and `sudo nginx -T | grep -n 'server_name'` lists the name.
+   - **Start on the `pagepocket.app` block** (it also serves `app.pagepocket.app`): include `snippets/cloudflare-realip.conf`, then `snippets/cloudflare-gate.conf`, then `snippets/header-overwrites.conf` (copy the file to `/etc/nginx/snippets/` first) per `site-example.conf`. Remove any `cloudflare-allow.conf` include (allow/deny + realip blocks everyone). `sudo nginx -t && sudo systemctl reload nginx`.
+   - Verify (§1b probes): the site works through Cloudflare on `pagepocket.app` AND `app.pagepocket.app`; `curl -sk --resolve app.pagepocket.app:443:<origin-ip> https://app.pagepocket.app/` is refused/empty reply (444); spoof `-H 'CF-Connecting-IP: 1.2.3.4' -H 'X-Forwarded-For: 9.9.9.9'` directly is also refused. Record in the §1b probe log. Then `server.pagepocket.app` (and a dedicated `app.` block if you added one), and LAST the default servers (`default-server.conf`; the host's current default only covers :80, the 443 default is new).
    - Optional defence in depth: review then `sudo bash /usr/local/sbin/cloudflare-ufw.sh` with a second SSH session open.
    - Revert: remove the two include lines from the server block (or `sudo mv` the `.bak-<ts>` files back), `sudo nginx -t && sudo systemctl reload nginx`; ufw: `sudo ufw status numbered` then delete the `cloudflare-web`/`web-cf-only-catchall-deny` rules or `sudo ufw disable`.
 5. **Weekly timers** (after step 4 is verified): `sudo systemctl enable --now pagepocket-frontend-health.timer cloudflare-ips-update.timer`; verify `systemctl list-timers 'cloudflare-ips-update*' 'pagepocket-frontend-health*'`; revert `sudo systemctl disable --now <timer>`.
@@ -1047,7 +1060,8 @@ Each step: command, verification, revert. Stop at the first failed verification.
       the reset
 - [ ] Origin lockdown rollout (§1b, origin-access-control): run
       `update-cloudflare-ips.sh` (dry-run → `--apply`), stage the per-site
-      includes (`app.pagepocket.app` FIRST), run BOTH probes after each
+      includes (explicit `app.pagepocket.app` name first, then the
+      `pagepocket.app` block, default servers LAST), run BOTH probes after each
       step and record them in the §1b probe log, then the ufw script,
       optional AOP (`optional` one day → `on`), and the weekly
       `cloudflare-ips-update.timer` install (task 2.5)
@@ -1404,7 +1418,7 @@ drift:`DB*USER*_`were never in`.env`, and old containers predated the
   storage/proto-only) → `up -d` (server-app-1 + server-db-1 healthy).
 - §7 confinement re-verified after recreate: archive :50052 OK,
   auth :50051 OK; search/library/share getaddrinfo all FAIL (blocked).
-- Probes: `/api/v1/health` → `{"status":"ok","mysql":"ok"}`;
+- Probes: `/api/v1/health` → `{"status":"ok"}` (details: `/health/details` + API key);
   `TRUST_PROXY=true`; unauth `POST /api/v1/cloud/link` → 401; new code in
   container (`grep -c content_documents archive_client.py` → 4).
 - External surface: :8000 and :33060 refuse connections.
