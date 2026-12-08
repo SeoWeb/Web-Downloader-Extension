@@ -1794,9 +1794,12 @@ class TestContentBodyCaps:
             MagicMock(),  # session row lock (quota)
             _scalar_result(0),  # SUM(resources.size)
             _scalar_result(0),  # SUM(html_chunks.size)
+            MagicMock(),  # updated_at touch UPDATE
         )
 
         with patch("app.api.routes.sessions.settings") as cfg, \
+             patch("app.api.routes.sessions.ensure_client_quota_for_bytes", new=AsyncMock()), \
+             patch("app.api.routes.sessions.add_session_bytes", new=AsyncMock()), \
              patch("app.api.routes.sessions.require_session_owner"):
             cfg.max_content_text_mb = 5
             cfg.max_session_size_mb = 10

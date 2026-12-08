@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.logging_config import configure_logging
 from app.middleware.body_limit import BodySizeLimitMiddleware
+from app.middleware.large_body_gate import LargeBodyGateMiddleware
 from app.middleware.request_filter import RequestFilterMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.services.storage_probe import probe_storage_writable
@@ -84,10 +85,20 @@ app = FastAPI(
     description="Server-side microservice for HTML merging, URL conversion, and ZIP assembly",
     version="1.0.0",
     lifespan=lifespan,
+    # harden-prod-api-surface: no self-describing API map unless explicitly
+    # enabled for local development (DOCS_ENABLED=true).
+    docs_url="/docs" if settings.docs_enabled else None,
+    redoc_url="/redoc" if settings.docs_enabled else None,
+    openapi_url="/openapi.json" if settings.docs_enabled else None,
 )
 
+# Large-body concurrency gate — added FIRST so it is the innermost wrapper:
+# oversized bodies are 413'd by the size limit below without taking a slot,
+# and admitted large bodies hold a slot BEFORE FastAPI parses them.
+app.add_middleware(LargeBodyGateMiddleware)
+
 # Request body cap — 413 before any handler buffers an oversized body.
-# Added first so it sits INSIDE CORS (its 413 still carries CORS headers).
+# Sits INSIDE CORS (its 413 still carries CORS headers).
 app.add_middleware(BodySizeLimitMiddleware)
 
 # CORS middleware - allow chrome-extension:// origins via regex

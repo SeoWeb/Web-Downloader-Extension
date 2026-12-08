@@ -20,6 +20,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -154,6 +155,11 @@ class HtmlMergerService:
         self.storage_root = storage_root or settings.storage_root
         # Active assembly jobs: keyed by f"{session_id}:{page_url_hash}"
         self._jobs: dict[str, AssemblyJob] = {}
+        # Guards every access to ``_jobs``: the registry is touched from the
+        # event loop (upload routes, periodic eviction) AND from the
+        # ``merge_session`` worker thread. RLock: helpers call each other
+        # (merge_session -> remove_job). Never held across disk I/O.
+        self._lock = threading.RLock()
 
     # ------------------------------------------------------------------
     # Job management
@@ -185,25 +191,26 @@ class HtmlMergerService:
                 f"{sorted(VALID_PAGE_TYPES)}"
             )
         key = self._job_key(session_id, page_url_hash)
-        if key not in self._jobs:
-            chunk_dir = os.path.join(
-                self.storage_root,
-                session_id,
-                "chunks",
-                page_type,
-                page_url_hash,
-            )
-            self._jobs[key] = AssemblyJob(
-                job_id=key,
-                session_id=session_id,
-                page_url_hash=page_url_hash,
-                page_type=page_type,
-                page_url=page_url,
-                chunk_dir=chunk_dir,
-            )
-        job = self._jobs[key]
-        job.last_activity = time.time()
-        return job
+        with self._lock:
+            if key not in self._jobs:
+                chunk_dir = os.path.join(
+                    self.storage_root,
+                    session_id,
+                    "chunks",
+                    page_type,
+                    page_url_hash,
+                )
+                self._jobs[key] = AssemblyJob(
+                    job_id=key,
+                    session_id=session_id,
+                    page_url_hash=page_url_hash,
+                    page_type=page_type,
+                    page_url=page_url,
+                    chunk_dir=chunk_dir,
+                )
+            job = self._jobs[key]
+            job.last_activity = time.time()
+            return job
 
     def ensure_job(
         self,
@@ -234,11 +241,15 @@ class HtmlMergerService:
                 f"{sorted(VALID_PAGE_TYPES)}"
             )
         key = self._job_key(session_id, page_url_hash)
-        if key in self._jobs:
-            job = self._jobs[key]
-            job.last_activity = time.time()
-            return job
+        with self._lock:
+            existing = self._jobs.get(key)
+            if existing is not None:
+                existing.last_activity = time.time()
+                return existing
 
+        # Disk rebuild runs OUTSIDE the lock (it reads and hashes every
+        # persisted chunk); async callers run this method via
+        # ``asyncio.to_thread`` so it never blocks the event loop.
         rebuilt = self._load_job_from_disk(session_id, page_type, page_url_hash)
         if rebuilt is not None:
             rebuilt.last_activity = time.time()
@@ -250,11 +261,13 @@ class HtmlMergerService:
 
     def get_job(self, session_id: str, page_url_hash: str) -> Optional[AssemblyJob]:
         key = self._job_key(session_id, page_url_hash)
-        return self._jobs.get(key)
+        with self._lock:
+            return self._jobs.get(key)
 
     def remove_job(self, session_id: str, page_url_hash: str) -> None:
         key = self._job_key(session_id, page_url_hash)
-        self._jobs.pop(key, None)
+        with self._lock:
+            self._jobs.pop(key, None)
 
     def remove_session_jobs(self, session_id: str) -> int:
         """Drop every in-memory job of a session (forces disk reload).
@@ -263,10 +276,11 @@ class HtmlMergerService:
         from in-memory jobs, so a possibly inconsistent job must be dropped
         together with its siblings.
         """
-        keys = [k for k, j in self._jobs.items() if j.session_id == session_id]
-        for key in keys:
-            self._jobs.pop(key, None)
-        return len(keys)
+        with self._lock:
+            keys = [k for k, j in self._jobs.items() if j.session_id == session_id]
+            for key in keys:
+                self._jobs.pop(key, None)
+            return len(keys)
 
     def evict_stale_jobs(self, max_age_seconds: float) -> int:
         """Remove assembly jobs idle longer than ``max_age_seconds`` (D9).
@@ -281,16 +295,17 @@ class HtmlMergerService:
             Number of evicted jobs.
         """
         cutoff = time.time() - max_age_seconds
-        stale_keys = [
-            key
-            for key, job in self._jobs.items()
-            if job.last_activity < cutoff
-            # Guard (8.3): never evict a job whose session has an active
-            # assembly task registered in the in-process task manager.
-            and not assembly_task_manager.is_running(job.session_id)
-        ]
-        for key in stale_keys:
-            self._jobs.pop(key, None)
+        with self._lock:
+            stale_keys = [
+                key
+                for key, job in self._jobs.items()
+                if job.last_activity < cutoff
+                # Guard (8.3): never evict a job whose session has an active
+                # assembly task registered in the in-process task manager.
+                and not assembly_task_manager.is_running(job.session_id)
+            ]
+            for key in stale_keys:
+                self._jobs.pop(key, None)
 
         if stale_keys:
             logger.info(
@@ -329,6 +344,15 @@ class HtmlMergerService:
         skeleton_path = os.path.join(skeleton_dir, f"{job.page_url_hash}.html")
         with open(skeleton_path, "w", encoding="utf-8") as f:
             f.write(skeleton)
+        # Skeleton-source marker: which scroll index the skeleton was built
+        # from. Restart recovery reads it instead of assuming index 0.
+        try:
+            with open(self._source_marker_path(skeleton_path), "w") as f:
+                f.write(str(int(scroll_index)))
+        except OSError:
+            logger.warning(
+                "Could not record skeleton source marker: %s", skeleton_path
+            )
 
         # The chunk at the source scroll index is consumed by the skeleton:
         # drop any stale registration/dedup entry for it (D3).  Without
@@ -355,6 +379,12 @@ class HtmlMergerService:
             job.page_url_hash,
             job.total_size,
         )
+
+    @staticmethod
+    def _source_marker_path(skeleton_path: str) -> str:
+        return skeleton_path[: -len(".html")] + ".src" if skeleton_path.endswith(
+            ".html"
+        ) else skeleton_path + ".src"
 
     # ------------------------------------------------------------------
     # 4.3 – Chunk deduplication by content hash AND scrollIndex
@@ -389,7 +419,13 @@ class HtmlMergerService:
         job.last_activity = time.time()
 
     def replace_chunk(
-        self, job: AssemblyJob, content_hash: str, scroll_index: int, storage_path: str, size_delta: int
+        self,
+        job: AssemblyJob,
+        content_hash: str,
+        scroll_index: int,
+        storage_path: str,
+        size_delta: int = 0,
+        new_size: Optional[int] = None,
     ) -> None:
         """Replace the registration for a scroll index (same-index conflict, D4).
 
@@ -420,12 +456,21 @@ class HtmlMergerService:
             kept.append(storage_path)
         job.chunks = kept
 
+        if new_size is not None:
+            # Absolute form (idempotent): the delta is derived from what the
+            # job ALREADY has registered for this path. A job rebuilt from
+            # disk after the new file was written (restart recovery) holds
+            # the new size already, so the delta is 0 — the old
+            # ``size_delta`` form double-counted in that case.
+            size_delta = new_size - job.chunk_sizes.get(storage_path, 0)
+            job.chunk_sizes[storage_path] = new_size
+        else:
+            # Keep the size map in sync with the netted registration so a
+            # later skeleton regeneration recomputes total_size exactly (D3).
+            job.chunk_sizes[storage_path] = (
+                job.chunk_sizes.get(storage_path, 0) + size_delta
+            )
         job.total_size += size_delta
-        # Keep the size map in sync with the netted registration so a later
-        # skeleton regeneration recomputes total_size exactly (D3).
-        job.chunk_sizes[storage_path] = (
-            job.chunk_sizes.get(storage_path, 0) + size_delta
-        )
         job.last_activity = time.time()
 
     # ------------------------------------------------------------------
@@ -442,9 +487,10 @@ class HtmlMergerService:
         results: dict[str, MergeResult] = {}
 
         # In-memory jobs are authoritative for the pages they cover.
-        session_jobs = [
-            job for job in self._jobs.values() if job.session_id == session_id
-        ]
+        with self._lock:
+            session_jobs = [
+                job for job in self._jobs.values() if job.session_id == session_id
+            ]
         seen_keys = {
             self._job_key(job.session_id, job.page_url_hash)
             for job in session_jobs
@@ -504,6 +550,13 @@ class HtmlMergerService:
                     job.page_url_hash,
                     exc,
                 )
+
+        # Delete the skeleton-source marker next to the skeleton
+        if job.skeleton_path:
+            try:
+                os.remove(self._source_marker_path(job.skeleton_path))
+            except OSError:
+                pass
 
         # Delete skeleton file
         if job.skeleton_path and os.path.exists(job.skeleton_path):
@@ -1060,11 +1113,12 @@ class HtmlMergerService:
         results: dict[str, MergeResult] = {}
 
         # Find linked page jobs
-        linked_jobs = [
-            job
-            for job in self._jobs.values()
-            if job.session_id == session_id and job.page_type == "linked"
-        ]
+        with self._lock:
+            linked_jobs = [
+                job
+                for job in self._jobs.values()
+                if job.session_id == session_id and job.page_type == "linked"
+            ]
 
         if not linked_jobs:
             # Try loading from disk
@@ -1167,6 +1221,32 @@ class HtmlMergerService:
             chunk_dir=chunk_dir,
         )
 
+        # Find chunk files (sorted by scroll index from filename)
+        chunk_files: list[tuple[int, str]] = []
+        if os.path.isdir(chunk_dir):
+            for fname in os.listdir(chunk_dir):
+                fpath = os.path.join(chunk_dir, fname)
+                if os.path.isfile(fpath) and fname.endswith(".html"):
+                    try:
+                        scroll_idx = int(fname.replace(".html", ""))
+                        chunk_files.append((scroll_idx, fpath))
+                    except ValueError:
+                        # Non-numeric filename — include at end
+                        chunk_files.append((999999, fpath))
+
+        chunk_files.sort(key=lambda x: x[0])
+
+        # Skeleton source scroll index: the actual lowest persisted index
+        # (the extension protocol uses 0, but a page whose first screen was
+        # re-captured or uploaded out of order must not be assumed to
+        # start at 0). An explicit marker recorded by initialize_skeleton
+        # wins over the inference (see below).
+        lowest_index = next(
+            (idx for idx, _p in chunk_files if idx != 999999), 0
+        )
+        source_index = lowest_index
+        source_path = os.path.join(chunk_dir, f"{source_index}.html")
+
         # Find skeleton
         skeleton_path = os.path.join(
             self.storage_root, session_id, "skeletons", f"{page_url_hash}.html"
@@ -1179,7 +1259,15 @@ class HtmlMergerService:
             # The extension protocol always initializes the skeleton from
             # the scrollIndex-0 chunk (route-level initialize_skeleton with
             # scroll_index=body.scrollIndex on the genuinely first chunk).
-            job.skeleton_source_scroll_index = 0
+            marker = self._source_marker_path(skeleton_path)
+            if os.path.exists(marker):
+                try:
+                    with open(marker, "r") as f:
+                        source_index = int(f.read().strip())
+                    source_path = os.path.join(chunk_dir, f"{source_index}.html")
+                except (OSError, ValueError):
+                    pass
+            job.skeleton_source_scroll_index = source_index
             with open(skeleton_path, "r", encoding="utf-8") as f:
                 skeleton_html = f.read()
             job.total_size = len(skeleton_html.encode("utf-8"))
@@ -1189,7 +1277,7 @@ class HtmlMergerService:
             # in the skeleton document. If the 0.html chunk on disk IS
             # the skeleton source, mark it consumed so the merge below
             # does not emit the first screen a second time.
-            first_chunk_path = os.path.join(chunk_dir, "0.html")
+            first_chunk_path = source_path
             if os.path.exists(first_chunk_path):
                 with open(first_chunk_path, "r", encoding="utf-8") as f:
                     first_chunk_html = f.read()
@@ -1209,12 +1297,14 @@ class HtmlMergerService:
             # server restarts where in-memory jobs are lost and the
             # skeleton was never written because the upload route
             # previously didn't call initialize_skeleton().
-            first_chunk_path = os.path.join(chunk_dir, "0.html")
+            first_chunk_path = source_path
             if os.path.exists(first_chunk_path):
                 # Write the skeleton file from the first chunk
                 with open(first_chunk_path, "r", encoding="utf-8") as f:
                     first_chunk_html = f.read()
-                self.initialize_skeleton(job, first_chunk_html)
+                self.initialize_skeleton(
+                    job, first_chunk_html, scroll_index=source_index
+                )
                 skeleton_from_first_chunk = True
                 # The reconstructed skeleton consumes the scroll-0 chunk —
                 # record its dedup key so a caller that has just persisted
@@ -1223,28 +1313,13 @@ class HtmlMergerService:
                 # consumed instead of appending the first screen on top of
                 # the skeleton a second time.
                 job.chunk_dedup_keys.add(
-                    f"{self.compute_content_hash(first_chunk_html)}:0"
+                    f"{self.compute_content_hash(first_chunk_html)}:{source_index}"
                 )
                 logger.info(
                     "Reconstructed skeleton from first chunk: session=%s page=%s",
                     session_id, page_url_hash,
                 )
             # else: no first chunk either — job won't be initialized
-
-        # Find chunk files (sorted by scroll index from filename)
-        chunk_files: list[tuple[int, str]] = []
-        if os.path.isdir(chunk_dir):
-            for fname in os.listdir(chunk_dir):
-                fpath = os.path.join(chunk_dir, fname)
-                if os.path.isfile(fpath) and fname.endswith(".html"):
-                    try:
-                        scroll_idx = int(fname.replace(".html", ""))
-                        chunk_files.append((scroll_idx, fpath))
-                    except ValueError:
-                        # Non-numeric filename — include at end
-                        chunk_files.append((999999, fpath))
-
-        chunk_files.sort(key=lambda x: x[0])
 
         # Determine whether scrollIndex 0 was consumed by the skeleton:
         # either it was used to reconstruct the skeleton above, or an
@@ -1253,8 +1328,8 @@ class HtmlMergerService:
         skip_scroll_zero = skip_scroll_zero or skeleton_from_first_chunk
 
         for scroll_idx, fpath in chunk_files:
-            # Skip the first chunk if it was used as the skeleton
-            if skip_scroll_zero and scroll_idx == 0:
+            # Skip the source chunk if it was used as the skeleton
+            if skip_scroll_zero and scroll_idx == source_index:
                 continue
             size = os.path.getsize(fpath)
             # Compute hash for dedup tracking
@@ -1273,7 +1348,14 @@ class HtmlMergerService:
             # No skeleton — can't merge
             return None
 
-        self._jobs[key] = job
+        with self._lock:
+            # A concurrent rebuild (or an upload that created the job while
+            # this one read the disk) may have registered the page already:
+            # keep the registered job so there is exactly one per page.
+            existing = self._jobs.get(key)
+            if existing is not None:
+                return existing
+            self._jobs[key] = job
         return job
 
     # ------------------------------------------------------------------

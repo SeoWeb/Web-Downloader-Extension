@@ -583,7 +583,7 @@ class TestEventLoopResponsive:
                 health_check(db=AsyncMock()), timeout=5
             )
             assert health.status == "ok"
-            assert health.api_version == "v1"
+            assert health.model_dump() == {"status": "ok"}
 
             # The decompression is STILL pending (held in the thread).
             assert not upload_task.done()

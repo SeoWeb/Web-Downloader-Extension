@@ -26,6 +26,8 @@ from app.models.html_chunk import HtmlChunk, PageType
 from app.models.resource import Resource
 from app.models.session import Session, SessionStatus
 from app.services.quota import (
+    add_session_bytes,
+    get_session_counter_bytes,
     client_storage_quota_bytes,
     ensure_client_upload_quota,
     ensure_disk_capacity,
@@ -113,11 +115,13 @@ async def upload_html_chunk(
     Chunks are stored in subdirectories by pageUrl hash.
     """
     # Heavy-upload concurrency slot (server-public-launch-hardening
-    # 4.2, D7): held before any handler work so a request that cannot
-    # get a slot is shed with 503 server_busy before anything is read
-    # or persisted. HTML chunk uploads are always heavy (the parsed
-    # JSON body is the payload being persisted); the framework's
-    # pre-handler JSON parse is bounded by the D8 body ceilings.
+    # 4.2, D7): held before any HANDLER work, so a request that cannot get
+    # a slot is shed with 503 server_busy before anything is persisted.
+    # NOTE: this does NOT bound body parsing — FastAPI has already parsed
+    # (and holds) the JSON body by the time the handler runs. The parse
+    # itself is bounded one layer up by LargeBodyGateMiddleware
+    # (app/middleware/large_body_gate.py, max_concurrent_large_bodies) and
+    # the body ceilings in BodySizeLimitMiddleware.
     async with heavy_upload_slot():
         # Global disk guard (507) — see app/services/quota.py.
         ensure_disk_capacity()
@@ -278,8 +282,14 @@ async def upload_html_chunk(
             used_others = await get_client_usage_bytes(
                 db, client_id, exclude_session_id=session_id
             )
+            # This session's contribution is the larger of the measured
+            # resources+chunks and its counter (which also covers content
+            # texts and output).
+            session_counter = await get_session_counter_bytes(db, session_id)
             ensure_client_upload_quota(
-                int(used_others) + int(current_total), charged_size, quota_bytes,
+                int(used_others) + max(int(current_total), session_counter),
+                charged_size,
+                quota_bytes,
             )
 
         session_dir = os.path.join(settings.storage_root, session_id)
@@ -337,6 +347,10 @@ async def upload_html_chunk(
                     "api_version": "v1",
                 },
             )
+
+        # Quota counter: bill the chunk's NET growth (negative when a
+        # replacement shrinks the chunk) into sessions.total_size.
+        await add_session_bytes(db, session_id, charged_size)
 
         if not replace_mode:
             # Round 9 counter fix: every non-duplicate chunk increments the
@@ -405,7 +419,10 @@ async def upload_html_chunk(
         # replace_chunk — except when the replaced index IS the skeleton source
         # (D3), which REGENERATES the skeleton instead.
         from app.services.html_merger import html_merger_service
-        try:
+        def _register_with_merger() -> None:
+            # Runs in a worker thread: ensure_job may read + SHA-256 every
+            # persisted chunk after a restart, and initialize_skeleton
+            # writes the skeleton file — neither may block the event loop.
             # Server-runtime-reliability D5: rebuild the job from the
             # persisted skeleton/chunks when the in-memory state is missing
             # (e.g. after a restart), so this chunk is not mistaken for a
@@ -427,17 +444,24 @@ async def upload_html_chunk(
                     job, body.html, scroll_index=body.scrollIndex
                 )
             elif replace_mode:
+                # ABSOLUTE size, not a delta: a job rebuilt from disk by
+                # ensure_job above already read the NEW file (it was
+                # written before this point) and holds its size; the
+                # delta form double-counted in that restart-recovery case.
                 html_merger_service.replace_chunk(
                     job,
                     content_hash,
                     body.scrollIndex,
                     storage_path,
-                    size_delta=chunk_size - superseded_size,
+                    new_size=chunk_size,
                 )
             else:
                 # Skip duplicate chunks (same content hash + scroll index)
                 if not html_merger_service.is_duplicate_chunk(job, content_hash, body.scrollIndex):
                     html_merger_service.register_chunk(job, content_hash, body.scrollIndex, storage_path, chunk_size)
+
+        try:
+            await asyncio.to_thread(_register_with_merger)
         except Exception:
             # The chunk is committed and on disk; the in-memory job may be
             # inconsistent.  Drop the session's jobs so assembly reloads them

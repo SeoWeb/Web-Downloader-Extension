@@ -55,6 +55,34 @@ logger = logging.getLogger(__name__)
 TMP_SPOOL_MAX_AGE_HOURS = 1
 
 
+def _session_last_activity():
+    """SQL expression: a session's last activity timestamp.
+
+    Greatest of the session row's ``updated_at`` (touched by content / page
+    content uploads and status changes) and the newest resource / HTML chunk
+    ``uploaded_at`` — child-table activity is read instead of UPDATEing the
+    session row on every upload (deadlock prevention). Used by both the
+    stale-inactivity rule and the active-session lifetime rule.
+    """
+    return func.greatest(
+        Session.updated_at,
+        func.coalesce(
+            select(func.max(Resource.uploaded_at))
+            .where(Resource.session_id == Session.id)
+            .correlate(Session)
+            .scalar_subquery(),
+            Session.updated_at,
+        ),
+        func.coalesce(
+            select(func.max(HtmlChunk.uploaded_at))
+            .where(HtmlChunk.session_id == Session.id)
+            .correlate(Session)
+            .scalar_subquery(),
+            Session.updated_at,
+        ),
+    )
+
+
 class CleanupService:
     """Manages cleanup of expired sessions, stale sessions, and orphaned data."""
 
@@ -76,8 +104,12 @@ class CleanupService:
         self.cleanup_interval_hours = (
             cleanup_interval_hours or settings.cleanup_interval_hours
         )
+        # ``is None`` (not ``or``): an explicit 0 DISABLES the active-session
+        # lifetime rule and must not fall through to the configured default.
         self.max_active_session_age_hours = (
-            max_active_session_age_hours or settings.max_active_session_age_hours
+            settings.max_active_session_age_hours
+            if max_active_session_age_hours is None
+            else max_active_session_age_hours
         )
         self.disk_cleanup_threshold_pct = settings.disk_cleanup_threshold_pct
         self._background_task: asyncio.Task | None = None
@@ -301,27 +333,7 @@ class CleanupService:
             minutes=self.stale_timeout_minutes
         )
 
-        # Use a SQL-level comparison that accounts for child-table
-        # activity, so we never need to UPDATE the session row during
-        # uploads (deadlock prevention).  Both Resource and HtmlChunk
-        # use "uploaded_at" as their timestamp column.
-        last_activity = func.greatest(
-            Session.updated_at,
-            func.coalesce(
-                select(func.max(Resource.uploaded_at))
-                .where(Resource.session_id == Session.id)
-                .correlate(Session)
-                .scalar_subquery(),
-                Session.updated_at,
-            ),
-            func.coalesce(
-                select(func.max(HtmlChunk.uploaded_at))
-                .where(HtmlChunk.session_id == Session.id)
-                .correlate(Session)
-                .scalar_subquery(),
-                Session.updated_at,
-            ),
-        )
+        last_activity = _session_last_activity()
 
         stmt = select(Session).where(
             Session.status.in_([SessionStatus.SCRAPING, SessionStatus.UPLOADING]),
@@ -454,9 +466,10 @@ class CleanupService:
         receiving uploads never looks stale, so a trickle upload every few
         minutes could keep a session in an active status forever. This rule
         is **lifetime**-based: any session in ``scraping``/``uploading``
-        whose ``created_at`` is older than
-        ``max_active_session_age_hours`` is marked as failed regardless of
-        recent upload activity (server-storage-quotas › Maximum
+        whose LAST ACTIVITY (``updated_at`` / newest resource or HTML chunk
+        upload — not ``created_at``) is older than
+        ``max_active_session_age_hours`` is marked as failed. A value of 0
+        disables the rule (server-storage-quotas › Maximum
         active-session lifetime). Failed sessions then flow into the
         existing failed-session eviction passes.
 
@@ -466,13 +479,21 @@ class CleanupService:
         Returns:
             Number of sessions marked as failed.
         """
+        # 0 (or negative) disables the rule entirely.
+        if not self.max_active_session_age_hours or self.max_active_session_age_hours < 0:
+            return 0
+
         cutoff = datetime.now(timezone.utc) - timedelta(
             hours=self.max_active_session_age_hours
         )
 
+        # LAST ACTIVITY, not created_at: a long capture that is still
+        # actively uploading must not be killed mid-flight because it was
+        # created more than N hours ago; only a session with no activity
+        # for N hours is failed.
         stmt = select(Session).where(
             Session.status.in_([SessionStatus.SCRAPING, SessionStatus.UPLOADING]),
-            Session.created_at < cutoff,
+            _session_last_activity() < cutoff,
         )
         result = await db.execute(stmt)
         # Iterate the raw result (each row is a 1-element tuple holding the
@@ -493,7 +514,7 @@ class CleanupService:
         if count > 0:
             logger.info(
                 "Marked %d session(s) as failed: active lifetime exceeded "
-                "(> %d h since created_at)",
+                "(> %d h since last activity)",
                 count,
                 self.max_active_session_age_hours,
             )

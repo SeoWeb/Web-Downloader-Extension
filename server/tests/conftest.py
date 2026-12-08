@@ -37,6 +37,17 @@ async def sqlite_db(tmp_path):
     """Yield (engine, session_factory) backed by a per-test SQLite database."""
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
 
+    # MySQL's GREATEST() (used by the cleanup last-activity expression) has
+    # no SQLite builtin; scalar max() with NULL-propagation is equivalent.
+    from sqlalchemy import event
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _register_greatest(dbapi_conn, _record):
+        dbapi_conn.create_function(
+            "greatest", -1,
+            lambda *a: None if any(x is None for x in a) else max(a),
+        )
+
     from app.models import Base
 
     async with engine.begin() as conn:

@@ -181,8 +181,14 @@ class TestHealthStorageProbe:
 
         assert resp.status == "degraded"
         # The cause must not leak into the public response body.
-        assert resp.description is None
+        assert resp.model_dump() == {"status": "degraded"}
         assert "boom" not in resp.model_dump_json()
+        # The authenticated details payload carries a description.
+        from app.api.routes.health import _collect_health
+
+        details = await _collect_health(AsyncMock())
+        assert details.description == "Storage is not writable"
+        assert "boom" not in details.model_dump_json()
         # ... but it IS logged at WARNING.
         assert "Storage write probe failed" in caplog.text
         assert "boom" in caplog.text

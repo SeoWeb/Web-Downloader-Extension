@@ -26,6 +26,8 @@ from app.services import archive_client
 from app.services.assembly_manager import assembly_task_manager
 from app.services.path_safety import safe_rmtree
 from app.services.quota import (
+    add_session_bytes,
+    ensure_client_quota_for_bytes,
     client_storage_quota_bytes,
     ensure_client_creation_quota,
     ensure_disk_capacity,
@@ -991,21 +993,35 @@ async def upload_content(
             },
         )
 
-    # D2 commit-before-respond exemption: this endpoint performs NO database
-    # mutation — the file append below is the only state change, and it
-    # completes before the success response is constructed. There is no
-    # transaction whose commit could fail after the client sees the 200, so
-    # no explicit commit applies here (server-session-storage spec: content
-    # upload is the documented exempt endpoint).
-    #
+    # Per-client stored-byte quota (under the session row lock, before any
+    # byte is written): content text counts against the client like
+    # resources and HTML chunks do.
+    await ensure_client_quota_for_bytes(
+        db, session.client_id, session_id, content_size
+    )
+
     # D10 I/O hygiene: the append runs through aiofiles so a slow disk write
     # cannot stall the single event loop that serves every /status poll.
     os.makedirs(session_dir, exist_ok=True)
     async with aiofiles.open(content_path, "a", encoding="utf-8") as f:
         await f.write(body.text)
-    # Release the quota lock (no DB mutation is pending — this only ends
-    # the locking transaction before the response).
-    await db.commit()
+
+    # Bill the appended bytes to the quota counter and touch updated_at
+    # (activity marker for the stale / lifetime cleanup rules), then commit
+    # BEFORE responding (D2). The file append happened first; a failed
+    # commit yields a 5xx and the client's retry re-appends (content.txt is
+    # append-only, so the counter may under-count by one append at worst).
+    await add_session_bytes(db, session_id, content_size)
+    await db.execute(
+        sa_update(Session)
+        .where(Session.id == session_id)
+        .values(updated_at=datetime.now(timezone.utc))
+    )
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
 
     logger.info("Content uploaded for session: id=%s size=%d", session_id, len(body.text))
     return {
@@ -1140,6 +1156,12 @@ async def upload_page_content(
             },
         )
 
+    # Per-client stored-byte quota (net growth), under the session row lock
+    # and before any byte is written.
+    await ensure_client_quota_for_bytes(
+        db, session.client_id, session_id, charged_size
+    )
+
     # Replace-on-rewrite, atomic (same pattern as the HTML chunk storage):
     # write a temp file then os.replace it into place, so readers (the
     # assembler) never observe a missing or partially written page text.
@@ -1158,6 +1180,10 @@ async def upload_page_content(
         except OSError:
             pass
         raise
+
+    # Bill the net growth to the quota counter (same transaction as the
+    # timestamp touch below).
+    await add_session_bytes(db, session_id, charged_size)
 
     # Touch the session modification timestamp. This endpoint's only other
     # state change is the file write above, which completes before this

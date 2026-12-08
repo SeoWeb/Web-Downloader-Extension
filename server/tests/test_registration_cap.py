@@ -125,6 +125,7 @@ class TestDailyNetworkLimiterShape:
         composite = _network_sentinel(per_minute_capacity=1, daily_capacity=5)
 
         assert composite.is_allowed("203.0.113.9")[0] is True
+        composite.charge_daily("203.0.113.9")  # a new key was minted
         allowed, retry_after = composite.is_allowed("203.0.113.9")
         assert allowed is False
         assert retry_after > 0  # per-minute-scale, not hours-scale
@@ -143,6 +144,7 @@ class TestDailyNetworkLimiterShape:
         composite = _network_sentinel(per_minute_capacity=50, daily_capacity=1)
 
         assert composite.is_allowed("203.0.113.9")[0] is True
+        composite.charge_daily("203.0.113.9")
         allowed, retry_after = composite.is_allowed("203.0.113.9")
         assert allowed is False
         assert retry_after == pytest.approx(86400.0)  # 1 token at 1/86400 per s
@@ -191,10 +193,9 @@ class TestDailyCapRoute:
         assert 1 <= retry_after <= _retry_after_cap()
 
     @pytest.mark.asyncio
-    async def test_daily_cap_gates_non_fresh_outcomes_too(self, sqlite_db):
-        """The daily cap sits next to the per-minute burst as the FIRST
-        gate: proof-less re-registrations (409 outcomes) consume it too, so
-        the PoP gate cannot be probed 24h-round at network volume."""
+    async def test_non_fresh_outcomes_do_not_charge_daily_cap(self, sqlite_db):
+        """Re-auth outcomes (409/200/401) are free on shared NAT: only a
+        successful NEW key creation spends the daily network budget."""
         from app.api.routes.auth import RegisterRequest, register
 
         _engine, factory = sqlite_db
@@ -207,17 +208,24 @@ class TestDailyCapRoute:
 
         with pytest.MonkeyPatch.context() as mp:
             _patch_limiters(mp, sentinel)
-            # First attempt: dedup hit, no proof → 409 (daily token spent).
+            for _ in range(3):
+                async with factory() as db:
+                    with pytest.raises(HTTPException) as exc:
+                        await register(
+                            _make_request(),
+                            body=RegisterRequest(client_id="cap-inst"),
+                            db=db,
+                        )
+                assert exc.value.status_code == 409
+            # Budget untouched: a genuinely new key still succeeds ...
             async with factory() as db:
-                with pytest.raises(HTTPException) as first:
-                    await register(
-                        _make_request(),
-                        body=RegisterRequest(client_id="cap-inst"),
-                        db=db,
-                    )
-            assert first.value.status_code == 409
-
-            # Second attempt: daily budget exhausted → 429 before dedup.
+                fresh = await register(
+                    _make_request(),
+                    body=RegisterRequest(client_id="cap-new"),
+                    db=db,
+                )
+            assert fresh.api_key
+            # ... and now the daily budget is spent -> 429 before dedup.
             async with factory() as db:
                 with pytest.raises(HTTPException) as second:
                     await register(

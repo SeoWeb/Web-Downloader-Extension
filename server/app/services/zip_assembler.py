@@ -1023,6 +1023,19 @@ class ZipAssemblerService:
                 session.assembly_progress_pct = None
                 await db.flush()
 
+                # Per-client quota: the final ZIP / single-file output is
+                # stored bytes too — bill it to sessions.total_size (the
+                # session row delete/eviction releases it).
+                try:
+                    from app.services.quota import add_session_bytes
+                    output_bytes = os.path.getsize(output_path)
+                    await add_session_bytes(db, session_id, output_bytes)
+                except Exception:  # noqa: BLE001 - accounting must not fail assembly
+                    logger.warning(
+                        "Could not account assembled output for quota: %s",
+                        output_path, exc_info=True,
+                    )
+
                 logger.info(
                     "Assembly complete: session=%s output=%s",
                     session_id, output_path,

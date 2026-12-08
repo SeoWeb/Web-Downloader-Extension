@@ -43,7 +43,8 @@ from typing import NoReturn
 
 import psutil
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -138,7 +139,9 @@ def client_storage_quota_bytes(quota_mb) -> int:
 async def get_client_usage_bytes(
     db: AsyncSession, client_id: str, *, exclude_session_id: str | None = None
 ) -> int:
-    """SUM of ``sessions.total_size`` over the client's NON-expired sessions.
+    """SUM of ``sessions.total_size`` over the client's NON-expired sessions
+    (the counter covers resources, HTML chunks, content texts and the final
+    output — see :func:`add_session_bytes`).
 
     Expired sessions do not count (server-storage-quotas spec). Upload
     gates pass ``exclude_session_id`` for the session being written: that
@@ -155,6 +158,59 @@ async def get_client_usage_bytes(
     if exclude_session_id is not None:
         stmt = stmt.where(Session.id != exclude_session_id)
     return int((await db.execute(stmt)).scalar() or 0)
+
+
+async def add_session_bytes(db: AsyncSession, session_id: str, delta: int) -> None:
+    """Atomically add ``delta`` (may be negative) to ``sessions.total_size``.
+
+    ``total_size`` is the per-client quota counter: every persisted byte —
+    resources, HTML chunks (net growth on replace), content.txt appends,
+    per-page texts and the final ZIP / single-file output — is added here,
+    so :func:`get_client_usage_bytes` sees the client's real footprint. A
+    single Core UPDATE with a server-side expression (no ORM attribute
+    write, deadlock-fix style); clamped at 0 so a drift can never go
+    negative. Deleting/evicting the session row releases the bytes (the
+    SUM runs over live non-expired rows only).
+    """
+    if not delta:
+        return
+    new_total = Session.total_size + int(delta)
+    await db.execute(
+        sa_update(Session)
+        .where(Session.id == session_id)
+        .values(total_size=case((new_total < 0, 0), else_=new_total))
+    )
+
+
+async def get_session_counter_bytes(db: AsyncSession, session_id: str) -> int:
+    """Current ``sessions.total_size`` counter of one session (fresh read)."""
+    value = (
+        await db.execute(
+            select(Session.total_size)
+            .where(Session.id == session_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar()
+    return int(value or 0)
+
+
+async def ensure_client_quota_for_bytes(
+    db: AsyncSession, client_id: str, session_id: str, incoming_bytes: int
+) -> None:
+    """Quota gate for the small-payload routes (content / page content).
+
+    Must run under the session row lock. Projected usage = SUM(total_size)
+    over the client's OTHER non-expired sessions + this session's counter;
+    ``incoming_bytes`` is the net growth. No-op when the quota is disabled.
+    """
+    quota_bytes = client_storage_quota_bytes(settings.max_storage_per_client_mb)
+    if quota_bytes <= 0:
+        return
+    others = await get_client_usage_bytes(
+        db, client_id, exclude_session_id=session_id
+    )
+    mine = await get_session_counter_bytes(db, session_id)
+    ensure_client_upload_quota(int(others) + mine, incoming_bytes, quota_bytes)
 
 
 def raise_storage_quota_exceeded(used_bytes: int, quota_bytes: int) -> NoReturn:

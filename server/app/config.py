@@ -40,10 +40,10 @@ class Settings(BaseSettings):
     # in-flight upload), enforced at session creation and before each
     # upload is persisted. Refusals are 507 storage_quota_exceeded.
     max_storage_per_client_mb: int = 5120
-    # Maximum active-session lifetime in HOURS (D4): periodic cleanup marks
-    # scraping/uploading sessions older than this (by created_at) as failed
-    # regardless of recent upload activity, so a trickle upload can no
-    # longer keep a session alive forever.
+    # Maximum active-session idle lifetime in HOURS (D4): periodic cleanup
+    # marks scraping/uploading sessions whose LAST ACTIVITY (updated_at /
+    # newest resource or chunk upload) is older than this as failed. 0
+    # disables the rule.
     max_active_session_age_hours: int = 6
 
     # CORS
@@ -84,6 +84,9 @@ class Settings(BaseSettings):
 
     # API
     api_version: str = "v1"
+    # Interactive API docs (/docs, /redoc, /openapi.json). LOCAL DEVELOPMENT
+    # ONLY — secure by default (off); never enable in production.
+    docs_enabled: bool = False
 
     # Cloud archive (PagePocket)
     archive_service_addr: str = ""
@@ -116,9 +119,12 @@ class Settings(BaseSettings):
     # Max distinct registration attempts per extension instance id per day
     # and per client IP per day (burst == limit, refill spread over 24h).
     registration_per_instance_daily_limit: int = 10
-    # Daily registration cap per client network (D2): IPv4 full address /
+    # Daily cap on NEW key creations per client network: IPv4 full address /
     # IPv6 /64 prefix, per trailing 24h, on top of the per-minute limiter.
-    registration_per_ip_daily_limit: int = 20
+    # Only successful 201 registrations are charged (re-auth 200 / 409 / 401
+    # are free), and the default is generous because shared NAT (offices,
+    # schools, CGNAT) puts many legitimate users behind one IPv4.
+    registration_per_ip_daily_limit: int = 200
     # Upper bound for the Retry-After hint emitted on a registration 429
     # (D5): the raw refill estimate for the per-instance limiter is
     # hours-scale, which is useless operationally — the client caps its
@@ -145,13 +151,24 @@ class Settings(BaseSettings):
     # bodies). Multipart resource uploads stream to disk, so their cap is
     # generous; every other endpoint parses JSON fully in memory.
     max_upload_body_mb: int = 512
-    # Lowered 48 -> 20 (D8): with the 4 concurrency slots below the worst
-    # case in-memory JSON footprint stays well under the container limit.
-    max_json_body_mb: int = 20
+    # Kept at 48: the deployed extension (5.1.0.0) sends a whole page in a
+    # single request with no size guard (server-client.ts), so pages of
+    # 16-32 MB must still fit. Memory is bounded by the large-body ASGI
+    # gate (max_concurrent_large_bodies) and the heavy-upload semaphore,
+    # not by shrinking this cap.
+    max_json_body_mb: int = 48
     # Absolute ceiling for one HTML chunk regardless of the percentage
     # rule below (25% of a 1000 MB session was a 250 MB in-memory JSON
-    # string). Must stay below max_json_body_mb (JSON escaping overhead).
-    max_html_chunk_size_cap_mb: int = 16
+    # string). Must stay below max_json_body_mb (JSON escaping overhead);
+    # enforced at startup by _validate_body_caps.
+    max_html_chunk_size_cap_mb: int = 32
+    # Maximum simultaneous in-flight large request bodies on upload paths
+    # (ASGI-level gate, runs BEFORE FastAPI parses the body). A request is
+    # "large" when its Content-Length (or, if chunked, unknown length)
+    # exceeds large_body_threshold_mb. Excess requests get 503 server_busy.
+    max_concurrent_large_bodies: int = 4
+    large_body_threshold_mb: int = 1
+    large_body_wait_seconds: int = 10
 
     # Heavy-upload concurrency (D7): one process-wide semaphore bounds the
     # simultaneous gzip-resource / HTML-chunk / large-multipart uploads so
@@ -203,6 +220,17 @@ class Settings(BaseSettings):
                 f"than disk_reject_uploads_threshold_pct "
                 f"({self.disk_reject_uploads_threshold_pct}) when both "
                 f"guards are enabled (0 disables a guard)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_body_caps(self):
+        """The HTML chunk cap must stay below the JSON body cap."""
+        if self.max_html_chunk_size_cap_mb >= self.max_json_body_mb:
+            raise ValueError(
+                f"max_html_chunk_size_cap_mb ({self.max_html_chunk_size_cap_mb}) "
+                f"must be lower than max_json_body_mb ({self.max_json_body_mb}) "
+                f"(JSON escaping overhead)"
             )
         return self
 

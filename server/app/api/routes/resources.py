@@ -40,6 +40,7 @@ from app.models.session import Session, SessionStatus
 from app.services.path_safety import is_safe_relative_path, sanitize_archive_path
 from app.services.quota import (
     client_storage_quota_bytes,
+    get_session_counter_bytes,
     ensure_client_creation_quota,
     ensure_client_upload_quota,
     ensure_disk_capacity,
@@ -256,13 +257,15 @@ async def upload_resource(
     (only for text-based MIME types).
     """
     # Heavy-upload concurrency slot (server-public-launch-hardening
-    # 4.2, D7): held before ANY handler work — rate limiting included —
-    # so a shed request does nothing at all (nothing read, nothing
-    # persisted; the framework's pre-parse multipart spooling is bounded
-    # by the D10 temp-dir + max_upload_body_mb middleware). Heavy paths:
-    # gzip uploads (a bomb is tiny but its decompression is the expensive
-    # part) and multipart parts above Starlette's spool threshold (those
-    # are the ones spilled to disk). Tiny in-memory parts pass ungated.
+    # 4.2, D7): held before any handler work — rate limiting included — so
+    # a shed request persists nothing. This does NOT bound the multipart
+    # parse: FastAPI has already parsed the form (spooling parts above the
+    # 1 MB threshold to the D10 temp dir) before this handler runs; that
+    # stage is bounded one layer up by LargeBodyGateMiddleware
+    # (app/middleware/large_body_gate.py) and max_upload_body_mb. Heavy
+    # paths here: gzip uploads (decompression is the expensive part) and
+    # parts above Starlette's spool threshold. Tiny in-memory parts pass
+    # ungated.
     part_size = getattr(file, "size", None) or 0
     part_spilled = getattr(file, "_in_memory", True) is False
     heavy_upload = (
@@ -397,7 +400,11 @@ async def upload_resource(
             used_others = await get_client_usage_bytes(
                 db, client_id, exclude_session_id=session_id
             )
-            used_before_upload = int(used_others) + int(current_total)
+            # Session contribution = max(measured resources+chunks, counter):
+            # the counter also covers content texts and output.
+            used_before_upload = int(used_others) + max(
+                int(current_total), await get_session_counter_bytes(db, session_id)
+            )
             # Already at/above the quota: any further stored byte would cross
             # it — refuse here so nothing is created.
             ensure_client_creation_quota(used_before_upload, quota_bytes)
@@ -458,7 +465,7 @@ async def upload_resource(
             if x_content_gzipped:
                 # Streaming bounded decompression (4.1, D6): the compressed
                 # body is spooled to a temp file INSIDE the session directory
-                # (<session>/.incoming/<uuid>.gz) in 64 KB chunks — never
+                # (<session>/resources/.incoming-<uuid>.part) in 64 KB chunks — never
                 # buffered whole — still counted against inflate_cap
                 # (compressed data is never larger than its inflated form
                 # for a payload within budget). Decompression then runs in a
@@ -467,9 +474,13 @@ async def upload_resource(
                 # inflated piece written straight into the destination file
                 # with a running byte counter. Peak memory is
                 # O(64 KB × window), not O(payload).
-                incoming_dir = os.path.join(session_dir, ".incoming")
-                os.makedirs(incoming_dir, exist_ok=True)
-                gz_temp_path = os.path.join(incoming_dir, f"{uuid.uuid4().hex}.gz")
+                # The spool file lives in the (already created, never rmdir'd)
+                # resources directory under a per-upload unique name — no
+                # shared scratch directory that a concurrent upload's cleanup
+                # could remove from under us.
+                gz_temp_path = os.path.join(
+                    resources_dir, f".incoming-{uuid.uuid4().hex}.part"
+                )
                 try:
                     received = 0
                     async with aiofiles.open(gz_temp_path, "wb") as gz_out:
@@ -524,15 +535,14 @@ async def upload_resource(
                 finally:
                     # Unlink the spooled compressed temp on EVERY path
                     # (success, compressed/inflated cap abort, malformed
-                    # stream, unexpected exception) and drop the .incoming
-                    # directory when this request emptied it. The possibly
+                    # stream, unexpected exception). The possibly
                     # partial inflated destination file is removed by the
                     # outer cleanup handler on failure (idempotent).
+                    # Only THIS upload's own temp file is removed; no shared
+                    # directory is rmdir'd (the old shared <session>/.incoming
+                    # rmdir raced with concurrent gzip uploads: FileNotFoundError
+                    # between another upload's makedirs and its open()).
                     await _discard_file(gz_temp_path)
-                    try:
-                        os.rmdir(incoming_dir)
-                    except OSError:
-                        pass
 
                 # Authoritative session-size double check (kept from the previous
                 # behavior; the inflate cap already bounds this in practice).
@@ -684,7 +694,8 @@ async def upload_resource(
                     db, client_id, exclude_session_id=session_id
                 )
                 ensure_client_upload_quota(
-                    int(locked_used_others) + locked_total,
+                    int(locked_used_others)
+                    + max(locked_total, await get_session_counter_bytes(db, session_id)),
                     original_size,
                     quota_bytes,
                 )

@@ -1,6 +1,6 @@
 ## 1. Configuration and defaults
 
-- [x] 1.1 Add settings to `server/app/config.py`: `max_storage_per_client_mb=5120`, `registration_per_ip_daily_limit=20`, `disk_soft_limit_new_sessions_pct=85`, `max_active_session_age_hours=6`, `max_concurrent_heavy_uploads=4`, `heavy_upload_wait_seconds=10`; lower `max_json_body_mb` to 20 and `max_html_chunk_size_cap_mb` to 16; lower `orphaned_api_key_age_days` to 7
+- [x] 1.1 Add settings to `server/app/config.py`: `max_storage_per_client_mb=5120`, `registration_per_ip_daily_limit=20`, `disk_soft_limit_new_sessions_pct=85`, `max_active_session_age_hours=6`, `max_concurrent_heavy_uploads=4`, `heavy_upload_wait_seconds=10`; lower `max_json_body_mb` to 20 and `max_html_chunk_size_cap_mb` to 16 (SUPERSEDED: reverted to 48/32, see 6.1); lower `orphaned_api_key_age_days` to 7
 - [x] 1.2 Remove the `root:password` default from `mysql_connection_string` (required field) and add a startup check that fails with a clear message when unset; update tests/fixtures that relied on the default
 - [x] 1.3 Validate at startup that `disk_soft_limit_new_sessions_pct < disk_reject_uploads_threshold_pct` when both are > 0
 - [x] 1.4 Update `server/.env.example`: placeholder DSN credentials, `CORS_ALLOWED_ORIGINS=[]` with a comment pointing to `CORS_EXTENSION_ORIGIN_REGEX`, document all new settings (leave `TRUST_PROXY` to `harden-login-security`)
@@ -36,8 +36,9 @@
 
 ## 6. Verification
 
-- [x] 6.1 Measure the largest HTML chunk the extension produces (adaptive chunker in `src/utils/AdaptiveMemoryManager.ts`) and confirm it is under the new 16 MB cap; adjust defaults if not
+- [ ] 6.1 (REOPENED, corrected by pagepocket-edge-and-share-fixes follow-up) Measure the largest HTML chunk the extension produces (adaptive chunker in `src/utils/AdaptiveMemoryManager.ts`) and confirm it is under the new 16 MB cap; adjust defaults if not
   - Verdict: **not under the cap — unbounded.** `CHUNK_SIZE_LIMIT` (5 MB) is dead code for chunking; the scroll path sends the full serialized DOM (`src/client/fn.ts:141` → `src/background/server-client.ts:601`) with no size guard, and the linked-page path never splits a single large element. No default constant can fix this; the extension needs an upload-path enforcement guard (~14 MB cap with splitting). **Follow-up change required (extension-side, out of scope here).**
+  - Correction: this task was ticked incorrectly. The measurement showed the cap could NOT be lowered safely, yet task 1.1 lowered it anyway, so deployed extension 5.1.0.0 pages of 16-32 MB got 413 (non-retryable). Defaults restored to `max_json_body_mb=48` / `max_html_chunk_size_cap_mb=32` (`server/app/config.py`), with `_validate_body_caps` keeping chunk cap < body cap; memory is bounded by the ASGI large-body gate + heavy-upload semaphore instead. Task 1.1's "lower ... to 20 / 16" is superseded. Stays unticked until the extension enforces a client-side size guard.
 - [x] 6.2 Tests: per-client quota (session creation + upload refusal, expired excluded), soft limit (creation refused, in-flight upload allowed), IPv6 /64 bucketing, no-client_id budget, daily registration cap
 - [x] 6.3 Tests: eviction order (over-quota first, then nearest expiry; heavy in-quota client not evicted first), active-lifetime expiry, tmp spool cleanup
 - [x] 6.4 Tests: streaming gzip (correct output, bomb aborted with no leftovers, malformed → 400, tracemalloc peak bound), semaphore 503 on timeout

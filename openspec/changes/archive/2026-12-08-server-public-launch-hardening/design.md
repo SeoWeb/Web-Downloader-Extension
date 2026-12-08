@@ -78,7 +78,7 @@ _Why_: with D1 bounding each client, being "largest" no longer signals abuse. Ne
 
 ### D8: Smaller JSON / chunk ceilings
 
-- `max_json_body_mb` goes from 48 to 20 and `max_html_chunk_size_cap_mb` from 32 to 16. The `content_hash` and `chunk_size` paths reuse a single `encode()` result.
+- (SUPERSEDED: reverted to 48/32, see tasks 6.1.) `max_json_body_mb` goes from 48 to 20 and `max_html_chunk_size_cap_mb` from 32 to 16. The `content_hash` and `chunk_size` paths reuse a single `encode()` result.
 - Worst case is then 4 × ~3 × 20 MB ≈ 240 MB, well under the 2 GB container limit.
 
 ### D9: OOM → restart, not hang

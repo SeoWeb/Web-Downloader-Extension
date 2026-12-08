@@ -68,6 +68,9 @@ def _session(
         total_size=total_size,
         expires_at=expires_at or (now + timedelta(days=7)),
         created_at=created_at or now,
+        # Lifetime rule keys on LAST ACTIVITY: an old session with no later
+        # activity has an equally old updated_at.
+        updated_at=created_at or now,
     )
 
 
@@ -139,22 +142,21 @@ class TestActiveSessionLifetime:
     async def test_trickle_kept_session_is_failed_by_lifetime_rule(
         self, sqlite_db, tmp_path
     ):
-        """A session created 7 h ago that received an upload 10 min ago is
-        marked failed by the lifetime rule — recent upload activity does
-        not save it (spec: Trickle-kept session expires)."""
+        """Lifetime keys on LAST ACTIVITY (not created_at): a session created
+        7 h ago with an upload 10 min ago survives; one whose last
+        activity (including its newest resource) is > 6 h old is failed."""
         _engine, factory = sqlite_db
         now = datetime.now(UTC)
-        session_id = _sid()
+        busy, idle = _sid(), _sid()
         await _seed_db(
             factory,
             _client("c1"),
-            _session(
-                session_id,
-                "c1",
-                status=SessionStatus.UPLOADING,
-                created_at=now - timedelta(hours=7),
-            ),
-            _resource(session_id, "a" * 64, now - timedelta(minutes=10)),
+            _session(busy, "c1", status=SessionStatus.UPLOADING,
+                     created_at=now - timedelta(hours=7)),
+            _resource(busy, "a" * 64, now - timedelta(minutes=10)),
+            _session(idle, "c1", status=SessionStatus.UPLOADING,
+                     created_at=now - timedelta(hours=7)),
+            _resource(idle, "b" * 64, now - timedelta(hours=7)),
         )
 
         svc = CleanupService(storage_root=str(tmp_path))
@@ -164,10 +166,11 @@ class TestActiveSessionLifetime:
 
         assert count == 1
         remaining = await _remaining(factory)
-        assert remaining[session_id] == SessionStatus.FAILED
+        assert remaining[idle] == SessionStatus.FAILED
+        assert remaining[busy] == SessionStatus.UPLOADING
         async with factory() as db:
             row = (await db.execute(
-                select(Session).where(Session.id == session_id)
+                select(Session).where(Session.id == idle)
             )).scalar_one()
         assert row.error_message == "active session lifetime exceeded"
 
@@ -275,7 +278,7 @@ class TestActiveSessionLifetime:
                 status=SessionStatus.SCRAPING,
                 created_at=now - timedelta(hours=7),
             ),
-            _resource(session_id, "b" * 64, now - timedelta(minutes=10)),
+            _resource(session_id, "b" * 64, now - timedelta(hours=7)),
         )
 
         svc = CleanupService(storage_root=str(tmp_path))
@@ -321,7 +324,7 @@ class TestActiveSessionLifetime:
                 status=SessionStatus.UPLOADING,
                 created_at=now - timedelta(hours=7),
             ),
-            _resource(session_id, "c" * 64, now - timedelta(minutes=10)),
+            _resource(session_id, "c" * 64, now - timedelta(hours=7)),
         )
 
         svc = CleanupService(storage_root=str(tmp_path))

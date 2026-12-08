@@ -37,7 +37,7 @@ The server SHALL bound the number of memory- or disk-heavy upload requests proce
 
 ### Requirement: Bounded JSON upload bodies
 
-The server SHALL keep the in-memory size of JSON upload bodies small. `max_json_body_mb` MUST default to at most 20. `max_html_chunk_size_cap_mb` MUST default to at most 16. The HTML chunk handler MUST encode the chunk to bytes at most once per request, reusing the result for size accounting and content hashing.
+The server SHALL keep the in-memory size of JSON upload bodies small. `max_json_body_mb` and `max_html_chunk_size_cap_mb` MUST be bounded (SUPERSEDED: defaults are 48 and 32 so the deployed extension's unsplit pages still upload; the chunk cap MUST stay below the body cap, and concurrency is bounded by the large-body gate and heavy-upload semaphore). The HTML chunk handler MUST encode the chunk to bytes at most once per request, reusing the result for size accounting and content hashing.
 
 #### Scenario: Oversized JSON body rejected before parsing
 

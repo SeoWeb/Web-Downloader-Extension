@@ -37,6 +37,15 @@ class TokenBucket:
             return True
         return False
 
+    def peek(self, tokens: int = 1) -> bool:
+        """Refill, then report whether ``tokens`` are available WITHOUT
+        consuming them."""
+        now = time.monotonic()
+        elapsed = now - self.last_refill
+        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
+        self.last_refill = now
+        return self.tokens >= tokens
+
     def retry_after_seconds(self) -> float:
         """Estimate seconds until one token is available."""
         if self.tokens >= 1:
@@ -90,6 +99,20 @@ class RateLimiter:
         allowed = bucket.consume(tokens)
         retry_after = 0.0 if allowed else bucket.retry_after_seconds()
         return allowed, retry_after
+
+    def peek(self, key: str, tokens: int = 1) -> tuple[bool, float]:
+        """Like ``is_allowed`` but never consumes budget (and never creates
+        a bucket for an unseen key)."""
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            return True, 0.0
+        allowed = bucket.peek(tokens)
+        return allowed, (0.0 if allowed else bucket.retry_after_seconds())
+
+    def charge(self, key: str, tokens: int = 1) -> None:
+        """Consume ``tokens`` for ``key`` (best effort; a bucket that is
+        already empty simply stays empty)."""
+        self._buckets[key].consume(tokens)
 
     def cleanup_if_needed(self) -> int:
         """Remove buckets that have been idle longer than ``_BUCKET_MAX_AGE``.
@@ -148,14 +171,15 @@ def ip_network_key(ip: str) -> str:
 
 
 class RegistrationIpLimiter:
-    """Registration gate combining the per-minute burst and the daily
-    per-network cap (D2) under one ``is_allowed()``.
+    """Registration gate: per-minute burst (charged on every outcome, so the
+    proof gate cannot be probed at volume) plus a daily per-network cap that
+    is only CHECKED at the gate and CHARGED by ``charge_daily()`` when a
+    brand-new key is actually minted.
 
-    Both windows key on the same normalized network key (``ip_network_key``):
-    the per-minute burst is consulted first, then the daily cap. A request
-    denied by one window never consumes the other's budget (a token bucket
-    only charges requests it allows), so a burst-exhausted caller cannot
-    drain its daily allowance with rejected requests.
+    Re-auth / unlock outcomes (200 / 409 / 401) are routine on shared NAT —
+    the extension re-registers after every browser restart — so they must
+    not drain the daily budget; only successful new key creations (the
+    resource an attacker would farm) count against it.
     """
 
     def __init__(self, per_minute: RateLimiter, daily: RateLimiter):
@@ -163,18 +187,24 @@ class RegistrationIpLimiter:
         self.daily = daily
 
     def is_allowed(self, key: str, tokens: int = 1) -> tuple[bool, float]:
-        allowed, retry_after = self.per_minute.is_allowed(key, tokens)
+        # Check the daily cap first WITHOUT consuming, so a request denied
+        # by the daily window does not burn burst budget either.
+        allowed, retry_after = self.daily.peek(key, tokens)
         if not allowed:
             return False, retry_after
-        allowed, retry_after = self.daily.is_allowed(key, tokens)
+        allowed, retry_after = self.per_minute.is_allowed(key, tokens)
         if not allowed:
             return False, retry_after
         return True, 0.0
 
+    def charge_daily(self, key: str, tokens: int = 1) -> None:
+        """Charge the daily network budget for one new key creation."""
+        self.daily.charge(key, tokens)
+
 
 # Pre-configured rate limiters
 # Daily per-network registration cap (D2): at most
-# ``registration_per_ip_daily_limit`` registration attempts per client
+# ``registration_per_ip_daily_limit`` NEW KEY CREATIONS per client
 # network (IPv4 full address / IPv6 /64 prefix) per trailing 24h, on top
 # of the 5/min burst below. Burst == limit; the refill rate spreads the
 # budget over 24 hours so a persistent network gets roughly N fresh
@@ -188,7 +218,7 @@ registration_network_limiter = RateLimiter(
 # Registration: 5 requests/minute per IP = 5/60 per second, burst of 5 —
 # combined with the daily per-network cap above under a single is_allowed()
 # (D2: the daily cap sits next to the burst limiter as a sibling gate on
-# every /register outcome).
+# every /register outcome; the daily cap is charged on 201 only).
 registration_limiter = RegistrationIpLimiter(
     per_minute=RateLimiter(rate=5 / 60, capacity=5),
     daily=registration_network_limiter,

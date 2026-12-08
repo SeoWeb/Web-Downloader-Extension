@@ -1,5 +1,6 @@
 """Auth routes: client registration and API key management."""
 
+import ipaddress
 import logging
 import math
 import secrets
@@ -85,6 +86,18 @@ def retry_after_headers(retry_after: float) -> dict[str, str]:
     return {"Retry-After": str(max(1, capped))}
 
 
+def _is_proxy_like_peer(host: str) -> bool:
+    """True for loopback / private / link-local peers — what a reverse
+    proxy or docker bridge looks like to the app."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_private or addr.is_loopback or addr.is_link_local
+
+
 def warn_untrusted_forwarded_header(request: Request) -> None:
     """Warn (rate-limited to once per 5 min) when a request carries
     ``X-Forwarded-For`` while ``TRUST_PROXY`` is disabled (D6).
@@ -92,22 +105,29 @@ def warn_untrusted_forwarded_header(request: Request) -> None:
     That combination is the signature of proxy-in-front-but-untrusted:
     limiter keys fall back to the peer address, so every registrant behind
     the proxy shares the proxy's single per-IP registration bucket. There
-    is no startup-time detector (the loopback bind is mapped at the host
-    level), so this runtime signal is the honest one.
+    is no startup-time detector for the peer address (it is only known per
+    request), so this runtime signal — logged at ERROR, also for a bare
+    private/loopback peer without the header — is the earliest honest one.
+    The daily-cap key collapse is bounded: only new-key creations are
+    charged, but a collapsed key still shares one 5/min burst.
     """
     global _untrusted_proxy_warned_at
     if settings.trust_proxy:
         return
-    if not request.headers.get("x-forwarded-for"):
+    peer_host = request.client.host if request.client else ""
+    if not request.headers.get("x-forwarded-for") and not _is_proxy_like_peer(
+        peer_host
+    ):
         return
     now = time.monotonic()
     if now - _untrusted_proxy_warned_at < _UNTRUSTED_PROXY_WARN_INTERVAL_SECONDS:
         return
     _untrusted_proxy_warned_at = now
     peer = request.client.host if request.client else "unknown"
-    logger.warning(
-        "TRUST_PROXY is disabled but a request carries X-Forwarded-For "
-        "(peer=%s): a reverse proxy is in front yet untrusted, so "
+    logger.error(
+        "TRUST_PROXY is disabled but the request peer looks like a reverse "
+        "proxy (private/loopback peer or X-Forwarded-For present; peer=%s): "
+        "a reverse proxy is in front yet untrusted, so "
         "rate-limiter keys fall back to the peer address — every client "
         "shares the proxy's single per-IP registration bucket (5/min) and "
         "registrations 429 together. Set TRUST_PROXY=true behind nginx.",
@@ -207,8 +227,9 @@ async def register(
     """
     # Rate limiting by client IP (proxy-aware per TRUST_PROXY, 7.8) —
     # deliberately the FIRST gate (D2 ordering): every outcome below —
-    # fresh 201, re-unlock 200, 409, 401 — consumes this bucket, so the
-    # proof gate cannot be probed at unbounded volume.
+    # fresh 201, re-unlock 200, 409, 401 — consumes the per-minute burst,
+    # so the proof gate cannot be probed at unbounded volume. The DAILY
+    # network cap is charged only on a successful new key creation.
     # Malformed identifiers are rejected before ANY limiter bucket or DB
     # query is touched for them (fix-key-leak-and-key-replay D3).
     if body is not None:
@@ -221,10 +242,8 @@ async def register(
     # "unknown" peer fallback) pass through unchanged.
     network_key = ip_network_key(client_ip)
     warn_untrusted_forwarded_header(request)
-    # Per-minute burst + daily per-network cap (D2), enforced by one call —
-    # deliberately the FIRST gate (D2 ordering): every outcome below —
-    # fresh 201, re-unlock 200, 409, 401 — consumes this bucket, so the
-    # proof gate cannot be probed at unbounded volume.
+    # Per-minute burst (charged on every outcome) + daily per-network cap
+    # (checked here, charged only when a new key is minted, below).
     allowed, retry_after = registration_limiter.is_allowed(network_key)
     if not allowed:
         raise HTTPException(
@@ -360,6 +379,12 @@ async def register(
     # injected FastAPI Response defaults to 200 and would override it.
     if response is not None:
         response.status_code = status.HTTP_201_CREATED
+
+    # Only a successful NEW key creation spends the daily network budget
+    # (re-auth / 409 / 401 outcomes are free on shared NAT).
+    charge = getattr(registration_limiter, "charge_daily", None)
+    if charge is not None:
+        charge(network_key)
 
     logger.info("Registered new client: id=%s", client.id)
     return RegisterResponse(
