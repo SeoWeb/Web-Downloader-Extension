@@ -179,5 +179,70 @@ class TestShareFileHeaders(unittest.TestCase):
         self.assertEqual(cm.exception.status_code, 429)
 
 
+def _nav_request(**headers):
+    req = _request()
+    req.headers = headers
+    return req
+
+
+class TestMissingFileResponses(unittest.TestCase):
+    """A missing archived file is a FLAT JSON 404 for subresources and a
+    friendly HTML page for navigations (clicked link in the viewer iframe)."""
+
+    def setUp(self):
+        self.stub = MagicMock()
+        self.stub.GetArchiveFile.side_effect = _FakeRpcError(grpc.StatusCode.NOT_FOUND)
+        p = patch.object(archive_routes, "archive_stub", return_value=self.stub)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _get(self, request):
+        return asyncio.run(archive_routes.get_page_file(request, "p1", "pages/x.html"))
+
+    def test_subresource_gets_flat_json(self):
+        import json
+        resp = self._get(_nav_request(**{"sec-fetch-dest": "image"}))
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(
+            json.loads(resp.body), {"detail": "File not found", "api_version": "v1"},
+        )
+        self.assertEqual(resp.headers["content-security-policy"], SANDBOX_CSP)
+
+    def test_iframe_navigation_gets_html_page(self):
+        resp = self._get(_nav_request(**{"sec-fetch-dest": "iframe"}))
+        self.assertEqual(resp.status_code, 404)
+        self.assertTrue(resp.headers["content-type"].startswith("text/html"))
+        self.assertIn(b"not saved", resp.body)
+        self.assertNotIn(b"{", resp.body.split(b"<style>")[0])
+        self.assertEqual(resp.headers["content-security-policy"], SANDBOX_CSP)
+        self.assertNotIn("allow-same-origin", resp.headers["content-security-policy"])
+        self.assertEqual(resp.headers["cache-control"], "no-store")
+
+    def test_accept_html_without_fetch_metadata_is_navigation(self):
+        resp = self._get(_nav_request(accept="text/html,application/xhtml+xml"))
+        self.assertTrue(resp.headers["content-type"].startswith("text/html"))
+
+    def test_non_404_errors_still_raise(self):
+        self.stub.GetArchiveFile.side_effect = _FakeRpcError(
+            grpc.StatusCode.DEADLINE_EXCEEDED,
+        )
+        with self.assertRaises(HTTPException) as cm:
+            self._get(_nav_request())
+        self.assertEqual(cm.exception.status_code, 503)
+
+    def test_share_missing_file_is_friendly_too(self):
+        share_stub = MagicMock()
+        share_stub.ValidateToken.return_value = share_pb2.ValidateShareResponse(
+            valid=True, page_id="p1", owner_user_id="u1",
+        )
+        with patch.object(share_routes, "share_stub", return_value=share_stub), \
+                patch.object(share_routes, "archive_stub", return_value=self.stub):
+            resp = asyncio.run(share_routes.get_share_file(
+                "tok", "pages/x.html", _nav_request(**{"sec-fetch-dest": "iframe"}),
+            ))
+        self.assertEqual(resp.status_code, 404)
+        self.assertTrue(resp.headers["content-type"].startswith("text/html"))
+
+
 if __name__ == "__main__":
     unittest.main()

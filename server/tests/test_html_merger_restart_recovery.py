@@ -430,3 +430,21 @@ async def test_route_upload_after_restart_rebuilds_job_from_disk(restart_env):
         assert result.html.count(marker) == 1
         positions.append(result.html.index(marker))
     assert positions == sorted(positions), "scroll order must be preserved"
+
+
+def test_first_linked_chunk_keeps_page_url_through_disk_rebuild():
+    """The upload route persists the chunk file BEFORE ensure_job, so the
+    first chunk of every page is rebuilt from disk. The page URL (only known
+    to the request) must survive it, else linked pages are stored under hash
+    filenames and no link to them is ever rewritten."""
+    storage = make_test_dir()
+    url = "https://example.com/about"
+    page_hash = hashlib.sha256(url.encode()).hexdigest()[:16]
+    service = HtmlMergerService(storage_root=storage)
+    upload_chunk_via_service(service, "sess-url", "main", screen_doc(0), 0)
+    upload_chunk_via_service(
+        service, "sess-url", page_hash, screen_doc(0), 0,
+        page_type="linked", page_url=url,
+    )
+    results = service.merge_session("sess-url")
+    assert results[page_hash].page_url == url

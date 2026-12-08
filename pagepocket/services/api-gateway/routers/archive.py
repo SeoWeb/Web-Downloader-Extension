@@ -17,7 +17,7 @@ import archive_pb2
 from asset_tokens import strip_asset_token_segment
 from grpc_clients import archive_stub
 from ingest_pool import run_ingest
-from serving import content_type_for_path, sandbox_headers
+from serving import content_type_for_path, file_not_found_response, sandbox_headers
 from validation import (
     PayloadTooLarge,
     content_length_exceeds,
@@ -378,7 +378,21 @@ async def ingest_page(
 
 @router.get("/pages/{page_id}/f/{file_path:path}")
 async def get_page_file(request: Request, page_id: str, file_path: str):
-    """Authenticated endpoint - serve an archived file for a page."""
+    """Authenticated endpoint - serve an archived file for a page.
+
+    A missing file is answered with a flat JSON 404 (subresources/API) or a
+    friendly static HTML page (navigations) — never the nested
+    ``{"detail": {"detail": ...}}`` body the generic gRPC handler produces.
+    """
+    try:
+        return await _serve_page_file(request, page_id, file_path)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return file_not_found_response(request)
+        raise
+
+
+async def _serve_page_file(request: Request, page_id: str, file_path: str):
     # Fix E: asset-token-authenticated requests carry the credential INSIDE
     # file_path (`at/{token}/{real-path}`) — strip that leading segment so
     # BOTH the primary fetch and the assets/ fallback retry below see the

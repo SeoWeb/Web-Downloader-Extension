@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "..
 import archive_pb2
 import share_pb2
 from grpc_clients import archive_stub, share_stub
-from serving import content_type_for_path, sandbox_headers
+from serving import content_type_for_path, file_not_found_response, sandbox_headers
 
 from routers import handle_grpc_error, require_field
 
@@ -220,8 +220,12 @@ async def get_share_images(token: str):
 
 
 @router.get("/public/{token}/f/{file_path:path}")
-async def get_share_file(token: str, file_path: str):
-    """Public endpoint - serve an archived file for a share token."""
+async def get_share_file(token: str, file_path: str, request: Request = None):
+    """Public endpoint - serve an archived file for a share token.
+
+    A file missing from the archive answers with ``file_not_found_response``
+    (flat JSON, or a friendly HTML page for navigations).
+    """
     try:
         resp = await run_in_threadpool(
             share_stub().ValidateToken,
@@ -256,10 +260,12 @@ async def get_share_file(token: str, file_path: str):
             if e.code() != grpc.StatusCode.NOT_FOUND:
                 handle_grpc_error(e)
             if file_path.startswith("assets/"):
-                handle_grpc_error(e)
+                return file_not_found_response(request)
             try:
                 file_resp = await _fetch(f"assets/{file_path}")
             except grpc.RpcError as e2:
+                if e2.code() == grpc.StatusCode.NOT_FOUND:
+                    return file_not_found_response(request)
                 handle_grpc_error(e2)
 
         content_type = file_resp.content_type

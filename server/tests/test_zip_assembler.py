@@ -3001,6 +3001,9 @@ class _PipelineResult:
     def scalar_one_or_none(self):
         return self._value
 
+    def all(self):  # html_chunks URL backfill: no persisted rows in the double
+        return []
+
 
 class _PipelineDB:
     """Minimal async DB double: _get_session resolves to ``session``."""
@@ -3442,3 +3445,33 @@ class TestMultipageTextOnlyDirect:
             assert set(zf.namelist()) == {
                 "index.txt", "pages/about.txt", "pages/about-c3d4.txt",
             }
+
+
+class TestBackfillLinkedPageUrls:
+    """A linked page whose merge result lost its URL (job rebuilt from disk)
+    gets it back from the persisted html_chunks rows, so it is named by slug
+    and links to it are rewritten."""
+
+    def test_fills_missing_url_only(self):
+        import asyncio
+
+        from app.services.html_merger import MergeResult
+        from app.services.zip_assembler import ZipAssemblerService as ZipAssembler
+
+        class _Rows:
+            def all(self):
+                return [("h1", "https://x.com/about"), ("h2", "https://x.com/other")]
+
+        class _DB:
+            async def execute(self, _stmt):
+                return _Rows()
+
+        results = {
+            "main": MergeResult(success=True, html="<html/>"),
+            "h1": MergeResult(success=True, html="<html/>"),
+            "h2": MergeResult(success=True, html="<html/>", page_url="https://x.com/keep"),
+        }
+        asyncio.run(ZipAssembler._backfill_linked_page_urls(_DB(), "s", results))
+        assert results["h1"].page_url == "https://x.com/about"
+        assert results["h2"].page_url == "https://x.com/keep"
+        assert results["main"].page_url is None

@@ -52,3 +52,70 @@ def sandbox_headers(content_type: str) -> dict[str, str]:
     if headers["Content-Type"].split(";", 1)[0].strip().lower() == "text/html":
         headers["Referrer-Policy"] = "no-referrer"
     return headers
+
+
+# ---------------------------------------------------------------------------
+# Missing-file responses
+# ---------------------------------------------------------------------------
+
+_NAVIGATION_DESTS = {"document", "iframe", "frame", "embed", "object"}
+
+NOT_CAPTURED_HTML = (
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>Page not saved</title>"
+    "<style>body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;"
+    "display:flex;align-items:center;justify-content:center;background:#f6f7f9;"
+    "color:#1f2933}main{max-width:28rem;padding:2rem;text-align:center}"
+    "h1{font-size:1.25rem;margin:0 0 .75rem}p{margin:0;color:#52606d;"
+    "line-height:1.5}</style></head><body><main>"
+    "<h1>This page was not saved in the archive</h1>"
+    "<p>The link points to a page that was not captured when this site was "
+    "downloaded. Go back to continue browsing the archived pages.</p>"
+    "</main></body></html>"
+)
+
+
+def is_navigation_request(headers) -> bool:
+    """True when the request is a browser document/frame navigation.
+
+    ``Sec-Fetch-Dest`` is authoritative when present (every modern browser
+    sends it); older clients fall back to an ``Accept`` that prefers HTML.
+    Subresource loads (img/script/style/font/fetch) never match.
+    """
+    dest = (headers.get("sec-fetch-dest") or "").strip().lower()
+    if dest:
+        return dest in _NAVIGATION_DESTS
+    return "text/html" in (headers.get("accept") or "").lower()
+
+
+def file_not_found_response(request=None):
+    """404 for a missing archived file, shaped for who is asking.
+
+    Navigations (a clicked link inside the viewer iframe) get a small static
+    HTML page so users never see raw JSON; every other caller gets a FLAT
+    ``{"detail": "File not found", "api_version": "v1"}`` body (no nested
+    ``detail.detail``). Both carry the sandbox headers (no allow-same-origin)
+    and are never cached, so a later re-upload is not masked.
+    """
+    from fastapi.responses import JSONResponse, Response
+
+    headers = getattr(request, "headers", None) or {}
+    if is_navigation_request(headers):
+        return Response(
+            content=NOT_CAPTURED_HTML,
+            status_code=404,
+            headers={
+                **sandbox_headers("text/html"),
+                "Cache-Control": "no-store",
+            },
+        )
+    return JSONResponse(
+        status_code=404,
+        content={"detail": "File not found", "api_version": "v1"},
+        headers={
+            "Content-Security-Policy": SANDBOX_CSP,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )

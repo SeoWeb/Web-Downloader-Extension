@@ -864,6 +864,19 @@ def _convert_preload_links(
             link["href"] = path + bucket + filename
 
 
+def _keep_live_link(link, resolved_url: str) -> None:
+    """Point an uncaptured same-site page link at its live URL.
+
+    Used when the caller supplied a ``page_filename_map`` (i.e. it knows
+    exactly which linked pages were downloaded) and this link's target is
+    not among them: a guessed ``pages/<name>.html`` would dangle (404 in
+    the viewer), so the absolute URL is kept and opens in a new tab.
+    """
+    link["href"] = resolved_url
+    link["target"] = "_blank"
+    link["rel"] = "noopener noreferrer"
+
+
 def _convert_links(
     soup: BeautifulSoup,
     tab_url: str,
@@ -952,6 +965,8 @@ def _convert_links(
             resolved_url = _resolve_url(href, tab_url)
             if page_filename_map and resolved_url in page_filename_map:
                 link["href"] = path + "pages/" + page_filename_map[resolved_url]
+            elif page_filename_map is not None:
+                _keep_live_link(link, resolved_url)
             else:
                 link["href"] = path + "pages/" + path_parts[-1]
         else:
@@ -965,6 +980,8 @@ def _convert_links(
             resolved_url = _resolve_url(href, tab_url)
             if page_filename_map and resolved_url in page_filename_map:
                 link["href"] = path + "pages/" + page_filename_map[resolved_url]
+            elif page_filename_map is not None:
+                _keep_live_link(link, resolved_url)
             else:
                 link["href"] = path + "pages/" + last_part + ".html"
 

@@ -253,6 +253,13 @@ class HtmlMergerService:
         rebuilt = self._load_job_from_disk(session_id, page_type, page_url_hash)
         if rebuilt is not None:
             rebuilt.last_activity = time.time()
+            # The disk rebuild cannot know the page's URL (only the upload
+            # request carries it). The upload route persists the first chunk
+            # BEFORE registering it, so this branch is the NORMAL path for a
+            # page's first chunk: without this, every linked page lost its
+            # URL, got a hash filename and its links were never rewritten.
+            if rebuilt.page_url is None and page_url:
+                rebuilt.page_url = page_url
             return rebuilt
 
         return self.get_or_create_job(

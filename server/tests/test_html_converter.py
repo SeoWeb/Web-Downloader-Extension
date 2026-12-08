@@ -2639,3 +2639,25 @@ def run_all():
 if __name__ == "__main__":
     success = run_all()
     sys.exit(0 if success else 1)
+
+
+def test_uncaptured_same_site_link_keeps_live_url_when_map_given():
+    """With a page_filename_map, a link to a page that was NOT downloaded must
+    not become a dangling ./pages/<guess>.html: it keeps the live URL and
+    opens in a new tab. Captured pages still map to their local file."""
+    html = (
+        '<html><body><a id="x" href="https://example.com/missing">M</a>'
+        '<a id="y" href="/shop/other.html">O</a>'
+        '<a id="z" href="https://example.com/have">H</a></body></html>'
+    )
+    result = convert_html(
+        html, TAB_URL, filename_map=SAMPLE_FILENAME_MAP,
+        page_filename_map={"https://example.com/have": "have.html"},
+    )
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(result, "html.parser")
+    x, y, z = (soup.find("a", id=i) for i in "xyz")
+    assert x["href"] == "https://example.com/missing"
+    assert x["target"] == "_blank" and "noopener" in x["rel"]
+    assert y["href"] == "https://example.com/shop/other.html"
+    assert z["href"] == "./pages/have.html"

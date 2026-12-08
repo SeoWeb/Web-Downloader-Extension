@@ -440,6 +440,11 @@ class ZipAssemblerService:
                 )
                 await self._update_progress(db, session, "merging_html", 100)
 
+                # Recover page URLs the in-memory/disk job rebuild could not
+                # know (jobs rebuilt after a restart carry page_url=None):
+                # the upload route stored them on every html_chunks row.
+                await self._backfill_linked_page_urls(db, session_id, merge_results)
+
                 # Get main page merged HTML
                 main_result = merge_results.get("main")
                 if not main_result or not main_result.success:
@@ -2149,6 +2154,35 @@ class ZipAssemblerService:
         stmt = select(Session).where(Session.id == session_id)
         result = await db.execute(stmt)
         return result.scalar_one_or_none()
+
+    @staticmethod
+    async def _backfill_linked_page_urls(db, session_id: str, merge_results) -> None:
+        """Fill ``MergeResult.page_url`` from the persisted chunk rows.
+
+        Without the URL a linked page is stored under its hash filename and
+        no link to it is rewritten, so every link in the archive dangles.
+        """
+        missing = [
+            h for h, r in merge_results.items()
+            if h != "main" and not r.page_url
+        ]
+        if not missing:
+            return
+        from sqlalchemy import select
+
+        from app.models.html_chunk import HtmlChunk
+        stmt = (
+            select(HtmlChunk.page_url_hash, HtmlChunk.page_url)
+            .where(
+                HtmlChunk.session_id == session_id,
+                HtmlChunk.page_url_hash.in_(missing),
+                HtmlChunk.page_url.is_not(None),
+            )
+            .distinct()
+        )
+        for page_hash, page_url in (await db.execute(stmt)).all():
+            if page_url and not merge_results[page_hash].page_url:
+                merge_results[page_hash].page_url = page_url
 
     @staticmethod
     async def _get_all_resources(db, session_id: str) -> list:
