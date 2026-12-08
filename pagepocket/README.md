@@ -80,6 +80,8 @@ FastAPI application that exposes a REST API and translates HTTP requests into gR
 - **JWT authentication middleware** — validates `Authorization: Bearer <token>` on all non-public routes
 - **Rate limiting middleware** — Redis-backed counters (`REDIS_URL`): per-IP on auth routes (20 req/min), per-user on authenticated routes (600 req/min). Keys expire within the rate window; if Redis is unreachable the limiter **fails open**, logs the failure, and `GET /api/v1/health` reports `"rate_limiter": "degraded"`
 - **gRPC error translation** — maps gRPC status codes to HTTP errors (`UNAUTHENTICATED` → 401, `NOT_FOUND` → 404, `DEADLINE_EXCEEDED` → 503 with `Retry-After`, size-induced `RESOURCE_EXHAUSTED` → 413, quota exhaustion → 402, rate exhaustion → 429)
+- **Login throttling** — `POST /api/v1/auth/login` additionally has its own per-IP limit (10/min) and a per-account backoff: 5 failed logins (HTTP 401) for one email within 15 minutes return `429` + `Retry-After` (capped at 300 s) until the window expires; a successful login clears it. Keys hold only a hash of the email; Redis outages fail open
+- **Session revocation** — access tokens carry a `ver` claim checked against the user's `token_version` (cached 30 s per worker via `AuthService.GetTokenVersion`); logout, password change and unverified-account takeover bump it
 - **Lazy gRPC channel management** — memoises channels and stubs per service
 
 ### Auth Service (`:50051`)
@@ -386,7 +388,7 @@ FULLTEXT index on `(title, body_text)` with MySQL ngram parser.
 
 Cloudflare R2 bucket (`pagepocket-pages`):
 
-``` plaintext
+```plaintext
 {user_id}/{page_id}/
 ├── index.html       # Sanitised, rewritten HTML
 ├── meta.json        # {"title", "url", "archived_at", "size_bytes"}
@@ -400,7 +402,7 @@ Presigned URLs generated with 1-hour expiry for viewing.
 
 ## Authentication
 
-``` mermaid
+```mermaid
                     ┌─────────────┐
                     │   Register  │
                     │   / Login   │
@@ -445,6 +447,7 @@ Quotas reset monthly. Deleting a page decrements the storage counter but does no
 - **mTLS**: All gRPC traffic between services encrypted with mutual TLS in production (`MTLS_ENABLED=true`). Development uses plaintext.
 - **bcrypt**: Passwords hashed with 12 rounds, truncated to 72 bytes (bcrypt limit).
 - **JWT HS256**: Signed with a shared secret (`JWT_SECRET`). Access tokens expire after 1 hour (refresh flow issues new pairs); the gateway refuses to boot with a missing/dev-default secret when `ENVIRONMENT=production`.
+- **Non-enumerable registration**: `POST /api/v1/auth/register` returns the same `202` for new and existing emails and never issues tokens; the owner of an existing address gets a throttled notification email (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `MAIL_FROM_NAME`, `SMTP_TIMEOUT_SECS`, `PUBLIC_APP_URL` on auth-service; log-only when `SMTP_HOST` is unset).
 - **Refresh token rotation**: Old tokens are revoked on every refresh. Reuse detection revokes all user tokens.
 - **Rate limiting**: Redis-backed counters — per-IP on auth routes (20/min, keyed by `CF-Connecting-IP` with trusted-proxy fallback), per-user on authenticated routes (600/min). Fails open (with logging + `rate_limiter: degraded` health signal) if Redis is down.
 - **R2 presigned URLs**: Page content served via time-limited presigned URLs (1-hour expiry), not direct access.
@@ -454,7 +457,7 @@ Quotas reset monthly. Deleting a page decrements the storage counter but does no
 
 ## Directory Structure
 
-``` plaintext
+```plaintext
 pagepocket/
 ├── proto/                          # Protobuf definitions (one .proto per service)
 │   ├── auth.proto
@@ -523,37 +526,37 @@ curl http://localhost:8090/api/v1/health
 
 ## Environment Variables
 
-| Variable               | Used by                   | Description                                        |
-| ---------------------- | ------------------------- | -------------------------------------------------- |
-| `MYSQL_ROOT_PASSWORD`  | mysql                     | Root password for MySQL (dev default `pagepocket`; rotate in prod via `scripts/prod/rotate-credentials.sh`) |
-| `DB_USER_<SVC>` / `DB_PASSWORD_<SVC>` | all gRPC services, mysql | Per-service least-privilege MySQL credentials (`<SVC>` = `AUTH`/`ARCHIVE`/`LIBRARY`/`SEARCH`/`SHARE`, users `pagepocket_<svc>` scoped to their own schema — D12). Dev falls back to root; the prod overlay **requires** the scoped passwords (provision via `scripts/prod/rotate-db-users.sh`). On a fresh MySQL volume `init-users.sh` seeds the users from these values |
-| `JWT_SECRET`           | auth-service, api-gateway | HS256 signing key. Required (and must not be the dev default) when `ENVIRONMENT=production` — the gateway fails fast otherwise |
-| `ENVIRONMENT`          | api-gateway, share-service | `development` (default) or `production`. Production enables fail-fast config checks (JWT_SECRET, BASE_URL). Set by the prod overlay |
-| `CORS_ALLOW_ORIGINS`   | api-gateway               | Comma-separated CORS origin allow-list. `*` is dropped with a warning; defaults to `https://pagepocket.app`, `https://app.pagepocket.app` |
-| `TRUSTED_PROXIES`      | api-gateway               | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` is trusted for rate-limit identity (empty = peer address only). Compose default is the **docker bridge gateways only** (`172.18.0.1,172.17.0.1`) — verify against the host before overriding (`docker network inspect pagepocket_default`); rollout notes in `scripts/prod/README.md` |
-| `MAX_UPLOAD_BYTES`     | api-gateway               | Cap on accepted ingest request size; oversized uploads get 413 |
-| `MAX_INGEST_ASSETS`    | api-gateway               | Cap on the number of assets accepted per ingest request (default `200`); exceeded → 413 |
-| `GATEWAY_WORKERS`      | api-gateway               | uvicorn worker count (default `2`). Multi-worker is safe — the rate limiter is Redis-backed, not per-process |
-| `REDIS_URL`            | api-gateway, services     | Redis address for the rate limiter and cache. Limiter fails open when Redis is down; `/api/v1/health` reports `rate_limiter: ok \| degraded` |
-| `REDIS_PASSWORD`       | redis                     | Password for Redis (dev default `dev-redis-change-me`; rotate in prod via `scripts/prod/roll-redis-password.sh`) |
-| `AUTO_CREATE`          | gRPC services             | Dev-only: run `Base.metadata.create_all` at startup. Alembic is the authoritative schema mechanism — production must rely on `make migrate` |
-| `BASE_URL`             | share-service             | Public base URL for generating short links. Required (and must not be `http://localhost:8000`) when `ENVIRONMENT=production` — the share service fails fast otherwise |
-| `DB_URL`               | all gRPC services         | SQLAlchemy connection string (auto-set in compose) |
-| `R2_ENDPOINT_URL`      | archive-service           | Cloudflare R2 endpoint                             |
-| `R2_ACCESS_KEY_ID`     | archive-service           | R2 API access key                                  |
-| `R2_SECRET_ACCESS_KEY` | archive-service           | R2 API secret key                                  |
-| `R2_BUCKET_NAME`       | archive-service           | R2 bucket name (default: `pagepocket-pages`)       |
-| `MTLS_ENABLED`         | all services              | Enable mTLS (`true`/`false`)                       |
-| `*_SERVICE_ADDR`       | api-gateway               | gRPC addresses for each backend service            |
-| `ARCHIVE_SERVICE_ADDR` | share-service, library-service | gRPC address for defense-in-depth page-ownership checks (share links / collection adds) |
-| `SEARCH_SERVICE_ADDR`  | archive-service           | Address for search indexing (bounded retries + durable pending flag) |
-| `LOG_LEVEL`            | all services, monolith    | Log level (default `INFO`)                         |
-| `LOG_FORMAT`           | all services, monolith    | `json` for one-JSON-object-per-line logs (default: human-readable) |
-| `CA_CERT`              | all (prod)                | Path to CA certificate                             |
-| `SERVER_KEY`           | gRPC services (prod)      | Path to server private key                         |
-| `SERVER_CERT`          | gRPC services (prod)      | Path to server certificate                         |
-| `CLIENT_KEY`           | api-gateway (prod)        | Path to client private key                         |
-| `CLIENT_CERT`          | api-gateway (prod)        | Path to client certificate                         |
+| Variable                              | Used by                        | Description                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MYSQL_ROOT_PASSWORD`                 | mysql                          | Root password for MySQL (dev default `pagepocket`; rotate in prod via `scripts/prod/rotate-credentials.sh`)                                                                                                                                                                                                                                                               |
+| `DB_USER_<SVC>` / `DB_PASSWORD_<SVC>` | all gRPC services, mysql       | Per-service least-privilege MySQL credentials (`<SVC>` = `AUTH`/`ARCHIVE`/`LIBRARY`/`SEARCH`/`SHARE`, users `pagepocket_<svc>` scoped to their own schema — D12). Dev falls back to root; the prod overlay **requires** the scoped passwords (provision via `scripts/prod/rotate-db-users.sh`). On a fresh MySQL volume `init-users.sh` seeds the users from these values |
+| `JWT_SECRET`                          | auth-service, api-gateway      | HS256 signing key. Required (and must not be the dev default) when `ENVIRONMENT=production` — the gateway fails fast otherwise                                                                                                                                                                                                                                            |
+| `ENVIRONMENT`                         | api-gateway, share-service     | `development` (default) or `production`. Production enables fail-fast config checks (JWT_SECRET, BASE_URL). Set by the prod overlay                                                                                                                                                                                                                                       |
+| `CORS_ALLOW_ORIGINS`                  | api-gateway                    | Comma-separated CORS origin allow-list. `*` is dropped with a warning; defaults to `https://pagepocket.app`, `https://app.pagepocket.app`                                                                                                                                                                                                                                 |
+| `TRUSTED_PROXIES`                     | api-gateway                    | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` is trusted for rate-limit identity (empty = peer address only). Compose default is the **docker bridge gateways only** (`172.18.0.1,172.17.0.1`) — verify against the host before overriding (`docker network inspect pagepocket_default`); rollout notes in `scripts/prod/README.md`                             |
+| `MAX_UPLOAD_BYTES`                    | api-gateway                    | Cap on accepted ingest request size; oversized uploads get 413                                                                                                                                                                                                                                                                                                            |
+| `MAX_INGEST_ASSETS`                   | api-gateway                    | Cap on the number of assets accepted per ingest request (default `200`); exceeded → 413                                                                                                                                                                                                                                                                                   |
+| `GATEWAY_WORKERS`                     | api-gateway                    | uvicorn worker count (default `2`). Multi-worker is safe — the rate limiter is Redis-backed, not per-process                                                                                                                                                                                                                                                              |
+| `REDIS_URL`                           | api-gateway, services          | Redis address for the rate limiter and cache. Limiter fails open when Redis is down; `/api/v1/health` reports `rate_limiter: ok \| degraded`                                                                                                                                                                                                                              |
+| `REDIS_PASSWORD`                      | redis                          | Password for Redis (dev default `dev-redis-change-me`; rotate in prod via `scripts/prod/roll-redis-password.sh`)                                                                                                                                                                                                                                                          |
+| `AUTO_CREATE`                         | gRPC services                  | Dev-only: run `Base.metadata.create_all` at startup. Alembic is the authoritative schema mechanism — production must rely on `make migrate`                                                                                                                                                                                                                               |
+| `BASE_URL`                            | share-service                  | Public base URL for generating short links. Required (and must not be `http://localhost:8000`) when `ENVIRONMENT=production` — the share service fails fast otherwise                                                                                                                                                                                                     |
+| `DB_URL`                              | all gRPC services              | SQLAlchemy connection string (auto-set in compose)                                                                                                                                                                                                                                                                                                                        |
+| `R2_ENDPOINT_URL`                     | archive-service                | Cloudflare R2 endpoint                                                                                                                                                                                                                                                                                                                                                    |
+| `R2_ACCESS_KEY_ID`                    | archive-service                | R2 API access key                                                                                                                                                                                                                                                                                                                                                         |
+| `R2_SECRET_ACCESS_KEY`                | archive-service                | R2 API secret key                                                                                                                                                                                                                                                                                                                                                         |
+| `R2_BUCKET_NAME`                      | archive-service                | R2 bucket name (default: `pagepocket-pages`)                                                                                                                                                                                                                                                                                                                              |
+| `MTLS_ENABLED`                        | all services                   | Enable mTLS (`true`/`false`)                                                                                                                                                                                                                                                                                                                                              |
+| `*_SERVICE_ADDR`                      | api-gateway                    | gRPC addresses for each backend service                                                                                                                                                                                                                                                                                                                                   |
+| `ARCHIVE_SERVICE_ADDR`                | share-service, library-service | gRPC address for defense-in-depth page-ownership checks (share links / collection adds)                                                                                                                                                                                                                                                                                   |
+| `SEARCH_SERVICE_ADDR`                 | archive-service                | Address for search indexing (bounded retries + durable pending flag)                                                                                                                                                                                                                                                                                                      |
+| `LOG_LEVEL`                           | all services, monolith         | Log level (default `INFO`)                                                                                                                                                                                                                                                                                                                                                |
+| `LOG_FORMAT`                          | all services, monolith         | `json` for one-JSON-object-per-line logs (default: human-readable)                                                                                                                                                                                                                                                                                                        |
+| `CA_CERT`                             | all (prod)                     | Path to CA certificate                                                                                                                                                                                                                                                                                                                                                    |
+| `SERVER_KEY`                          | gRPC services (prod)           | Path to server private key                                                                                                                                                                                                                                                                                                                                                |
+| `SERVER_CERT`                         | gRPC services (prod)           | Path to server certificate                                                                                                                                                                                                                                                                                                                                                |
+| `CLIENT_KEY`                          | api-gateway (prod)             | Path to client private key                                                                                                                                                                                                                                                                                                                                                |
+| `CLIENT_CERT`                         | api-gateway (prod)             | Path to client certificate                                                                                                                                                                                                                                                                                                                                                |
 
 ## Proto Workflow
 
@@ -564,20 +567,20 @@ curl http://localhost:8090/api/v1/health
 
 ## Make Targets
 
-| Target         | Description                                      |
-| -------------- | ------------------------------------------------ |
-| `make proto`   | Generate gRPC Python stubs from `.proto` files   |
-| `make build`   | Build all Docker images (creates `pagepocket_default` if missing) |
-| `make dev`     | Build + start dev stack (`docker compose up -d`); network-guarded for fresh clones |
-| `make up`      | Alias for `dev`                                  |
-| `make down`    | Stop the stack                                   |
-| `make migrate` | Run Alembic migrations for all 5 gRPC services   |
-| `make test`    | Run pytest across all services + the compose-contract render test |
+| Target                  | Description                                                                                                                       |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `make proto`            | Generate gRPC Python stubs from `.proto` files                                                                                    |
+| `make build`            | Build all Docker images (creates `pagepocket_default` if missing)                                                                 |
+| `make dev`              | Build + start dev stack (`docker compose up -d`); network-guarded for fresh clones                                                |
+| `make up`               | Alias for `dev`                                                                                                                   |
+| `make down`             | Stop the stack                                                                                                                    |
+| `make migrate`          | Run Alembic migrations for all 5 gRPC services                                                                                    |
+| `make test`             | Run pytest across all services + the compose-contract render test                                                                 |
 | `make test-integration` | Boot an ISOLATED compose stack (project `pagepocket-it`) and run the gateway + search-service MySQL integration suites against it |
-| `make lint`    | Run ruff linter                                  |
-| `make format`  | Run ruff (fix) + black formatter                 |
-| `make certs`   | Generate CA + per-service mTLS certificates      |
-| `make help`    | Print target descriptions                        |
+| `make lint`             | Run ruff linter                                                                                                                   |
+| `make format`           | Run ruff (fix) + black formatter                                                                                                  |
+| `make certs`            | Generate CA + per-service mTLS certificates                                                                                       |
+| `make help`             | Print target descriptions                                                                                                         |
 
 ## Production Deployment
 

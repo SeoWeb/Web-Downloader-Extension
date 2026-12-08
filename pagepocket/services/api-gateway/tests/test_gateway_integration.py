@@ -40,19 +40,20 @@ class TestGatewayIntegration(unittest.TestCase):
         cls.refresh_token = None
         cls.user_id = None
 
-        # Register a test user
+        # Register is non-enumerable: a uniform 202 (new OR existing email),
+        # never tokens — so sign in afterwards to obtain a session.
         r = cls.client.post("/api/v1/auth/register", json={
             "email": _TEST_EMAIL,
             "password": _TEST_PASSWORD,
             "name": _TEST_NAME,
         })
-        if r.status_code == 409:
-            # Already exists from a prior run; log in instead
-            r = cls.client.post("/api/v1/auth/login", json={
-                "email": _TEST_EMAIL,
-                "password": _TEST_PASSWORD,
-            })
-        assert r.status_code in (200, 201), f"Register/login failed: {r.text}"
+        assert r.status_code == 202, f"Register failed: {r.text}"
+        assert "access_token" not in r.json()
+        r = cls.client.post("/api/v1/auth/login", json={
+            "email": _TEST_EMAIL,
+            "password": _TEST_PASSWORD,
+        })
+        assert r.status_code == 200, f"Login failed: {r.text}"
         data = r.json()
         cls.access_token = data["access_token"]
         cls.refresh_token = data["refresh_token"]
