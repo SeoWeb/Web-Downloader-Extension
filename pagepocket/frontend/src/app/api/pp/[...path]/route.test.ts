@@ -40,7 +40,7 @@ function makeAccessToken(
   sub: string,
   exp = Math.floor(Date.now() / 1000) + 3600,
 ): string {
-  return `${base64url({ alg: "none" })}.${base64url({ sub, exp })}.sig`;
+  return `${base64url({ alg: "none" })}.${base64url({ sub, ver: 1, exp })}.sig`;
 }
 
 function callGet(path: string[], cookie?: string) {
@@ -501,7 +501,7 @@ describe("streaming body handling", () => {
 
 describe("refresh hardening", () => {
   const cookie = (sub: string) =>
-    `pp_access=${makeAccessToken(sub)}; pp_refresh=r-old`;
+    `__Host-pp_access=${makeAccessToken(sub)}; __Host-pp_refresh=r-old`;
 
   function jsonResponse(body: unknown, status: number) {
     return new Response(JSON.stringify(body), {
@@ -550,8 +550,8 @@ describe("refresh hardening", () => {
 
     expect(res.status).toBe(401);
     const cookies = res.headers.getSetCookie().join("\n");
-    expect(cookies).toContain("pp_access=;");
-    expect(cookies).toContain("pp_refresh=;");
+    expect(cookies).toContain("__Host-pp_access=;");
+    expect(cookies).toContain("__Host-pp_refresh=;");
   });
 
   it("keeps the session (503) when refresh fails with a gateway 5xx", async () => {
@@ -586,8 +586,8 @@ describe("refresh hardening", () => {
 
     expect(res.status).toBe(200);
     const cookies = res.headers.getSetCookie().join("\n");
-    expect(cookies).toContain("pp_access=");
-    expect(cookies).toContain("pp_refresh=r-new");
+    expect(cookies).toContain("__Host-pp_access=");
+    expect(cookies).toContain("__Host-pp_refresh=r-new");
   });
 
   it("never writes an empty pp_refresh cookie when no refresh token is rotated", async () => {
@@ -606,9 +606,9 @@ describe("refresh hardening", () => {
 
     expect(res.status).toBe(200);
     const cookies = res.headers.getSetCookie().join("\n");
-    expect(cookies).toContain("pp_access=");
-    expect(cookies).not.toContain("pp_refresh=");
-    expect(cookies).not.toContain("pp_refresh=;");
+    expect(cookies).toContain("__Host-pp_access=");
+    expect(cookies).not.toContain("__Host-pp_refresh=");
+    expect(cookies).not.toContain("__Host-pp_refresh=;");
   });
 
   it("collapses concurrent 401s into exactly one refresh call", async () => {
@@ -676,11 +676,11 @@ describe("refresh hardening", () => {
 
     const victimReq = callGet(
       ["library", "collections"],
-      `pp_access=${makeAccessToken("victim", 1)}; pp_refresh=r-victim`,
+      `__Host-pp_access=${makeAccessToken("victim", 1)}; __Host-pp_refresh=r-victim`,
     );
     const attackerReq = callGet(
       ["library", "collections"],
-      `pp_access=${makeAccessToken("victim", 1)}; pp_refresh=r-attacker`,
+      `__Host-pp_access=${makeAccessToken("victim", 1)}; __Host-pp_refresh=r-attacker`,
     );
     // Let both requests reach the refresh step before releasing the victim.
     await new Promise((r) => setTimeout(r, 10));
@@ -690,12 +690,12 @@ describe("refresh hardening", () => {
     expect(refreshBodies).toHaveLength(2);
     expect(victim.status).toBe(200);
     expect(victim.headers.getSetCookie().join("\n")).toContain(
-      "pp_refresh=r-victim-new",
+      "__Host-pp_refresh=r-victim-new",
     );
     expect(attacker.status).toBe(401);
     const attackerCookies = attacker.headers.getSetCookie().join("\n");
     expect(attackerCookies).not.toContain("r-victim-new");
-    expect(attackerCookies).toContain("pp_refresh=;");
+    expect(attackerCookies).toContain("__Host-pp_refresh=;");
   });
 
   it("requests without a refresh cookie never join a shared refresh", async () => {
@@ -727,13 +727,13 @@ describe("refresh hardening", () => {
 
     const victimReq = callGet(
       ["library", "collections"],
-      `pp_access=${makeAccessToken("victim", 1)}; pp_refresh=r-victim`,
+      `__Host-pp_access=${makeAccessToken("victim", 1)}; __Host-pp_refresh=r-victim`,
     );
     // Cookieless and forged-sub-without-refresh callers.
     const anonReq = callGet(["library", "collections"]);
     const forgedReq = callGet(
       ["library", "collections"],
-      `pp_access=${makeAccessToken("victim", 1)}`,
+      `__Host-pp_access=${makeAccessToken("victim", 1)}`,
     );
     await new Promise((r) => setTimeout(r, 10));
     releaseVictim();
@@ -785,14 +785,24 @@ describe("refresh hardening", () => {
     );
 
     const [a, b] = await Promise.all([
-      callGet(["library", "collections"], "pp_access=x.y.z; pp_refresh=ra"),
-      callGet(["library", "collections"], "pp_access=x.y.z; pp_refresh=rb"),
+      callGet(
+        ["library", "collections"],
+        "__Host-pp_access=x.y.z; __Host-pp_refresh=ra",
+      ),
+      callGet(
+        ["library", "collections"],
+        "__Host-pp_access=x.y.z; __Host-pp_refresh=rb",
+      ),
     ]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
-    expect(a.headers.getSetCookie().join("\n")).toContain("pp_refresh=ra-new");
+    expect(a.headers.getSetCookie().join("\n")).toContain(
+      "__Host-pp_refresh=ra-new",
+    );
     expect(a.headers.getSetCookie().join("\n")).not.toContain("rb-new");
-    expect(b.headers.getSetCookie().join("\n")).toContain("pp_refresh=rb-new");
+    expect(b.headers.getSetCookie().join("\n")).toContain(
+      "__Host-pp_refresh=rb-new",
+    );
     expect(b.headers.getSetCookie().join("\n")).not.toContain("ra-new");
   });
 
@@ -821,13 +831,14 @@ describe("refresh hardening", () => {
 
 describe("signed asset tokens (fix E — credential-less viewer loads)", () => {
   const ASSET_SECRET = "test-asset-secret";
-  const cookieFor = (sub: string) => `pp_access=${makeAccessToken(sub)}`;
+  const cookieFor = (sub: string) => `__Host-pp_access=${makeAccessToken(sub)}`;
 
   function expectedToken(pageId: string, userId: string) {
     return mintAssetToken({
       secret: ASSET_SECRET,
       pageId,
       userId,
+      ver: 1,
       ttlSeconds: 604800,
     });
   }
@@ -1068,7 +1079,7 @@ describe("CSRF origin check on unsafe methods", () => {
     const res = await callApi("POST", ["library", "collections"], {
       body: "{}",
       contentType: "application/json",
-      cookie: `pp_access=${makeAccessToken("u")}`,
+      cookie: `__Host-pp_access=${makeAccessToken("u")}`,
       headers: { origin: "https://evil.example" },
     });
     expect(res.status).toBe(403);

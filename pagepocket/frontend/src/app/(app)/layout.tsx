@@ -4,6 +4,7 @@ import { getCurrentUserId } from "@/lib/auth/server-session";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { AppSidebar } from "@/components/app/sidebar";
 import { AppTopbar } from "@/components/app/topbar";
+import { SecurityNotice } from "@/components/app/security-notice";
 import { ClientDndProvider } from "@/components/app/client-dnd-provider";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
@@ -14,8 +15,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       <ClientDndProvider>
         <div className="flex h-screen">
           <AppSidebar />
-          <div className="flex flex-1 flex-col min-w-0">
+          <div className="flex min-w-0 flex-1 flex-col">
             <AppTopbar />
+            <SecurityNotice />
             <main className="flex-1 overflow-auto p-6">{children}</main>
           </div>
         </div>

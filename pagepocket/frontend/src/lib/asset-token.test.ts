@@ -20,6 +20,7 @@ const TTL = 604800;
 
 const PAGE_ID = "17860421";
 const USER_ID = "6b8136ae-a772-4e16-93ab-3518d609c754";
+const VER = 3;
 
 afterEach(() => {
   delete process.env.ASSET_TOKEN_SECRET;
@@ -33,11 +34,12 @@ describe("mintAssetToken — wire contract", () => {
     return Buffer.from(input, "utf8").toString("base64url");
   }
 
-  it("payload is compact JSON {p,u,e}, base64url without padding", async () => {
+  it("payload is compact JSON {p,u,v,e} (v = session token_version), base64url without padding", async () => {
     const token = await mintAssetToken({
       secret: SECRET,
       pageId: PAGE_ID,
       userId: USER_ID,
+      ver: VER,
       ttlSeconds: TTL,
       nowMs,
     });
@@ -51,6 +53,7 @@ describe("mintAssetToken — wire contract", () => {
       JSON.stringify({
         p: PAGE_ID,
         u: USER_ID,
+        v: VER,
         e: assetTokenExpiryEpoch(TTL, nowMs),
       }),
     );
@@ -59,6 +62,7 @@ describe("mintAssetToken — wire contract", () => {
       JSON.stringify({
         p: PAGE_ID,
         u: USER_ID,
+        v: VER,
         e: assetTokenExpiryEpoch(TTL, nowMs),
       }),
     );
@@ -69,6 +73,7 @@ describe("mintAssetToken — wire contract", () => {
       secret: SECRET,
       pageId: PAGE_ID,
       userId: USER_ID,
+      ver: VER,
       ttlSeconds: TTL,
       nowMs,
     });
@@ -94,6 +99,7 @@ describe("mintAssetToken — wire contract", () => {
       secret: SECRET,
       pageId: PAGE_ID,
       userId: USER_ID,
+      ver: VER,
       ttlSeconds: TTL,
       nowMs: earlyInBucket,
     });
@@ -101,6 +107,7 @@ describe("mintAssetToken — wire contract", () => {
       secret: SECRET,
       pageId: PAGE_ID,
       userId: USER_ID,
+      ver: VER,
       ttlSeconds: TTL,
       nowMs: lateInBucket,
     });
@@ -108,6 +115,7 @@ describe("mintAssetToken — wire contract", () => {
       secret: SECRET,
       pageId: PAGE_ID,
       userId: USER_ID,
+      ver: VER,
       ttlSeconds: TTL,
       nowMs: nextBucket,
     });
@@ -129,6 +137,7 @@ describe("mintAssetToken — wire contract", () => {
     const base = {
       pageId: PAGE_ID,
       userId: USER_ID,
+      ver: VER,
       ttlSeconds: TTL,
       nowMs: 0,
     };

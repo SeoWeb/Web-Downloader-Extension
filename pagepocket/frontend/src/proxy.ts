@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PP_ACCESS_COOKIE, PP_REFRESH_COOKIE } from "@/lib/auth/cookies";
 
 function isTokenExpired(token: string): boolean {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return true;
-    const payload = JSON.parse(atob(parts[1]!.replace(/-/g, "+").replace(/_/g, "/")));
-    if (typeof payload.exp === "number" && payload.exp * 1000 < Date.now()) return true;
+    const payload = JSON.parse(
+      atob(parts[1]!.replace(/-/g, "+").replace(/_/g, "/")),
+    );
+    if (typeof payload.exp === "number" && payload.exp * 1000 < Date.now())
+      return true;
     return false;
   } catch {
     return true;
@@ -14,8 +18,8 @@ function isTokenExpired(token: string): boolean {
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const accessCookie = request.cookies.get("pp_access");
-  const hasRefresh = Boolean(request.cookies.get("pp_refresh")?.value);
+  const accessCookie = request.cookies.get(PP_ACCESS_COOKIE);
+  const hasRefresh = Boolean(request.cookies.get(PP_REFRESH_COOKIE)?.value);
 
   const accessMissingOrExpired =
     !accessCookie?.value || isTokenExpired(accessCookie.value);

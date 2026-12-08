@@ -1,9 +1,13 @@
 import "server-only";
 import { headers } from "next/headers";
 import type { cookies } from "next/headers";
+import { PP_ACCESS_COOKIE } from "@/lib/auth/cookies";
 import type { ZodType } from "zod";
 import { ZodError } from "zod";
-import { fetch as nativeFetch, type RequestInit as UndiciRequestInit } from "undici";
+import {
+  fetch as nativeFetch,
+  type RequestInit as UndiciRequestInit,
+} from "undici";
 import { ApiContractError, NetworkError, throwForStatus } from "./errors";
 import { forwardedClientIpHeadersFrom } from "./client-ip";
 import { API_GATEWAY_URL } from "@/lib/env";
@@ -30,7 +34,7 @@ export async function serverFetch<T>({
   token,
 }: ServerFetchOptions<T>): Promise<T> {
   const store = await cookieStore;
-  const accessToken = token ?? store.get("pp_access")?.value;
+  const accessToken = token ?? store.get(PP_ACCESS_COOKIE)?.value;
 
   const url = new URL(`${API_BASE}${route}`);
   if (query) {

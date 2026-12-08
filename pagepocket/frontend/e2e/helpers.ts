@@ -1,6 +1,7 @@
 import type { Page, APIRequestContext } from "@playwright/test";
 
-export const API_BASE = process.env.E2E_API_BASE ?? "http://localhost:8080/api/v1";
+export const API_BASE =
+  process.env.E2E_API_BASE ?? "http://localhost:8080/api/v1";
 
 /** Register + login a user via the gateway API, returning the access token. */
 export async function apiLogin(
@@ -9,7 +10,7 @@ export async function apiLogin(
   password = "TestPass123!",
 ): Promise<string> {
   await request.post(`${API_BASE}/auth/register`, {
-    data: { email, password },
+    data: { email, password, name: "E2E User" },
     failOnStatusCode: false,
   });
   const res = await request.post(`${API_BASE}/auth/login`, {

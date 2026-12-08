@@ -7,12 +7,15 @@ setup("seed test user", async ({ request }) => {
     data: {
       email: "e2e@test.pagepocket.app",
       password: "TestPass123!",
+      name: "E2E User",
     },
     failOnStatusCode: false,
   });
 
-  // 200 or 409 (already exists) is fine
-  if (res.status() !== 200 && res.status() !== 409) {
-    throw new Error(`Failed to seed test user: ${res.status()} ${await res.text()}`);
+  // Register is non-enumerable: a uniform 202 for new AND existing emails.
+  if (res.status() !== 202) {
+    throw new Error(
+      `Failed to seed test user: ${res.status()} ${await res.text()}`,
+    );
   }
 });

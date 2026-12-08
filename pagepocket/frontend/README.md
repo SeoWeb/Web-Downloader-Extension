@@ -11,6 +11,8 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+Session cookies are `__Host-` prefixed (host-only, `Secure`, no `Domain`). Develop auth flows on `localhost` (browsers treat it as a secure context); plain-http LAN IPs cannot hold `Secure` cookies. `pagepocket.app` and `app.pagepocket.app` hold independent sessions.
+
 ## Environment Variables
 
 Copy `.env.example` to `.env.local` and fill in values:
@@ -19,7 +21,6 @@ Copy `.env.example` to `.env.local` and fill in values:
 | -------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NEXT_PUBLIC_API_BASE_URL`       | Yes      | Gateway API base URL (e.g. `http://localhost:8080/api/v1`)                                                                                                                             |
 | `NEXT_PUBLIC_MARKETING_SITE_URL` | Yes      | Public marketing URL (e.g. `http://localhost:3000`)                                                                                                                                    |
-| `COOKIE_DOMAIN`                  | No       | Cookie domain override (default: `localhost`)                                                                                                                                          |
 | `COOKIE_SECRET`                  | Yes      | Secret for signing cookies                                                                                                                                                             |
 | `ASSET_TOKEN_SECRET`             | No       | HMAC key for signed asset tokens (sandboxed-viewer credential-less subresource loads). MUST equal the api-gateway's `ASSET_TOKEN_SECRET`. Unset = feature off (HTML served untouched). |
 | `ASSET_TOKEN_TTL_SECONDS`        | No       | Asset-token bucket size; default `604800` (7 days). Must match the gateway.                                                                                                            |

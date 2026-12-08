@@ -24,7 +24,7 @@ import { join } from "node:path";
  * low-level wrapper would have to be added to the scan explicitly.
  */
 
-const SCAN_ROOTS = ["src/app/api", "src/lib/api"];
+const SCAN_ROOTS = ["src/app/api", "src/lib/api", "src/lib/auth"];
 
 const HELPER_CALL = /forwardedClientIpHeadersFrom\s*\(/;
 const FETCH_CALL = /\b(?:fetch|nativeFetch)\(/g;
@@ -37,12 +37,14 @@ const FETCH_CALL = /\b(?:fetch|nativeFetch)\(/g;
  */
 const EXPECTED_SITES: Record<string, number> = {
   "src/app/api/auth/google/callback/route.ts": 1,
-  "src/app/api/pp/[...path]/route.ts": 3,
+  "src/app/api/pp/[...path]/route.ts": 2,
   "src/app/api/sc/[token]/[...path]/route.ts": 2,
-  "src/app/api/session/route.ts": 2,
+  "src/app/api/session/password/route.ts": 1,
+  "src/app/api/session/route.ts": 3,
   "src/app/api/session/register/route.ts": 1,
   "src/app/api/v1/auth/[...path]/route.ts": 1,
   "src/lib/api/http.ts": 1,
+  "src/lib/auth/refresh.ts": 1,
 };
 
 function listSourceFiles(root: string): string[] {

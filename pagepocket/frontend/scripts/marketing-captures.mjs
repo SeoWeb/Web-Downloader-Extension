@@ -145,7 +145,8 @@ async function login(email, password) {
 }
 
 function cookieHeader(access) {
-  return `pp_access=${access}`;
+  // Keep in sync with PP_ACCESS_COOKIE in src/lib/auth/cookies.ts.
+  return `__Host-pp_access=${access}`;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import "server-only";
 import type { cookies } from "next/headers";
+import { PP_ACCESS_COOKIE } from "@/lib/auth/cookies";
 
 // Only decode — the gateway is the authoritative token verifier.
 // Expiry is not checked here because the API proxy (/api/pp/...) transparently
@@ -25,7 +26,7 @@ function decodeJwtPayload(token: string): JwtPayload | null {
 export async function getCurrentUserId(
   cookieStore: Awaited<ReturnType<typeof cookies>>,
 ): Promise<string | null> {
-  const accessCookie = cookieStore.get("pp_access");
+  const accessCookie = cookieStore.get(PP_ACCESS_COOKIE);
   if (!accessCookie?.value) return null;
 
   const payload = decodeJwtPayload(accessCookie.value);

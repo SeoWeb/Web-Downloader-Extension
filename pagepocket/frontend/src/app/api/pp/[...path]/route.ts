@@ -1,6 +1,10 @@
-import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { setAuthCookies, clearAuthCookies } from "@/lib/auth/cookies";
+import {
+  setAuthCookies,
+  clearAuthCookies,
+  PP_ACCESS_COOKIE,
+  PP_REFRESH_COOKIE,
+} from "@/lib/auth/cookies";
 import { API_GATEWAY_URL, assetTokenConfig } from "@/lib/env";
 import { injectAssetToken, mintAssetToken } from "@/lib/asset-token";
 import {
@@ -11,22 +15,9 @@ import {
 import { forwardedClientIpHeadersFrom } from "@/lib/api/client-ip";
 import { rejectCrossSiteRequest } from "@/lib/api/csrf";
 import { isSafeSegment } from "@/lib/proxy-path";
+import { singleFlightRefresh, type RefreshOutcome } from "@/lib/auth/refresh";
 
 const API_BASE = API_GATEWAY_URL;
-
-/**
- * Refresh single-flight, keyed by a SHA-256 hash of the caller's OWN
- * pp_refresh cookie value. Never keyed by anything derived from the
- * (unverified) access token: a forged pp_access carrying a victim's `sub`
- * must not be able to join — and receive the rotated cookies of — the
- * victim's refresh. Requests without a refresh cookie never join a shared
- * refresh at all.
- */
-const refreshPromises = new Map<string, Promise<RefreshOutcome>>();
-
-function refreshFlightKey(refreshToken: string): string {
-  return createHash("sha256").update(refreshToken).digest("hex");
-}
 
 // Authenticated archived-file serving route
 // (/api/pp/archive/pages/{page_id}/f/* — the gateway's
@@ -100,7 +91,7 @@ async function proxyResponse(
   filePath: string | null,
   requestOrigin: string | null,
   pageId: string | null,
-  userId: string | null,
+  session: SessionIdentity | null,
 ): Promise<Response> {
   if (!filePath) {
     // Non-file API responses gain no CORS headers — the Origin echo exists
@@ -140,7 +131,7 @@ async function proxyResponse(
   // css/js/img bytes stream through untouched (they are fetched under the
   // tokenized URL the base element produced).
   const tokenConfig = assetTokenConfig();
-  if (tokenConfig && isHtml && pageId && userId && response.status === 200) {
+  if (tokenConfig && isHtml && pageId && session && response.status === 200) {
     let html: string | null = null;
     try {
       html = await response.text();
@@ -156,7 +147,8 @@ async function proxyResponse(
         const token = await mintAssetToken({
           secret: tokenConfig.secret,
           pageId,
-          userId,
+          userId: session.userId,
+          ver: session.ver,
           ttlSeconds: tokenConfig.ttlSeconds,
         });
         const rewritten = injectAssetToken(html, pageId, token);
@@ -192,14 +184,24 @@ async function proxyResponse(
   });
 }
 
-function decodeJwtSubject(token: string): string | null {
+/** Subject + session version of the access token used upstream. */
+type SessionIdentity = { userId: string; ver: number };
+
+/**
+ * Unverified decode — only used to BIND the asset token to the session; the
+ * gateway verifies the access token itself and rejects asset tokens whose
+ * `ver` is stale (server-side-session-revocation 7.1). A token without an
+ * integer `ver` yields no identity (no asset token minted).
+ */
+function decodeJwtSession(token: string): SessionIdentity | null {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
     const payload = parts[1]!;
     const decoded = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
-    const parsed = JSON.parse(decoded) as { sub?: string };
-    return parsed.sub ?? null;
+    const parsed = JSON.parse(decoded) as { sub?: string; ver?: unknown };
+    if (!parsed.sub || !Number.isInteger(parsed.ver)) return null;
+    return { userId: parsed.sub, ver: parsed.ver as number };
   } catch {
     return null;
   }
@@ -229,62 +231,14 @@ function responseCookieSetter(response: Response) {
           opts.sameSite.charAt(0).toUpperCase() + opts.sameSite.slice(1);
         parts.push(`SameSite=${s}`);
       }
-      if (opts.domain) parts.push(`Domain=${opts.domain}`);
+      // Domain is emitted ONLY for clearing legacy Domain-scoped cookies
+      // (maxAge 0); __Host- session cookies are never given a Domain.
+      if (opts.domain && opts.maxAge === 0) parts.push(`Domain=${opts.domain}`);
       if (opts.maxAge !== undefined) parts.push(`Max-Age=${opts.maxAge}`);
       if (opts.expires) parts.push(`Expires=${opts.expires.toUTCString()}`);
       response.headers.append("Set-Cookie", parts.join("; "));
     },
   };
-}
-
-type RefreshOutcome =
-  | { kind: "ok"; accessToken: string; refreshToken?: string }
-  | { kind: "unauthorized" }
-  | { kind: "unavailable" };
-
-/**
- * Single-flight refresh primitive (pagepocket-frontend-auth "Silent Token
- * Refresh"). Returns a definite outcome and NEVER throws, so single-flight
- * waiters are not poisoned by an unhandled rejection: network failures,
- * non-JSON bodies, and gateway 5xx map to `unavailable`; a 401 (or a missing
- * refresh cookie) maps to `unauthorized`.
- */
-async function refreshTokens(
-  request: NextRequest,
-  refreshToken: string,
-): Promise<RefreshOutcome> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        "Content-Type": "application/json",
-        ...forwardedClientIpHeadersFrom(request.headers),
-      },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
-  } catch {
-    return { kind: "unavailable" };
-  }
-
-  if (response.status === 401) return { kind: "unauthorized" };
-  if (!response.ok) return { kind: "unavailable" };
-
-  try {
-    const tokens = (await response.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-    };
-    if (!tokens.access_token) return { kind: "unavailable" };
-    return {
-      kind: "ok",
-      accessToken: tokens.access_token,
-      ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
-    };
-  } catch {
-    return { kind: "unavailable" };
-  }
 }
 
 function setAuthCookiesOn(
@@ -389,10 +343,10 @@ async function proxyRequest(
   const gatewayUrl = `${API_BASE}${route}?${url.searchParams.toString()}`;
 
   const cookieStore = await request.cookies;
-  const accessToken = cookieStore.get("pp_access")?.value;
+  const accessToken = cookieStore.get(PP_ACCESS_COOKIE)?.value;
   // Asset-token owner (fix E): the sub claim of the session used for the
   // upstream Bearer header — tokens are minted bound to (page_id, user_id).
-  const userId = accessToken ? decodeJwtSubject(accessToken) : null;
+  const session = accessToken ? decodeJwtSession(accessToken) : null;
 
   // Forward the caller's Content-Type (never hardcode application/json), the
   // media/conditional headers (Range/Accept/If-*), and the inbound client
@@ -436,27 +390,13 @@ async function proxyRequest(
     // given promise presented the exact same refresh cookie, so the cookies
     // set below always come from a refresh performed with this request's own
     // refresh token.
-    const refreshToken = cookieStore.get("pp_refresh")?.value;
+    const refreshToken = cookieStore.get(PP_REFRESH_COOKIE)?.value;
     let outcome: RefreshOutcome;
     if (!refreshToken) {
       outcome = { kind: "unauthorized" };
     } else {
-      const flightKey = refreshFlightKey(refreshToken);
-      let refreshPromise = refreshPromises.get(flightKey);
-      if (!refreshPromise) {
-        refreshPromise = refreshTokens(request, refreshToken);
-        refreshPromises.set(flightKey, refreshPromise);
-      }
-      // The single-flight promise resolves to a plain outcome object, so
-      // every waiter gets a definite answer and no shared Response body is
-      // consumed twice.
-      try {
-        outcome = await refreshPromise;
-      } finally {
-        if (refreshPromises.get(flightKey) === refreshPromise) {
-          refreshPromises.delete(flightKey);
-        }
-      }
+      // Single-flight per refresh cookie (shared with GET /api/session).
+      outcome = await singleFlightRefresh(request, refreshToken);
     }
 
     if (outcome.kind === "ok") {
@@ -478,7 +418,7 @@ async function proxyRequest(
           pageId,
           // Asset tokens bind to the subject of the token actually used
           // upstream (the freshly rotated one), not the stale cookie.
-          decodeJwtSubject(outcome.accessToken),
+          decodeJwtSession(outcome.accessToken),
         );
         setAuthCookiesOn(finalResponse, outcome);
         return finalResponse;
@@ -518,6 +458,6 @@ async function proxyRequest(
     filePath,
     request.headers.get("origin"),
     pageId,
-    userId,
+    session,
   );
 }

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { setAuthCookies } from "@/lib/auth/cookies";
 import { API_GATEWAY_URL } from "@/lib/env";
 import { forwardedClientIpHeadersFrom } from "@/lib/api/client-ip";
 import { rejectCrossSiteRequest } from "@/lib/api/csrf";
@@ -26,13 +25,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(data, { status: res.status });
   }
 
-  const data = await res.json();
-  const response = NextResponse.json({ ok: true });
-
-  setAuthCookies(response.cookies, {
-    access: data.access_token,
-    refresh: data.refresh_token,
-  });
-
-  return response;
+  // Uniform outcome (fix-register-user-enumeration D7): the gateway answers
+  // 202 + a constant message for new AND existing emails and issues no
+  // tokens, so no session cookies are set here.
+  const data = (await res.json().catch(() => ({}))) as { message?: string };
+  return NextResponse.json(
+    { ok: true, ...(data.message ? { message: data.message } : {}) },
+    { status: 202 },
+  );
 }

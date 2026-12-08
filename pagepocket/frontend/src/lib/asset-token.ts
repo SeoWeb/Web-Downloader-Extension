@@ -14,7 +14,7 @@
  *
  * Wire contract (do not deviate — the gateway validates the same format):
  * - token string: `payload_b64url + "." + mac_b64url`
- * - payload: compact JSON `{"p": page_id, "u": user_id, "e": exp_epoch}`
+ * - payload: compact JSON `{"p": page_id, "u": user_id, "v": token_version, "e": exp_epoch}`
  * - encoding: base64url, no padding
  * - mac: HMAC-SHA256(key = ASSET_TOKEN_SECRET, message = payload_b64url)
  * - expiry bucketing: `e = (floor(now/TTL) + 2) * TTL` — deterministic within
@@ -43,6 +43,12 @@ export interface MintAssetTokenInput {
   secret: string;
   pageId: string;
   userId: string;
+  /**
+   * The session `token_version` (the access token's `ver` claim). The gateway
+   * rejects the asset token once the user's version moves on (logout /
+   * password change), so revocation reaches asset URLs.
+   */
+  ver: number;
   /** Token lifetime bucket in seconds (ASSET_TOKEN_TTL_SECONDS). */
   ttlSeconds: number;
   /**
@@ -81,12 +87,14 @@ export async function mintAssetToken({
   secret,
   pageId,
   userId,
+  ver,
   ttlSeconds,
   nowMs = Date.now(),
 }: MintAssetTokenInput): Promise<string> {
   const payload = JSON.stringify({
     p: pageId,
     u: userId,
+    v: ver,
     e: assetTokenExpiryEpoch(ttlSeconds, nowMs),
   });
   const payloadB64Url = base64UrlEncode(new TextEncoder().encode(payload));

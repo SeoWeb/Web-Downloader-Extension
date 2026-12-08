@@ -4,6 +4,11 @@ import { API_GATEWAY_URL, googleOAuthConfig } from "@/lib/env";
 import { forwardedClientIpHeadersFrom } from "@/lib/api/client-ip";
 import { validateRedirect } from "@/lib/auth/redirect";
 import {
+  NOTICE_MAX_AGE_SECONDS,
+  NOTICE_PASSWORD_LOGIN_REMOVED,
+  PP_NOTICE_COOKIE,
+} from "@/lib/auth/notice";
+import {
   GOOGLE_OAUTH_COOKIE,
   decodeGoogleOAuthState,
   googleOAuthCookieClearAttrs,
@@ -92,6 +97,7 @@ export async function GET(request: NextRequest) {
   const data = (await res.json().catch(() => null)) as {
     access_token?: string;
     refresh_token?: string;
+    password_login_removed?: boolean;
   } | null;
   if (!data?.access_token) {
     return finish("/login?error=google");
@@ -102,5 +108,16 @@ export async function GET(request: NextRequest) {
     access: data.access_token,
     ...(data.refresh_token ? { refresh: data.refresh_token } : {}),
   });
+  if (data.password_login_removed === true) {
+    // One-time UI notice (pre-account-takeover guard removed a password login).
+    response.cookies.set({
+      name: PP_NOTICE_COOKIE,
+      value: NOTICE_PASSWORD_LOGIN_REMOVED,
+      path: "/",
+      sameSite: "lax",
+      secure: true,
+      maxAge: NOTICE_MAX_AGE_SECONDS,
+    });
+  }
   return response;
 }

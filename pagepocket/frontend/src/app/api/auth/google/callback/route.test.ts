@@ -65,6 +65,28 @@ function locationOf(res: Awaited<RouteResult>): string {
   return location!;
 }
 
+describe("GET /api/auth/google/callback — takeover notice (6.3)", () => {
+  it("sets the one-time notice cookie when password login was removed", async () => {
+    fetchMock.mockResolvedValueOnce(
+      gatewayOk({
+        access_token: "a.b.c",
+        refresh_token: "r",
+        password_login_removed: true,
+      }),
+    );
+    const res = await callGet(`?code=c&state=${STATE}`, stateCookieValue());
+    const setCookies = res.headers.getSetCookie().join("\n");
+    expect(setCookies).toContain("pp_notice=password_login_removed");
+    expect(setCookies).toContain("Max-Age=120");
+  });
+
+  it("sets no notice cookie on ordinary sign-ins", async () => {
+    fetchMock.mockResolvedValueOnce(gatewayOk());
+    const res = await callGet(`?code=c&state=${STATE}`, stateCookieValue());
+    expect(res.headers.getSetCookie().join("\n")).not.toContain("pp_notice=");
+  });
+});
+
 describe("GET /api/auth/google/callback — Google-reported errors (D9)", () => {
   it("redirects access_denied to /login?error=google_cancelled, gateway untouched", async () => {
     const res = await callGet(`?error=access_denied&state=${STATE}`);
@@ -117,8 +139,8 @@ describe("GET /api/auth/google/callback — code exchange + session (D9)", () =>
     expect(locationOf(res)).toBe("/app/settings");
 
     const setCookies = res.headers.getSetCookie().join("\n");
-    expect(setCookies).toContain("pp_access=access.jwt.value");
-    expect(setCookies).toContain("pp_refresh=refresh.jwt.value");
+    expect(setCookies).toContain("__Host-pp_access=access.jwt.value");
+    expect(setCookies).toContain("__Host-pp_refresh=refresh.jwt.value");
     // State cookie is cleared even on success — read-once semantics.
     expect(setCookies).toContain("pp_g_oauth=;");
     expect(setCookies).toContain("Max-Age=0");
@@ -162,8 +184,8 @@ describe("GET /api/auth/google/callback — code exchange + session (D9)", () =>
     expect(locationOf(res)).toBe("/login?error=google");
 
     const setCookies = res.headers.getSetCookie().join("\n");
-    expect(setCookies).not.toContain("pp_access=");
-    expect(setCookies).not.toContain("pp_refresh=");
+    expect(setCookies).not.toContain("__Host-pp_access=");
+    expect(setCookies).not.toContain("__Host-pp_refresh=");
   });
 
   it("redirects a malformed gateway success (no access_token) to /login?error=google", async () => {

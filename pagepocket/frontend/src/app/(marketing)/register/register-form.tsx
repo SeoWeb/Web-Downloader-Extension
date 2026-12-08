@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -59,12 +59,13 @@ export default function RegisterForm({
 }: {
   googleEnabled: boolean;
 }) {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const [serverError, setServerError] = useState<string | null>(
     () => GOOGLE_ERRORS[searchParams.get("error") ?? ""] ?? null,
   );
-  const [conflictEmail, setConflictEmail] = useState<string | null>(null);
+  // Set after ANY 2xx: the outcome is deliberately identical for new and
+  // already-registered emails (no enumeration).
+  const [submittedEmail, setSubmittedEmail] = useState<string | null>(null);
 
   const {
     register,
@@ -80,7 +81,6 @@ export default function RegisterForm({
 
   async function onSubmit(data: RegisterValues) {
     setServerError(null);
-    setConflictEmail(null);
     try {
       const res = await fetch("/api/session/register", {
         method: "POST",
@@ -94,19 +94,37 @@ export default function RegisterForm({
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        if (res.status === 409) {
-          setServerError("An account with this email already exists");
-          setConflictEmail(data.email);
-          return;
-        }
         setServerError(body.error ?? "Something went wrong");
         return;
       }
 
-      router.push("/app/onboarding");
+      setSubmittedEmail(data.email);
     } catch {
       setServerError("Network error — please try again");
     }
+  }
+
+  if (submittedEmail) {
+    return (
+      <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4">
+        <div
+          className="w-full max-w-sm space-y-4 text-center"
+          data-testid="register-confirmation"
+        >
+          <h1 className="text-2xl font-semibold">Check your details</h1>
+          <p className="text-muted-foreground text-sm">
+            If this email is new, we&apos;ve created your account — sign in to
+            continue.
+          </p>
+          <Link
+            href={`/login?email=${encodeURIComponent(submittedEmail)}`}
+            className={buttonVariants({ className: "w-full" })}
+          >
+            Sign in
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -186,16 +204,6 @@ export default function RegisterForm({
           {serverError && (
             <div className="text-destructive text-sm">
               <p>{serverError}</p>
-              {conflictEmail && (
-                <p className="mt-1">
-                  <Link
-                    href={`/login?email=${encodeURIComponent(conflictEmail)}`}
-                    className="text-primary hover:underline"
-                  >
-                    Sign in instead
-                  </Link>
-                </p>
-              )}
             </div>
           )}
 

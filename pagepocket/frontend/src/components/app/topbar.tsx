@@ -61,9 +61,12 @@ export function AppTopbar() {
   }
 
   return (
-    <header className="flex h-14 items-center justify-between border-b border-border px-4">
-      <div className="relative flex items-center gap-2 max-w-md" ref={containerRef}>
-        <Search className="size-4 text-muted-foreground" />
+    <header className="border-border flex h-14 items-center justify-between border-b px-4">
+      <div
+        className="relative flex max-w-md items-center gap-2"
+        ref={containerRef}
+      >
+        <Search className="text-muted-foreground size-4" />
         <form
           className="flex-1"
           onSubmit={(e) => {
@@ -91,22 +94,22 @@ export function AppTopbar() {
               setTimeout(() => setShowPreview(false), 150);
             }}
             placeholder="Search pages..."
-            className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="placeholder:text-muted-foreground w-full bg-transparent text-sm outline-none"
           />
         </form>
         {showPreview && previewData && previewData.results.length > 0 && (
-          <div className="absolute top-full left-0 right-0 mt-1 rounded-lg border border-border bg-popover shadow-lg z-50 overflow-hidden">
+          <div className="border-border bg-popover absolute top-full right-0 left-0 z-50 mt-1 overflow-hidden rounded-lg border shadow-lg">
             {previewData.results.map((result) => (
               <button
                 key={result.page_id}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent"
+                className="hover:bg-accent flex w-full items-center gap-2 px-3 py-2 text-left text-sm"
                 onMouseDown={(e) => {
                   e.preventDefault();
                   router.push(`/app/pages/${result.page_id}`);
                   setShowPreview(false);
                 }}
               >
-                <Search className="size-3 shrink-0 text-muted-foreground" />
+                <Search className="text-muted-foreground size-3 shrink-0" />
                 <span className="truncate">{result.title}</span>
               </button>
             ))}
@@ -117,14 +120,19 @@ export function AppTopbar() {
         <ThemeToggle />
         <DropdownMenu>
           <DropdownMenuTrigger
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg hover:bg-muted hover:text-foreground dark:hover:bg-muted/50"
+            className="hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 inline-flex size-8 shrink-0 items-center justify-center rounded-lg"
             aria-label="User menu"
           >
             <User className="size-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onClick={() => router.push("/app/settings/security")}
+            >
+              Security
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={handleLogout}>
-              <LogOut className="size-4 mr-2" />
+              <LogOut className="mr-2 size-4" />
               Log out
             </DropdownMenuItem>
           </DropdownMenuContent>
