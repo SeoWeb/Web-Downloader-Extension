@@ -2030,10 +2030,10 @@ export async function resumeServerDownload(
         // re-fetch applies the same fetch security policy as the RequestQueue:
         // the checkpoint's tabUrl is the document URL, so a policy refusal
         // (non-http(s) scheme, private/intranet host for a public page,
-        // violating redirect hop) throws a "blocked" error BEFORE any request
+        // final redirect URL on a disallowed host) throws a "blocked" error BEFORE any request
         // is made to the offending host, and credentials ride only when the
         // policy permits them for this document URL. The 60-second per-resource
-        // bound still applies to the whole policyFetch (every hop).
+        // bound still applies to the whole policyFetch.
         const { response } = await policyFetch(entry.url, {
           documentUrl: tabUrl,
           signal: resumeAbort

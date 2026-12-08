@@ -200,23 +200,24 @@ An abort or timeout that occurs while the `RequestQueue` reads a response body S
 - **WHEN** the request timeout fires while the body is being read
 - **THEN** the request settles once with a `timeout`-category error and no retry is scheduled
 
-### Requirement: Redirect hops are validated before being requested
+### Requirement: Redirect destinations are validated
 
-Asset fetches SHALL NOT follow redirects blindly. Each redirect hop's target URL SHALL be checked against the fetch security policy (http(s) only, private/internal hosts only when the archived document itself is on that host or a private host) before any request is sent to it, cookies SHALL never be sent to a hop outside the archived document's site, and the number of hops SHALL be bounded. A hop that violates the policy SHALL fail the request with a `blocked`-category error without contacting the hop's host.
+Asset fetches SHALL check the initial URL against the fetch security policy (http(s) only, private/internal hosts only when the archived document itself is on that host or a private host) before any request is sent, then issue a single `redirect: "follow"` request and check the response's FINAL URL against the same policy, discarding a response whose final URL violates it unread. Intermediate redirect hops SHALL NOT be claimed to be validated: an MV3 service worker cannot observe them (`redirect: "manual"` always yields an opaque redirect), and the hop limit is the browser's own. Cookies SHALL be sent only for URLs on the archived document's site; a credentialed response that ended off-site SHALL be dropped and re-requested cookieless. A redirected asset SHALL be fetched once (no probe-then-follow double fetch). A final URL that violates the policy SHALL fail the request with a `blocked`-category error.
 
-#### Scenario: Public asset redirecting to a private host is never requested
+#### Scenario: Public asset redirecting to a private host is refused
 
-- **GIVEN** a page on a public site references `https://cdn.example/img.png`, which responds `302 Location: http://192.168.1.1/admin`
+- **GIVEN** a page on a public site references `https://cdn.example/img.png`, which redirects to `http://192.168.1.1/admin`
 - **WHEN** the queue fetches the asset
-- **THEN** no request is sent to `192.168.1.1`
+- **THEN** the response whose final URL is `192.168.1.1` is discarded unread
 - **AND** the asset fails with a `blocked`-category error
 
-#### Scenario: Allowed redirect chain is followed
+#### Scenario: Allowed redirect is fetched once
 
-- **WHEN** an asset redirects through public http(s) hops within the hop limit
-- **THEN** the final resource is fetched and archived, and cookies were attached only to same-site hops
+- **WHEN** an asset redirects to a public http(s) destination
+- **THEN** exactly one request is made and the final resource is archived
+- **AND** cookies were attached only if the request and final URL are on the document's site
 
-#### Scenario: Redirect loop is bounded
+#### Scenario: Credentialed redirect off-site is re-requested cookieless
 
-- **WHEN** an asset's redirects exceed the hop limit
-- **THEN** the request fails without further requests
+- **WHEN** a credentialed same-site request ends on a cross-site URL
+- **THEN** that response is dropped and the asset is re-requested once without credentials

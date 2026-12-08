@@ -16,46 +16,40 @@
  *   (b) loopback / private / link-local / CGNAT / unique-local IP literals and
  *       localhost / *.local / *.internal / single-label hosts are refused
  *       unless the archived document is itself on such a host;
- *   (c) cookies are only sent to the archived document's own origin / site —
- *       re-decided per redirect hop, so a cross-site hop is always cookieless;
- *   (d) redirect hops are validated with the same policy BEFORE they are
- *       requested, and a chain is bounded by `MAX_REDIRECT_HOPS`.
+ *   (c) cookies are only sent to the archived document's own origin / site,
+ *       and a response that was reached through a redirect off that site is
+ *       never delivered credentialed (it is re-requested cookieless);
+ *   (d) the initial URL is checked BEFORE it is requested, and the FINAL
+ *       (post-redirect) URL is checked after the fact: a response that
+ *       landed on a disallowed host is discarded unread.
  * When the request carries no `documentUrl` the safe behaviour applies
  * (credentials omitted, private hosts refused).
  * Limitation: a public hostname that DNS-resolves to a private address
  * cannot be detected from an extension (no resolver API).
  *
  * ---------------------------------------------------------------------------
- * Redirect handling — verified manual-redirect semantics (design D9, task 6.2)
+ * Redirect handling — what an MV3 extension can and cannot enforce
  * ---------------------------------------------------------------------------
- * `policyFetch` issues the initial request with `redirect: "manual"` and then
- * follows redirects itself, validating every `Location` hop before requesting
- * it — IF the Location is readable. Chromium's MV3 service worker returns an
- * `opaqueredirect` filtered response for manual-redirect fetches (status 0,
- * empty header list — no readable `Location`), even with host permissions:
- * host permissions grant CORS-pass and body readability, but the
- * manual-redirect filter is applied regardless (this is the standardized
- * "opaqueredirect" response). The codebase already models this: the
- * credentialed path in RequestQueue.executeRequest branches on
- * `response.type === "opaqueredirect"` after issuing a `redirect: "manual"`
- * request, and its tests stub exactly that shape.
- *
- * ACTIVE PRODUCTION PATH (MV3 SW): the manual probe comes back as
- * `opaqueredirect`, so `policyFetch` takes the documented D9 fallback — ONE
- * re-request of the (already policy-checked) initial URL with
- * `redirect: "follow"`, ALWAYS cookieless (credentials must never ride an
- * automatically-followed chain: the browser applies its own, broader
- * same-site cookie rules per hop), followed by the final-URL policy
- * assertion, which refuses a chain that landed on a disallowed host. The
- * residual risk — the browser itself contacts intermediate hops the extension
- * cannot inspect — is inherent to follow mode and accepted by design D9; the
- * extension never issues a request TO the disallowed final host itself (the
- * response is refused unread and surfaces as a `blocked` error).
- *
- * Where a readable `Location` IS available (contexts that return real
- * redirect responses for `manual` — modelled directly in the unit tests),
- * `policyFetch` follows hops itself: every hop is validated BEFORE it is
- * requested, cookies are re-decided per hop, and the chain is bounded.
+ * In a Chromium MV3 service worker a `redirect: "manual"` fetch ALWAYS
+ * yields an `opaqueredirect` filtered response (status 0, no readable
+ * `Location`), so per-hop inspection from `fetch()` is impossible. This
+ * module therefore does NOT pretend to validate hops: it issues ONE request
+ * with `redirect: "follow"` and the correct credential mode, then validates
+ * `response.url` (the final URL) and discards the response if it is not
+ * allowed. Consequences, stated honestly:
+ *   - intermediate hops are contacted by the browser and are NOT checked;
+ *     only the destination is. The extension never reads a body from a
+ *     disallowed destination (the response is cancelled unread), but the
+ *     browser may have issued a request to it (blind GET, no body exposed);
+ *   - the hop limit is the browser's own (Chromium: 20); the extension
+ *     cannot enforce a smaller one;
+ *   - cookies on a followed chain follow the browser's per-hop cookie rules.
+ *     If the final URL is outside the archived document's site, the
+ *     credentialed response is dropped and the resource is re-requested
+ *     cookieless (only for credentialed cross-site redirects; ordinary
+ *     redirects cost a single request).
+ * A cheap real per-hop mechanism (chrome.webRequest / declarativeNetRequest
+ * redirect observation) would need extra permissions and was not adopted.
  */
 
 import { RequestQueueError } from "../types/queue";
@@ -242,31 +236,23 @@ export function shouldSendCredentials(
 }
 
 // ---------------------------------------------------------------------------
-// policyFetch — policy-enforcing fetch with per-hop redirect validation
+// policyFetch — policy-enforcing fetch (initial URL before, final URL after)
 // ---------------------------------------------------------------------------
-
-/** Maximum number of redirects followed after the initial request (design D9). */
-export const MAX_REDIRECT_HOPS = 5;
-
-/** HTTP redirect statuses whose `Location` a fetch may follow. */
-const REDIRECT_STATUSES: ReadonlySet<number> = new Set([
-  301, 302, 303, 307, 308,
-]);
 
 export interface PolicyFetchOptions {
   /**
    * The archived document's URL — the document the fetch policy judges every
-   * URL (and every redirect hop) against. Omit for "no document known"
-   * (safe behaviour: cookieless, private hosts refused).
+   * URL (initial and final) against. Omit for "no document known" (safe
+   * behaviour: cookieless, private hosts refused).
    */
   documentUrl?: string;
-  /** Cancellation/timeout signal; applies to the whole request incl. hops. */
+  /** Cancellation/timeout signal; applies to the whole request. */
   signal?: AbortSignal;
   /**
    * "auto" (default) chooses credentials via `shouldSendCredentials` for the
-   * initial URL (and re-decides per redirect hop). An explicit
-   * RequestCredentials forces that mode for the initial request (hops still
-   * re-decide per policy — a cross-site hop is never sent cookies).
+   * initial URL. An explicit RequestCredentials forces that mode for the
+   * request (a credentialed response that ended off-site is still dropped
+   * and re-requested cookieless).
    */
   credentials?: RequestCredentials | "auto";
   /** Request headers (User-Agent, Accept, Referer, caller hints, ...). */
@@ -281,37 +267,34 @@ export interface PolicyFetchResult {
   usedCredentials: boolean;
 }
 
-/** True for an `opaqueredirect` (manual-redirect) response — no Location. */
-function isOpaqueRedirect(response: Response): boolean {
-  return response.type === "opaqueredirect";
-}
-
-/** True for a redirect status a fetch may follow. */
-function isRedirectStatus(status: number | undefined): boolean {
-  return typeof status === "number" && REDIRECT_STATUSES.has(status);
-}
-
-interface FetchHopOptions {
+interface FetchOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
 }
 
-/** Issue one GET for a hop with the given credentials decision. */
-async function fetchHop(
+/** Issue one GET following redirects with the given credentials decision. */
+async function fetchFollowing(
   url: string,
   credentials: RequestCredentials,
-  { headers, signal }: FetchHopOptions,
+  { headers, signal }: FetchOptions,
 ): Promise<Response> {
   return await fetch(url, {
     method: "GET",
     headers,
     mode: "cors",
-    // Manual mode: this function decides per hop whether the next URL may be
-    // requested (design D9). Non-redirect responses come back unchanged.
-    redirect: "manual",
+    redirect: "follow",
     credentials,
     signal,
   });
+}
+
+/** Cancel an unread body without surfacing errors. */
+function discard(response: Response): void {
+  try {
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Stubbed/locked bodies in tests or exotic environments — ignore.
+  }
 }
 
 /**
@@ -319,15 +302,14 @@ async function fetchHop(
  *
  * - Refuses the initial URL — non-http(s) schemes, private/intranet hosts for
  *   public pages — BEFORE any request is issued ("blocked" RequestQueueError).
- * - Follows redirects with per-hop `Location` validation (a violating hop
- *   fails with a `blocked` error without contacting the hop's host), at most
- *   `MAX_REDIRECT_HOPS` hops, and cookies re-decided per hop (never sent to a
- *   hop outside the archived document's site).
- * - When the platform returns `opaqueredirect` (MV3 service worker), takes
- *   the documented D9 fallback: a single cookieless `redirect: "follow"`
- *   re-request of the already-validated initial URL, refused via the
- *   final-URL policy assertion if the followed chain ends on a disallowed
- *   host (see the module doc for the verified semantics and residual risk).
+ * - Issues ONE `redirect: "follow"` request (credentials only for the
+ *   document's own site) and checks `response.url`: a final URL that violates
+ *   the policy fails with a `blocked` error and the response is discarded
+ *   unread. Intermediate hops cannot be inspected from an MV3 service worker
+ *   (see the module doc) and are therefore not validated, nor is the hop
+ *   count bounded by this module.
+ * - A credentialed request that ends off-site, or fails at the network/CORS
+ *   level, is re-requested once cookieless.
  *
  * Abort rejections (caller `signal`) propagate unchanged so callers can
  * distinguish user cancellation/timeouts from policy refusals.
@@ -337,7 +319,7 @@ export async function policyFetch(
   options: PolicyFetchOptions = {},
 ): Promise<PolicyFetchResult> {
   const { documentUrl, signal } = options;
-  const hopOptions: FetchHopOptions = { headers: options.headers, signal };
+  const fetchOptions: FetchOptions = { headers: options.headers, signal };
 
   // (a)/(b) Refuse the initial URL before any request is issued.
   const initialViolation = getFetchPolicyViolation(url, documentUrl);
@@ -354,100 +336,54 @@ export async function policyFetch(
       ? shouldSendCredentials(url, documentUrl)
       : options.credentials === "include";
 
-  let hopUrl = url;
+  /** Refuse a response whose final URL is disallowed; discard it unread. */
+  const assertFinalUrlAllowed = (response: Response): void => {
+    const finalUrl = response.url;
+    if (!finalUrl || finalUrl === url) return;
+    const violation = getFetchPolicyViolation(finalUrl, documentUrl);
+    if (violation) {
+      discard(response);
+      throw new RequestQueueError(
+        `Blocked redirect ${url} -> ${finalUrl}: ${violation}`,
+        "blocked",
+      );
+    }
+  };
+
   let usedCredentials = credentialed;
-  let response = await fetchHop(
-    hopUrl,
-    usedCredentials ? "include" : "omit",
-    hopOptions,
-  );
-
-  for (let hops = 0; hops <= MAX_REDIRECT_HOPS; hops++) {
-    // `headers` is optional-chained because callers in tests stub fetch with
-    // minimal Response-like objects ({ ok, blob }); a response without a
-    // readable header list simply has no followable Location.
-    const location = response.headers?.get("location") ?? null;
-
-    // D9 FALLBACK — manual mode gave no readable Location (MV3 service
-    // worker `opaqueredirect`, or a redirect status with an unreadable
-    // header list). Re-request the already policy-checked initial URL once
-    // with follow mode, ALWAYS cookieless, and rely on the final-URL policy
-    // assertion below (see module doc for why this is safe and what the
-    // residual risk is). Cost: a redirecting resource is requested twice;
-    // non-redirected resources keep the single manual request.
-    if (
-      isOpaqueRedirect(response) ||
-      (isRedirectStatus(response.status) && location === null)
-    ) {
-      const followed = await fetch(hopUrl, {
-        method: "GET",
-        headers: options.headers,
-        mode: "cors",
-        redirect: "follow",
-        credentials: "omit",
-        signal,
-      });
-      const finalUrl = followed.url;
-      if (finalUrl && finalUrl !== hopUrl) {
-        const finalViolation = getFetchPolicyViolation(finalUrl, documentUrl);
-        if (finalViolation) {
-          throw new RequestQueueError(
-            `Blocked redirect ${hopUrl} -> ${finalUrl}: ${finalViolation}`,
-            "blocked",
-          );
-        }
-      }
-      // The followed chain was cookieless by construction.
-      return { response: followed, usedCredentials: false };
-    }
-
-    // Not a redirect (or a redirect we cannot follow): this is the response.
-    if (!isRedirectStatus(response.status) || location === null) {
-      return { response, usedCredentials };
-    }
-
-    // Bounded chain: after MAX_REDIRECT_HOPS followed redirects, refuse to
-    // request another hop (redirect loops end here without further requests).
-    if (hops === MAX_REDIRECT_HOPS) {
-      throw new RequestQueueError(
-        `Blocked redirect chain from ${url}: exceeded the ${MAX_REDIRECT_HOPS}-hop limit`,
-        "blocked",
-      );
-    }
-
-    // Validate the NEXT hop BEFORE requesting it — a violating hop fails the
-    // request with a "blocked" error without contacting the hop's host.
-    let nextUrl: string;
-    try {
-      nextUrl = new URL(location, hopUrl).href; // Location may be relative
-    } catch {
-      throw new RequestQueueError(
-        `Blocked redirect from ${hopUrl}: unparseable Location header`,
-        "network",
-      );
-    }
-    const hopViolation = getFetchPolicyViolation(nextUrl, documentUrl);
-    if (hopViolation) {
-      throw new RequestQueueError(
-        `Blocked redirect ${hopUrl} -> ${nextUrl}: ${hopViolation}`,
-        "blocked",
-      );
-    }
-
-    // (c) Cookies never sent to a hop outside the archived document's site —
-    // re-decided per hop, so after a cross-site hop every following request
-    // stays cookieless (the credential decision never upgrades).
-    usedCredentials =
-      usedCredentials && shouldSendCredentials(nextUrl, documentUrl);
-
-    hopUrl = nextUrl;
-    response = await fetchHop(
-      hopUrl,
-      usedCredentials ? "include" : "omit",
-      hopOptions,
+  let response: Response;
+  try {
+    response = await fetchFollowing(
+      url,
+      credentialed ? "include" : "omit",
+      fetchOptions,
     );
+  } catch (error) {
+    // A credentialed CORS request can fail where a cookieless one succeeds
+    // (e.g. a same-site asset redirecting to a wildcard-CORS CDN). Aborts
+    // are never retried.
+    if (!credentialed || signal?.aborted) throw error;
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    usedCredentials = false;
+    response = await fetchFollowing(url, "omit", fetchOptions);
+  }
+  assertFinalUrlAllowed(response);
+
+  // The chain left the document's site while carrying cookies: never
+  // deliver that response — re-request cookieless instead.
+  if (
+    usedCredentials &&
+    response.url &&
+    response.url !== url &&
+    !shouldSendCredentials(response.url, documentUrl)
+  ) {
+    discard(response);
+    usedCredentials = false;
+    response = await fetchFollowing(url, "omit", fetchOptions);
+    assertFinalUrlAllowed(response);
   }
 
-  // Unreachable: the loop either returned a final response or threw.
   return { response, usedCredentials };
 }

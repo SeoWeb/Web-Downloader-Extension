@@ -856,12 +856,14 @@ export class RequestQueue {
    * - Credentials (cookies) are sent only when the resource is same-origin /
    *   same-site with the archived document (`request.documentUrl`); otherwise
    *   and when no document URL is known, `credentials: "omit"`. A credentialed
-   *   4xx is retried once cookieless; a credentialed redirect is never
-   *   followed with cookies (policyFetch re-requests redirects cookieless).
+   *   4xx is retried once cookieless; a credentialed response that ended
+   *   off-site after a redirect is dropped and re-requested cookieless
+   *   (policyFetch).
    * - The fetch security policy is enforced by `policyFetch` (design D9) for
-   *   the initial URL AND every redirect hop; a response whose final
-   *   (redirected) URL violates the policy is additionally refused unread
-   *   here (defense in depth).
+   *   the initial URL (before the request) and the FINAL redirected URL
+   *   (after it; intermediate hops cannot be inspected in an MV3 service
+   *   worker); a response whose final URL violates the policy is refused
+   *   unread, and re-checked here (defense in depth).
    * - Opaque (`no-cors`) responses are flagged on the result, never read.
    * - The no-cors fallback is kept only for images (cacheable/usable); the
    *   spec-illegal navigate-mode fallback has been removed.
@@ -953,14 +955,13 @@ export class RequestQueue {
 
     try {
       try {
-        // (design D9 / task 6.3) policyFetch enforces the fetch security
-        // policy for the initial URL AND every redirect hop: non-http(s) and
-        // private/intranet refusals are "blocked" errors raised BEFORE any
-        // request touches the violating host; the credentials decision for
-        // this document URL, the 5-hop limit, and — on the MV3 service
-        // worker's opaqueredirect manual responses — the documented
-        // cookieless follow-fallback with final-URL validation all live
-        // there too.
+        // (design D9) policyFetch enforces the fetch security policy: the
+        // initial URL is refused BEFORE any request (non-http(s), private/
+        // intranet), then ONE redirect:"follow" request is made with the
+        // credentials decision for this document URL, and the final
+        // (post-redirect) URL is validated, discarding a disallowed
+        // response unread. Per-hop checks are impossible in an MV3 service
+        // worker (redirect:"manual" is always opaque).
         const primary = await policyFetch(request.url, {
           documentUrl: request.documentUrl,
           signal: composite.signal,
@@ -977,8 +978,7 @@ export class RequestQueue {
           response.status < 500
         ) {
           // One cookieless retry — some servers reject requests that carry
-          // cookies they do not recognize. (Redirects are already re-requested
-          // cookieless inside policyFetch.)
+          // cookies they do not recognize.
           const retry = await policyFetch(request.url, {
             documentUrl: request.documentUrl,
             signal: composite.signal,

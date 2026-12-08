@@ -91,7 +91,7 @@ The system SHALL provide a `RESUME_SERVER_DOWNLOAD` message action that reads th
 
 ### Requirement: Resource re-fetch for resume
 
-The system SHALL re-fetch resource blobs directly from their original URLs using the checkpoint's `resourceUrls` list. Direct fetching is used instead of the content script because the content script may not be available after a service worker restart. For each URL in the list, the system SHALL fetch the resource with a 60-second timeout and create a blob for upload. Every resume re-fetch SHALL apply the same fetch security policy as the `RequestQueue`: non-http(s) URLs and disallowed private/internal hosts SHALL be skipped without a request, credentials SHALL be attached only when the policy permits them for the checkpoint's document URL, and redirect hops SHALL be validated before being requested.
+The system SHALL re-fetch resource blobs directly from their original URLs using the checkpoint's `resourceUrls` list. Direct fetching is used instead of the content script because the content script may not be available after a service worker restart. For each URL in the list, the system SHALL fetch the resource with a 60-second timeout and create a blob for upload. Every resume re-fetch SHALL apply the same fetch security policy as the `RequestQueue`: non-http(s) URLs and disallowed private/internal hosts SHALL be skipped without a request, credentials SHALL be attached only when the policy permits them for the checkpoint's document URL, and the final URL after redirects SHALL be validated against the policy (intermediate hops cannot be inspected in an MV3 service worker).
 
 #### Scenario: Resource re-fetch succeeds
 
