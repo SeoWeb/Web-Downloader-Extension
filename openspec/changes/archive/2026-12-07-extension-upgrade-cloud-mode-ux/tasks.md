@@ -56,7 +56,7 @@
 - [x] 4.2 Add the notice strings to `en.json`: body text (HTML and assets uploaded, same-site cookies used for asset fetches, retention, privacy link) and the "Got it" button. Add English fallbacks to all other locales. Confirm the retention wording with the operator (design Open Questions).
 - [x] 4.3 Leave `background.js:18-33` unchanged for updates (no tab on update). Optionally add one disclosure paragraph to the welcome page (`src/components/welcome/index.tsx`).
 - [x] 4.4 Unit tests: the notice shows when there is no ack, hides after "Got it", reappears when the version is raised, and the announcement stays hidden until the notice is acknowledged
-- [ ] 4.5 Update the Chrome Web Store listing source text `description/en.md`:
+- [x] 4.5 Update the Chrome Web Store listing source text `description/en.md`:
   - State that pages are processed on the PagePocket server.
   - Remove or qualify the offline-only phrasing (offline _copies_ are still produced as ZIPs).
   - Sync the other `description/*.md` files.
