@@ -34,6 +34,7 @@ configure_logging()
 trusted_proxy_verdict = check_trusted_proxy_drift()
 
 from middleware import AuthMiddleware
+from middleware.login_throttle import LoginThrottleMiddleware
 from middleware.rate_limit import RateLimitMiddleware, RedisRateLimiter
 from routers import archive as archive_router
 from routers import auth as auth_router
@@ -61,7 +62,8 @@ async def malformed_body_handler(request, exc: RequestValidationError):
 # 429 rate-limit rejections — carry Access-Control-Allow-Origin. Auth stays
 # outside rate limiting so the per-user bucket sees request.state.user_id.
 limiter = RedisRateLimiter()
-app.add_middleware(RateLimitMiddleware, limiter=limiter)  # innermost
+app.add_middleware(LoginThrottleMiddleware, limiter=limiter)  # innermost (login only)
+app.add_middleware(RateLimitMiddleware, limiter=limiter)
 app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,  # outermost (added last)
