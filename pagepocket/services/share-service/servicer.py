@@ -410,6 +410,19 @@ class ShareServicer(share_pb2_grpc.ShareServiceServicer):
         until the gateway/proto contract carries it, all viewers of a token
         share one dedupe bucket (per-token, not per-viewer) — recorded as a
         contract gap for the follow-up proto revision.
+
+        Load note (pagepocket-edge-and-share-fixes 4.5): the gateway's
+        public asset routes (…/public/{token}/f/** and
+        …/public/{token}/images) call ValidateToken per asset hit, so this
+        view-recording path runs on every asset request, not only the
+        viewer/resolve route. With Redis up the INCR dedupe bounds the cost
+        to one UPDATE per token per TTL_VIEW_DEDUPE window (5 min); with
+        Redis down the fallback below is one synchronous UPDATE per asset
+        hit. Restricting the write to the viewer route needs a proto field
+        distinguishing asset from viewer validation (shared proto + stub
+        regeneration) — deliberately out of scope here; the gateway's asset
+        class limit (SHARE_ASSET_LIMIT_PER_WINDOW, 300/min per IP) and the
+        Cloudflare edge cache are the load controls until then.
         """
         viewer = getattr(request, "viewer_fingerprint", "") or "-"
         count = cache_incr(key_share_view(token_hash, viewer), TTL_VIEW_DEDUPE)

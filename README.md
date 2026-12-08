@@ -117,7 +117,9 @@ GitHub Actions workflows live in `.github/workflows/` and are path-filtered so o
 
 ## Production topology
 
-Verified against the live host (185.213.25.5) in Oct 2026:
+Verified against the live host in Oct 2026 (the origin IP is deliberately not
+published here — it is recorded in the private ops runbook
+[`scripts/prod/README.md`](scripts/prod/README.md)):
 
 | Host                    | Path                                                                                              | Backend                                                                                                             |
 | ----------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |

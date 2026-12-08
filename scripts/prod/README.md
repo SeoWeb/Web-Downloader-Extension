@@ -14,11 +14,32 @@ workflow, never ad-hoc.**
 | `app.pagepocket.app`    | falls through to the same frontend via nginx's implicit default-server block (works by accident — one explicit `server_name` block would make it intentional) | Next.js frontend                                                                             |
 | (none)                  | gateway `127.0.0.1:8090` — **no public hostname**; nginx does not front it today                                                                              | pagepocket api-gateway                                                                       |
 
-Header provenance:
+nginx provenance: the `:443` listener itself is reachable **only via
+Cloudflare** once the §1b lockdown is rolled out (generated allow-list +
+`set_real_ip_from` snippets, ufw, optional Authenticated Origin Pulls) —
+every path in the table above then exists exclusively behind the CF proxy.
 
-- `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP` / `Host` are set by **nginx**.
-- `CF-Connecting-IP` is set by the **Cloudflare edge** (real client IP — this is
-  what the gateway rate limiter keys on).
+### Header provenance (origin-access-control)
+
+- `X-Forwarded-Proto` / `Host` are set by **nginx**; `CF-Connecting-IP` is
+  set by the **Cloudflare edge** (real client IP).
+- **Real-IP restoration** (design D2): nginx restores the real client address
+  from `CF-Connecting-IP` for **Cloudflare-range peers only** —
+  `set_real_ip_from` for each published range + `real_ip_header
+CF-Connecting-IP` + `real_ip_recursive on`
+  (`/etc/nginx/snippets/cloudflare-realip.conf`, regenerated weekly by
+  `update-cloudflare-ips.sh`, §1b). `$remote_addr` then IS the verified
+  client everywhere in nginx.
+- **Overwrite, never pass through**: nginx OVERWRITES — on every proxied
+  request toward the frontend and the monolith — `X-Real-IP`,
+  `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and
+  `CF-Connecting-IP` (`X-Real-IP` / `X-Forwarded-For` / `CF-Connecting-IP`
+  ← the restored `$remote_addr`; `X-Forwarded-Proto` ← `https`;
+  `X-Forwarded-Host` ← `$host`). `$proxy_add_x_forwarded_for` is deliberately
+  NOT used (appending would preserve attacker-controlled hops; the monolith
+  keys on the rightmost XFF). Reference: `scripts/prod/nginx/header-overwrites.conf`.
+  A client-supplied forwarding header can never reach an upstream — once the
+  §1b rollout lands, the gateway/monolith rate-limit keys are trustworthy.
 - Reaching :8000/:8090 directly (not through the proxy) means **every
   forwarding header is client-supplied and spoofable** — that is the rationale
   for 5.11's loopback-only port bindings (below).
@@ -33,23 +54,167 @@ Health endpoints (both **GET only** — the monolith returns 405 for HEAD):
 - monolith `GET http://127.0.0.1:8000/api/v1/health` → `{"status":"ok","mysql":"ok",...}`
 - gateway `GET http://127.0.0.1:8090/api/v1/health` → `{"status":"ok","api_version":"v1","rate_limiter":"ok"}`
 
+## 1b. Origin lockdown — Cloudflare-only origin (origin-access-control)
+
+Status: **repo artifacts landed; HOST ROLLOUT PENDING (user/sudo)**. The prod
+check 2026-12-07 (§Context above) proved :443 served a direct request from
+any peer. Enforcement is three layers driven from ONE generated range list:
+
+1. **nginx allow-list** — `allow <CF range>;` per published range +
+   `deny all;` in every public `server{}` block (`pagepocket.app`,
+   `app.pagepocket.app`, `server.pagepocket.app`, default server)
+2. **Authenticated Origin Pulls** (optional, recommended) — mTLS client-cert
+   verification of Cloudflare's origin pulls; also stops other CF customers
+   pointing their zones at our IP (allow-list alone permits any CF-proxied
+   traffic)
+3. **ufw** — :80/:443/tcp only from CF ranges; :22 untouched (key-only)
+
+Repo artifacts (never executed against prod by CI — the host rollout is an
+operator act):
+
+- `scripts/prod/update-cloudflare-ips.sh` — fetches
+  `cloudflare.com/ips-v4` + `ips-v6` (`curl -fsS --max-time`; ANY fetch
+  failure aborts non-zero), validates EVERY line as a strict CIDR
+  (python3 `ipaddress`; empty/garbage/foreign-version lines abort; range-count
+  floors guard against a truncated body becoming a bare `deny all;`),
+  generates `cloudflare-allow.conf`, `cloudflare-realip.conf` and
+  `cloudflare-ufw.sh` into a staging dir, then runs `nginx -t` against a
+  SYNTHETIC config that includes the two nginx files (live config untouched).
+  - **DRY-RUN (default)**: prints diffs vs the installed copies; changes
+    nothing.
+  - **`--apply` (root)**: `.bak-<ts>` backups → atomic installs
+    (`/etc/nginx/snippets/cloudflare-{allow,realip}.conf` +
+    `/usr/local/sbin/cloudflare-ufw.sh`) → `nginx -t` on the FULL live
+    config → `systemctl reload nginx` ONLY on success. On ANY failure the
+    backups are restored, nginx is never reloaded, exit is non-zero — the
+    live config stays unchanged (spec scenario "Range list update is safe").
+    The ufw script is installed but NEVER executed by the script or any
+    automation.
+- `scripts/prod/nginx/` — copy-in reference snippets (`README.md` inside
+  explains each + the include pattern): `header-overwrites.conf`,
+  `default-server.conf` (444 + `ssl_reject_handshake`),
+  `authenticated-origin-pulls.conf`, `site-example.conf`
+- `scripts/prod/systemd/cloudflare-ips-update.{service,timer}` — weekly
+  refresh (Sunday 04:20 + `Persistent=true` catch-up; install steps in the
+  service-unit header). Results log via `logger -t cloudflare-ips-update` —
+  hook alerting to that tag.
+
+### Rollout order (user/sudo — do NOT reorder; each step gates the next)
+
+1. Backup: `sudo tar -czf ~/nginx-backup-$(date +%F).tgz /etc/nginx/sites-enabled/ /etc/nginx/nginx.conf`
+2. `sudo scripts/prod/update-cloudflare-ips.sh` (dry-run; review) →
+   `sudo scripts/prod/update-cloudflare-ips.sh --apply` (installs snippets +
+   reloads nginx — still harmless until sites include them)
+3. `app.pagepocket.app` FIRST: add the includes per
+   `scripts/prod/nginx/site-example.conf` (realip + allow-list +
+   header-overwrites) → `sudo nginx -t` → `sudo systemctl reload nginx`
+4. Verify BOTH probes (below): site still works VIA Cloudflare; direct-IP
+   probe now refused
+5. Roll to `pagepocket.app`, `server.pagepocket.app`, then the default
+   server (`scripts/prod/nginx/default-server.conf`, 444) — `nginx -t` +
+   reload + probes after EACH
+   - **GOTCHA:** before the 444 default server lands,
+     `app.pagepocket.app` "works by accident" via default-server
+     fall-through (§1 table). Once it lands, that fall-through returns 444 —
+     app.pagepocket.app MUST have its own explicit block by then (step 3
+     does this).
+6. Firewall: review then `sudo bash /usr/local/sbin/cloudflare-ufw.sh`
+   (pins SSH :22 open first, enables ufw, CF-only 80/443; idempotent).
+   Confirm the SSH session survives BEFORE disconnecting; re-run the probes.
+7. (Optional/recommended) AOP: download the origin-pull CA, stage
+   `ssl_verify_client optional` on ONE site + log `$ssl_client_verify` for a
+   day, then flip to `on` (`scripts/prod/nginx/authenticated-origin-pulls.conf`)
+8. Install the weekly timer (exact commands in
+   `scripts/prod/systemd/cloudflare-ips-update.service` header)
+9. Record both probes in the log table below
+
+Rollback: restore a `.bak-<ts>` snippet (or remove the includes) →
+`nginx -t` → reload; firewall: delete the `cloudflare-web` rules
+(`sudo ufw status numbered` → `sudo ufw delete <n>`) or `sudo ufw disable`.
+Code stays backward compatible (D3's client-ip fallback ordering).
+
+### Probes (run after EVERY nginx or firewall change — spec: recorded evidence)
+
+Direct-origin (from a NON-Cloudflare network — phone hotspot, home line):
+
+```bash
+curl -sk --resolve pagepocket.app:443:185.213.25.5 https://pagepocket.app/ -o /dev/null -w '%{http_code}\n'
+# EXPECT: connection refused/reset, TLS failure, or 403/444 — NEVER page content
+# repeat with --resolve server.pagepocket.app:443:185.213.25.5 https://server.pagepocket.app/
+```
+
+Header-spoof (through Cloudflare — proves restoration, not just blocking):
+
+```bash
+curl -sS -H 'CF-Connecting-IP: 203.0.113.9' -o /dev/null -w '%{http_code}\n' https://app.pagepocket.app/api/session
+# then on the host: sudo tail -n 5 /var/log/nginx/access.log
+# EXPECT: YOUR real public IP as $remote_addr (restored via CF-Connecting-IP);
+# 203.0.113.9 must appear NOWHERE (nginx overwrites, never passes through — §1)
+```
+
+### Probe log (spec: both probes recorded after every nginx/firewall change)
+
+| Date | Change | Direct-origin result | Spoof result | Operator |
+| ---- | ------ | -------------------- | ------------ | -------- |
+|      |        |                      |              |          |
+|      |        |                      |              |          |
+
+### Cloudflare cache rule — share assets (task 4.6; decision recorded)
+
+Create ONE edge cache rule in the Cloudflare dashboard (zone
+`pagepocket.app`): match path **`/api/sc/*/assets/*`** (the share-proxy
+asset subpath) → _Eligible for cache_ + **Respect origin cache-control**
+(origin sends `Cache-Control: public, max-age=3600`). Nothing else becomes
+cacheable.
+
+**Decision (Open Question "cache max-age vs revocation latency" — resolved):
+the origin keeps `Cache-Control: public, max-age=3600` UNCHANGED** — the
+share-proxy `route.ts` is NOT modified by this change (out of scope). The
+documented trade-off: after a share link is revoked, its assets can still be
+served from the Cloudflare edge for up to **1 h**. If faster revocation is
+ever needed, lower the origin max-age to 300 s (route.ts asset-response
+headers) — the rule respects origin headers, so no edge-side change is
+required.
+
+### Share traffic notes (rate classes + share-service load, D4/task 4.5)
+
+- **Rate classes:** share ASSET reads (`/api/v1/share/public/{token}/f/**`
+  - `/images`) run in their own gateway class — env
+    `SHARE_ASSET_LIMIT_PER_WINDOW` (default **300**/min per IP, Redis
+    namespace `ip_share_asset:*`), independent of the 20/min share viewer
+    class (`ip_share_view:*`) and the auth class (`ip_auth:*`). Env-var
+    documentation: §2 table (`pagepocket/.env`). NOTE: the compose passthrough
+    in `pagepocket/docker-compose.yml` lands SEPARATELY (PM-arranged) — the
+    in-container default 300 applies regardless; set the var explicitly once
+    it is plumbable via compose.
+- **Share-service load (task 4.5 finding):** every asset hit (`/f/**`,
+  `/images`) calls share-service `ValidateToken`, which runs view recording.
+  With Redis UP the `view_count` DB write is deduped (max 1 UPDATE per token
+  per 5-min window). With Redis DOWN every asset hit falls back to a
+  SYNCHRONOUS DB UPDATE — an asset-heavy shared page (~100 assets) then
+  causes ~100 DB writes per view. **Keep Redis healthy** (roll procedure:
+  §3 step 5 / `roll-redis-password.sh` is a brief fail-open window by
+  design). Documented in `share-service/servicer.py::_record_view`; the edge
+  cache rule above absorbs repeat loads while Redis is up.
+
 ## 2. Environment files the host must have BEFORE the first hardened deploy
 
 `pagepocket/.env` (0600):
 
-| Variable                                                                                                        | Required?                                                       | Notes                                                                                                                                                                                                                                                                                  |
-| --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `REDIS_PASSWORD`                                                                                                | **REQUIRED** — prod compose refuses to render without it (5.10) | generate: `openssl rand -hex 24`; or run `scripts/prod/roll-redis-password.sh`                                                                                                                                                                                                         |
-| `JWT_SECRET`                                                                                                    | REQUIRED in practice                                            | gateway refuses to boot in prod with unset/dev-default (4.6); already differs from the default per the spike                                                                                                                                                                           |
-| `MYSQL_ROOT_PASSWORD`                                                                                           | REQUIRED by 5.12                                                | rotated off the committed default by `scripts/prod/rotate-credentials.sh`                                                                                                                                                                                                              |
-| `CORS_ALLOW_ORIGINS`                                                                                            | optional                                                        | default `https://pagepocket.app,https://app.pagepocket.app`; append published `chrome-extension://` origins                                                                                                                                                                            |
-| `TRUSTED_PROXIES`                                                                                               | optional (NARROWED default in compose)                          | default `172.18.0.1,172.17.0.1` — only the docker bridge gateway IPs a host→`127.0.0.1:8090` connection can be source-NATed to (nginx AND the host-side Next.js server both traverse docker-proxy). Verify the actual value on the host (see §TRUSTED_PROXIES rollout) and set it here |
-| `BASE_URL`                                                                                                      | **REQUIRED** (share arming, 4.8)                                | prod overlay refuses to render without it; the share-service fail-fast now actually runs (`ENVIRONMENT=production` is armed). Expected: `https://pagepocket.app` — confirm the public short-link host before the deploy                                                                |
-| `DB_PASSWORD_AUTH` / `DB_PASSWORD_ARCHIVE` / `DB_PASSWORD_LIBRARY` / `DB_PASSWORD_SEARCH` / `DB_PASSWORD_SHARE` | **REQUIRED** (D12/2.16)                                         | prod overlay refuses to render without them; the scoped users `pagepocket_<svc>` are created/rotated by `scripts/prod/rotate-db-users.sh`, which generates + writes these. Run it BEFORE the first deploy carrying the overlay (the render fails fast otherwise)                       |
-| `MAX_UPLOAD_BYTES`                                                                                              | optional                                                        | default `268435456` (256 MB, matching the gRPC limit)                                                                                                                                                                                                                                  |
-| `MAX_INGEST_ASSETS`                                                                                             | optional                                                        | default `200` — per-ingest asset-count cap (D2)                                                                                                                                                                                                                                        |
-| `GATEWAY_WORKERS`                                                                                               | optional                                                        | default `2` — uvicorn workers for the gateway (D1); Redis-backed limiter makes multi-worker safe                                                                                                                                                                                       |
-| `R2_*`                                                                                                          | as before                                                       | unchanged                                                                                                                                                                                                                                                                              |
+| Variable                                                                                                        | Required?                                                       | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `REDIS_PASSWORD`                                                                                                | **REQUIRED** — prod compose refuses to render without it (5.10) | generate: `openssl rand -hex 24`; or run `scripts/prod/roll-redis-password.sh`                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `JWT_SECRET`                                                                                                    | REQUIRED in practice                                            | gateway refuses to boot in prod with unset/dev-default (4.6); already differs from the default per the spike                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `MYSQL_ROOT_PASSWORD`                                                                                           | REQUIRED by 5.12                                                | rotated off the committed default by `scripts/prod/rotate-credentials.sh`                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `CORS_ALLOW_ORIGINS`                                                                                            | optional                                                        | default `https://pagepocket.app,https://app.pagepocket.app`; append published `chrome-extension://` origins                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `TRUSTED_PROXIES`                                                                                               | optional (NARROWED default in compose)                          | default `172.18.0.1,172.17.0.1` — only the docker bridge gateway IPs a host→`127.0.0.1:8090` connection can be source-NATed to (nginx AND the host-side Next.js server both traverse docker-proxy). Verify the actual value on the host (see §TRUSTED_PROXIES rollout) and set it here                                                                                                                                                                                                                                         |
+| `BASE_URL`                                                                                                      | **REQUIRED** (share arming, 4.8)                                | prod overlay refuses to render without it; the share-service fail-fast now actually runs (`ENVIRONMENT=production` is armed). Expected: `https://pagepocket.app` — confirm the public short-link host before the deploy                                                                                                                                                                                                                                                                                                        |
+| `DB_PASSWORD_AUTH` / `DB_PASSWORD_ARCHIVE` / `DB_PASSWORD_LIBRARY` / `DB_PASSWORD_SEARCH` / `DB_PASSWORD_SHARE` | **REQUIRED** (D12/2.16)                                         | prod overlay refuses to render without them; the scoped users `pagepocket_<svc>` are created/rotated by `scripts/prod/rotate-db-users.sh`, which generates + writes these. Run it BEFORE the first deploy carrying the overlay (the render fails fast otherwise)                                                                                                                                                                                                                                                               |
+| `MAX_UPLOAD_BYTES`                                                                                              | optional                                                        | default `268435456` (256 MB, matching the gRPC limit)                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `MAX_INGEST_ASSETS`                                                                                             | optional                                                        | default `200` — per-ingest asset-count cap (D2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `GATEWAY_WORKERS`                                                                                               | optional                                                        | default `2` — uvicorn workers for the gateway (D1); Redis-backed limiter makes multi-worker safe                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `SHARE_ASSET_LIMIT_PER_WINDOW`                                                                                  | optional                                                        | default `300` — per-IP share ASSET class limit (`pagepocket-edge-and-share-fixes` D4): `/api/v1/share/public/{token}/f/**` + `/images` rate-limit into their own Redis namespace `ip_share_asset:*`, independent of the 20/min viewer class (`ip_share_view:*`) and the auth class (`ip_auth:*`). The compose passthrough in `pagepocket/docker-compose.yml` lands SEPARATELY (PM-arranged) — until then the in-container default 300 applies regardless; set it here explicitly once plumbable. See §1b "Share traffic notes" |
+| `R2_*`                                                                                                          | as before                                                       | unchanged                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 `server/.env` (0600) — new interpolated keys (5.12):
 
@@ -817,21 +982,30 @@ lesson).
       host artifacts (`frontend-releases/`, `frontend-shared/`,
       `frontend-current`, old `frontend/.next.bak-*`, `next.log`) survive
       the reset
+- [ ] Origin lockdown rollout (§1b, origin-access-control): run
+      `update-cloudflare-ips.sh` (dry-run → `--apply`), stage the per-site
+      includes (`app.pagepocket.app` FIRST), run BOTH probes after each
+      step and record them in the §1b probe log, then the ufw script,
+      optional AOP (`optional` one day → `on`), and the weekly
+      `cloudflare-ips-update.timer` install (task 2.5)
 
 ## 12. Script inventory (`scripts/prod/`)
 
-| Script                         | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backup-mysql.sh`              | nightly per-DB `--single-transaction` dumps (5 pagepocket DBs + monolith) → `BACKUP_DIR` (default `/var/backups/mysql`; **prod uses `/home/siim/backups/mysql`** — user decision 2026-10-16, no sudo), log + freshness marker, 14-day pruning, optional rclone off-host copy. Dumps carry NO `CREATE DATABASE`/`USE` (D13/4.1) — restores must target an explicitly created scratch DB. **TAGGED mode (5.1/D3)**: `--tag <label> [--db NAME]... [--keep N] [--dry-run]` dumps to `$BACKUP_DIR/pre-deploy/<db>_<label>_<ts>.sql.gz` with COUNT-based retention (default keep 20 newest, `TAGGED_KEEP_COUNT`), rclone copy only if `BACKUP_RCLONE_REMOTE` is set, non-zero exit when a dump fails; tags must NOT contain `_` (filename `<db>_<tag>_<ts>` must stay parseable). Used by deploy-backend (`--tag pre-deploy-<sha12>`) and the §Monolith release checklist. Nightly mode unchanged |
-| `frontend-health.sh`           | three-probe frontend health check against `127.0.0.1:3000` (GET / → 2xx/3xx; GET /login → 200 + `>Sign in</a>` marker; GET /api/session → 200 JSON with an `authenticated` key); on any failure logs one `err` line (`logger -t pagepocket-frontend-health`) and restarts `pagepocket-frontend` ONCE, then exit 1. Run by the systemd timer every 2 min (§4a)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `rollback-backend.sh`          | backend CODE rollback (§10): reads `.deploy/last-good-sha` (last health-gate-passed deploy), refuses a dirty host tree, fail-closed DB gate — prints the exact per-dump restore commands from `$BACKUP_DIR/pre-deploy/` and exits 1 without `--i-restored-the-dumps` — then reset → build → up → gateway restart → health poll 30×2s. Flags: `--tag`, `--dry-run`, `--i-restored-the-dumps`. Never touches frontend/monolith/alembic                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `fix-cert-perms.sh`            | one-shot host cert/key hardening (7A.1/D10): group `pagepocket-certs` fixed GID 10002, keys `0640`, non-key certs `0644`, dir `0750`, `ca-key.pem` moved to `/root/pagepocket-ca/` `0600` (DRY-RUN by default; `--apply` needs root). MUST be applied together with the compose `group_add: ["10002"]` + container recreate (§9)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `systemd/pagepocket-frontend*` | the supervised-frontend units (`pagepocket-frontend.service`, `-frontend-health.service`, `-frontend-health.timer`): User=siim, WorkingDirectory=`pagepocket/frontend-current`, absolute-node ExecStart, Restart=always, journald; 2-min three-probe health timer (§4a — install steps in the unit headers)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `restore-drill.sh`             | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `rotate-credentials.sh`        | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default). Monolith recreate is overlay-safe: runs `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml` in server/ (equivalently guarded by the REQUIRED COMPOSE_FILE line in server/.env)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `rotate-db-users.sh`           | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `roll-redis-password.sh`       | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `archive-maintenance/loop.py`  | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Script                            | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backup-mysql.sh`                 | nightly per-DB `--single-transaction` dumps (5 pagepocket DBs + monolith) → `BACKUP_DIR` (default `/var/backups/mysql`; **prod uses `/home/siim/backups/mysql`** — user decision 2026-10-16, no sudo), log + freshness marker, 14-day pruning, optional rclone off-host copy. Dumps carry NO `CREATE DATABASE`/`USE` (D13/4.1) — restores must target an explicitly created scratch DB. **TAGGED mode (5.1/D3)**: `--tag <label> [--db NAME]... [--keep N] [--dry-run]` dumps to `$BACKUP_DIR/pre-deploy/<db>_<label>_<ts>.sql.gz` with COUNT-based retention (default keep 20 newest, `TAGGED_KEEP_COUNT`), rclone copy only if `BACKUP_RCLONE_REMOTE` is set, non-zero exit when a dump fails; tags must NOT contain `_` (filename `<db>_<tag>_<ts>` must stay parseable). Used by deploy-backend (`--tag pre-deploy-<sha12>`) and the §Monolith release checklist. Nightly mode unchanged |
+| `frontend-health.sh`              | three-probe frontend health check against `127.0.0.1:3000` (GET / → 2xx/3xx; GET /login → 200 + `>Sign in</a>` marker; GET /api/session → 200 JSON with an `authenticated` key); on any failure logs one `err` line (`logger -t pagepocket-frontend-health`) and restarts `pagepocket-frontend` ONCE, then exit 1. Run by the systemd timer every 2 min (§4a)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `rollback-backend.sh`             | backend CODE rollback (§10): reads `.deploy/last-good-sha` (last health-gate-passed deploy), refuses a dirty host tree, fail-closed DB gate — prints the exact per-dump restore commands from `$BACKUP_DIR/pre-deploy/` and exits 1 without `--i-restored-the-dumps` — then reset → build → up → gateway restart → health poll 30×2s. Flags: `--tag`, `--dry-run`, `--i-restored-the-dumps`. Never touches frontend/monolith/alembic                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `fix-cert-perms.sh`               | one-shot host cert/key hardening (7A.1/D10): group `pagepocket-certs` fixed GID 10002, keys `0640`, non-key certs `0644`, dir `0750`, `ca-key.pem` moved to `/root/pagepocket-ca/` `0600` (DRY-RUN by default; `--apply` needs root). MUST be applied together with the compose `group_add: ["10002"]` + container recreate (§9)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `systemd/pagepocket-frontend*`    | the supervised-frontend units (`pagepocket-frontend.service`, `-frontend-health.service`, `-frontend-health.timer`): User=siim, WorkingDirectory=`pagepocket/frontend-current`, absolute-node ExecStart, Restart=always, journald; 2-min three-probe health timer (§4a — install steps in the unit headers)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `update-cloudflare-ips.sh`        | fetch + strict-CIDR-validate Cloudflare's published ranges → generate `cloudflare-allow.conf` / `cloudflare-realip.conf` / `cloudflare-ufw.sh`; synthetic `nginx -t` before anything; DRY-RUN default (diffs only), `--apply` = `.bak-<ts>` backup → atomic install (`/etc/nginx/snippets/` + `/usr/local/sbin/`) → live `nginx -t` → reload ONLY on success; ANY failure restores backups, never reloads, non-zero exit (§1b)                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `nginx/*`                         | copy-in reference snippets for the host's live nginx config (NOT deployed automatically): `header-overwrites.conf` (overwrite semantics, D2), `default-server.conf` (444 + `ssl_reject_handshake`), `authenticated-origin-pulls.conf` (optional AOP staging), `site-example.conf` (include order per site), `README.md` (§1b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `systemd/cloudflare-ips-update.*` | weekly Cloudflare-range refresh (Sun 04:20 + catch-up): runs `update-cloudflare-ips.sh --apply` as root (contract above makes it safe to automate); results via `logger -t cloudflare-ips-update`; install steps in the unit header (§1b, task 2.5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `restore-drill.sh`                | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `rotate-credentials.sh`           | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default). Monolith recreate is overlay-safe: runs `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml` in server/ (equivalently guarded by the REQUIRED COMPOSE_FILE line in server/.env)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `rotate-db-users.sh`              | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `roll-redis-password.sh`          | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `archive-maintenance/loop.py`     | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## 13. close-cloud-lifecycle-gaps deploy record (2026-10-16)
 
@@ -1477,3 +1651,14 @@ release by the coordinator agent (user-ordered).
   (session + client residue 0/0; session storage dir removed).
 - **Confinement:** auth/library/search/share/archive-service have NO
   published ports (mTLS-only) — unchanged.
+
+## 16. Security notes
+
+- **Google takeover of unverified accounts — residual window** (task 6.2 doc
+  half, `pagepocket-edge-and-share-fixes`): when Google sign-in takes over an
+  unverified password account, refresh tokens are revoked and the password
+  hash is cleared — but the squatter's OUTSTANDING access JWT stays valid up
+  to its 1-hour expiry until `server-side-session-revocation` lands (its
+  `token_version` bump will invalidate outstanding tokens in the same
+  transaction; TODO at `services/auth-service/servicer.py:317-318`). ≤1 h
+  residual window, accepted and documented — revisit when that change ships.

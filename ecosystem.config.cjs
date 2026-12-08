@@ -3,6 +3,11 @@
 // scripts/prod/systemd/pagepocket-frontend.service (Restart=always, journald);
 // pm2 (esp. its cluster mode) is banned in prod. This file stays only as a
 // local-dev convenience — do not delete (other-agent context), do not deploy.
+// Fork mode / exactly ONE instance: the BFF refresh single-flight is a
+// process-local Map, so any second Next process serving the same pp_refresh
+// cookie would trip the gateway's refresh-token reuse detection and revoke
+// the user's tokens — production must run exactly one Next process or back
+// the lock with Redis (pagepocket-frontend-auth, edge-and-share-fixes D5).
 module.exports = {
   apps: [
     {
@@ -15,8 +20,9 @@ module.exports = {
         PORT: 3000,
         HOSTNAME: "127.0.0.1",
       },
-      instances: "max",
-      exec_mode: "cluster",
+      // Exactly one process — see the refresh single-flight note above (D5).
+      instances: 1,
+      exec_mode: "fork",
       autorestart: true,
       watch: false,
       max_memory_restart: "1G",

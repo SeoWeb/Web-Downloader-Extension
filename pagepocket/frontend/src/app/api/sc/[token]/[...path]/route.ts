@@ -6,6 +6,7 @@ import {
   sandboxHeaders,
 } from "@/lib/serving-headers";
 import { isSafeSegment } from "@/lib/proxy-path";
+import { forwardedClientIpHeadersFrom } from "@/lib/api/client-ip";
 
 const API_BASE = API_GATEWAY_URL;
 
@@ -41,6 +42,9 @@ export async function GET(
     try {
       const response = await fetch(`${API_BASE}/share/public/${token}/images`, {
         cache: "no-store",
+        // Forward the viewer's IP (single trusted value) so the gateway's
+        // share-asset limiter buckets real clients, not this server.
+        headers: forwardedClientIpHeadersFrom(request.headers),
       });
       if (!response.ok) {
         // Same error contract as the file branch: status passes through,
@@ -72,7 +76,12 @@ export async function GET(
   const gatewayUrl = `${API_BASE}/share/public/${token}/f/${filePath}`;
 
   try {
-    const response = await fetch(gatewayUrl, { cache: "no-store" });
+    const response = await fetch(gatewayUrl, {
+      cache: "no-store",
+      // Forward the viewer's IP (single trusted value) so the gateway's
+      // share-asset limiter buckets real clients, not this server.
+      headers: forwardedClientIpHeadersFrom(request.headers),
+    });
 
     if (!response.ok) {
       // 204/304 are null-body statuses — never attach a text body to them.

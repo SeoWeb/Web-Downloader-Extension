@@ -1,0 +1,25 @@
+# cloudflare-ips-update.timer — weekly refresh of the Cloudflare range files
+# (pagepocket-edge-and-share-fixes tasks 1.1/1.4/2.5). Pair with
+# cloudflare-ips-update.service — install steps are in its header.
+#
+# OnCalendar=Sun 04:20 — off-peak; does NOT collide with the 03:15 MySQL
+#   backup cron (runbook §3 step 6).
+# RandomizedDelaySec — spread load; Cloudflare's lists change rarely and the
+#   exact minute does not matter.
+# Persistent=true — a missed tick (host powered off, cf. the 2026-12-07 power
+#   cycle, §4a/ops record) is caught up at the next boot. Unlike the 2-min
+#   frontend health timer (Persistent=false there, by design), skipping a
+#   week matters here: stale ranges could deny legitimate traffic once
+#   Cloudflare publishes a new range.
+
+[Unit]
+Description=Weekly refresh of Cloudflare IP ranges (nginx allow-list/realip/ufw)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:20:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=cloudflare-ips-update.service
+
+[Install]
+WantedBy=timers.target

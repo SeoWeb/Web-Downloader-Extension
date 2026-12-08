@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, unstable_rethrow } from "next/navigation";
 import { archive } from "@/lib/api/archive";
 import { PageViewerShell } from "@/components/app/page-viewer-shell";
 import { ViewerLoadError } from "@/components/app/viewer-load-error";
@@ -17,7 +17,10 @@ export default async function ViewPagePage({ params }: Props) {
   let pageMeta;
   try {
     pageMeta = await archive.getPage(pageId);
-  } catch {
+  } catch (error) {
+    // cookies()/headers() dynamic-usage bailouts (and notFound()/redirect())
+    // are framework control flow — rethrow before degrading to the error UI.
+    unstable_rethrow(error);
     return <ViewerLoadError />;
   }
   if (!pageMeta) {

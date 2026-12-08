@@ -4,10 +4,16 @@ Fixed-window counters (INCR + bounded EXPIRE) in Redis replace the previous
 per-worker in-memory dicts, so limits are shared across workers and key memory
 is bounded by the window expiry.
 
-Identity:
-- authenticated routes  → ``user:{user_id}`` (600/min)
-- /api/v1/auth/* routes → ``ip:{client}``   (20/min)
-- /api/v1/share/public/* routes → ``ip:{client}`` (20/min, same class as auth)
+Identity (D4: one Redis key namespace per class, so one class exhausting
+its budget never consumes another class's):
+- authenticated routes  → ``user:{user_id}``          (600/min)
+- /api/v1/auth/* routes → ``ip_auth:{client}``        (20/min)
+- /api/v1/share/public/{token}/f/** and /{token}/images
+                        → ``ip_share_asset:{client}``  (300/min default,
+                          env SHARE_ASSET_LIMIT_PER_WINDOW)
+- other /api/v1/share/public/* routes (viewer resolve/validate)
+                        → ``ip_share_view:{client}``   (20/min, the same
+                          strictness as the auth routes)
 
 The client IP is derived spoof-proof (D3, mirroring the monolith's
 implementation): walk ``X-Forwarded-For`` right-to-left and take the first
@@ -37,7 +43,13 @@ from starlette.responses import JSONResponse
 logger = logging.getLogger(__name__)
 
 AUTH_LIMIT_PER_WINDOW = 20
-SHARE_PUBLIC_LIMIT_PER_WINDOW = AUTH_LIMIT_PER_WINDOW  # same 20/min class
+SHARE_PUBLIC_LIMIT_PER_WINDOW = AUTH_LIMIT_PER_WINDOW  # viewer class, 20/min
+# D4: share asset reads (public file/image routes) get their own, higher
+# per-IP budget so an asset-heavy archived page neither 429s itself nor
+# consumes the strict viewer/auth budgets. Overridable via
+# SHARE_ASSET_LIMIT_PER_WINDOW.
+SHARE_ASSET_LIMIT_PER_WINDOW = 300
+SHARE_ASSET_LIMIT_ENV = "SHARE_ASSET_LIMIT_PER_WINDOW"
 AUTHENTICATED_LIMIT_PER_WINDOW = 600
 WINDOW_SECONDS = 60
 
@@ -47,6 +59,37 @@ WINDOW_SECONDS = 60
 FAILURE_COOLDOWN_SECONDS = 5.0
 
 _KEY_PREFIX = "ratelimit"
+
+_SHARE_PUBLIC_PREFIX = "/api/v1/share/public/"
+
+
+def share_asset_limit_from_env(raw: str | None = None) -> int:
+    """Parse SHARE_ASSET_LIMIT_PER_WINDOW (D4). Default 300.
+
+    Non-integer or <1 values fall back to the default, so a mistyped env can
+    never turn the asset class into a deny-all (0) or an unbounded budget.
+    """
+    source = os.environ.get(SHARE_ASSET_LIMIT_ENV) if raw is None else raw
+    if not source or not source.strip():
+        return SHARE_ASSET_LIMIT_PER_WINDOW
+    try:
+        value = int(source)
+    except ValueError:
+        return SHARE_ASSET_LIMIT_PER_WINDOW
+    return value if value >= 1 else SHARE_ASSET_LIMIT_PER_WINDOW
+
+
+def is_share_asset_route(path: str) -> bool:
+    """Whether a public share path is an asset-class read (D4).
+
+    Matches the real routes in routers/share.py: ``/public/{token}/f/{path}``
+    (archived file proxy) and ``/public/{token}/images`` (image listing).
+    Everything else under /public — notably ``/public/{token}`` itself, the
+    viewer resolve/validate route — is viewer class. Undefined sub-paths
+    fall to the stricter viewer class.
+    """
+    rest = path[len(_SHARE_PUBLIC_PREFIX):]
+    return rest.endswith("/images") or "/f/" in rest
 
 
 def client_ip_for_request(request: Request, trusted_proxies: tuple[str, ...] = ()) -> str:
@@ -243,6 +286,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         auth_limit: int = AUTH_LIMIT_PER_WINDOW,
         authenticated_limit: int = AUTHENTICATED_LIMIT_PER_WINDOW,
         share_public_limit: int = SHARE_PUBLIC_LIMIT_PER_WINDOW,
+        share_asset_limit: int | None = None,
         window: int = WINDOW_SECONDS,
         trusted_proxies: tuple[str, ...] = (),
     ):
@@ -251,6 +295,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.auth_limit = auth_limit
         self.authenticated_limit = authenticated_limit
         self.share_public_limit = share_public_limit
+        self.share_asset_limit = (
+            share_asset_limit if share_asset_limit is not None else share_asset_limit_from_env()
+        )
         self.window = window
         self.trusted_proxies = trusted_proxies if trusted_proxies else parse_trusted_proxies()
 
@@ -271,14 +318,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Auth routes: per-client-IP limit (real client IP, not the proxy's)
         if path.startswith("/api/v1/auth/"):
             ip = client_ip_for_request(request, self.trusted_proxies)
-            if not self.limiter.check("ip", ip, self.auth_limit):
+            if not self.limiter.check("ip_auth", ip, self.auth_limit):
                 return self._rate_limited()
 
-        # Public share routes (D3): unauthenticated asset/viewer traffic with
-        # a DB write per hit — same 20/min per-IP class as the auth routes.
+        # Public share routes (D4): two per-IP classes with disjoint Redis
+        # namespaces. Asset reads (archived file/image routes) get the higher
+        # SHARE_ASSET_LIMIT_PER_WINDOW budget so an asset-heavy archived page
+        # neither exhausts itself nor consumes the strict viewer class
+        # (resolve/validate, 20/min) or the auth class budget.
         elif path.startswith("/api/v1/share/public/"):
             ip = client_ip_for_request(request, self.trusted_proxies)
-            if not self.limiter.check("ip", ip, self.share_public_limit):
+            if is_share_asset_route(path):
+                if not self.limiter.check("ip_share_asset", ip, self.share_asset_limit):
+                    return self._rate_limited()
+            elif not self.limiter.check("ip_share_view", ip, self.share_public_limit):
                 return self._rate_limited()
 
         # Authenticated routes: per-user limit

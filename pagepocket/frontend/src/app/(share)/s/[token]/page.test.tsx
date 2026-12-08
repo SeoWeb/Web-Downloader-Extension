@@ -17,6 +17,8 @@ vi.mock("next/navigation", () => ({
   notFound: vi.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
+  // Real implementation is a no-op for non-Next errors — the stub mirrors it.
+  unstable_rethrow: vi.fn(),
   useRouter: () => ({
     refresh: nav.refresh,
     push: vi.fn(),

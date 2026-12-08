@@ -6,8 +6,10 @@ per-user keying when authenticated, fail-open + degraded health on Redis
 outage, and recovery after the failure cooldown.
 """
 
+import os
 import time
 import unittest
+from unittest import mock
 
 import fakeredis
 from fastapi import FastAPI, Request
@@ -15,10 +17,14 @@ from fastapi.testclient import TestClient
 from middleware.rate_limit import (
     AUTH_LIMIT_PER_WINDOW,
     AUTHENTICATED_LIMIT_PER_WINDOW,
+    SHARE_ASSET_LIMIT_PER_WINDOW,
+    SHARE_PUBLIC_LIMIT_PER_WINDOW,
     WINDOW_SECONDS,
     RateLimitMiddleware,
     RedisRateLimiter,
     client_ip_for_request,
+    is_share_asset_route,
+    share_asset_limit_from_env,
 )
 from routers.health import build_health_router
 
@@ -348,6 +354,209 @@ class TestMiddleware(unittest.TestCase):
             self.assertEqual(r.status_code, 429)
             self.assertEqual(r.json()["api_version"], "v1")
             self.assertIn("Retry-After", r.headers)
+
+
+class TestShareRateClasses(unittest.TestCase):
+    """Tasks 4.3/4.4 (spec "Public Share Routes Are Rate Limited"): the
+    public share routes split into a viewer class (resolve/validate,
+    20/min — the auth-class strictness) and an asset class (archived
+    file/image reads, 300/min default) with disjoint Redis key namespaces;
+    share traffic never consumes the auth bucket and vice versa."""
+
+    TRUSTED_PEER = ("10.0.0.0/8",)
+    PEER = ("10.0.0.9", 50000)  # the trusted frontend hop
+
+    def _build_app(self, limiter, *, auth_limit=AUTH_LIMIT_PER_WINDOW,
+                   share_view_limit=SHARE_PUBLIC_LIMIT_PER_WINDOW,
+                   share_asset_limit=None, hits=None):
+        app = FastAPI()
+        kwargs = {
+            "limiter": limiter,
+            "auth_limit": auth_limit,
+            "share_public_limit": share_view_limit,
+            "trusted_proxies": self.TRUSTED_PEER,
+        }
+        if share_asset_limit is not None:
+            kwargs["share_asset_limit"] = share_asset_limit
+        app.add_middleware(RateLimitMiddleware, **kwargs)
+
+        # Routes mirror routers/share.py's public shapes (validate, image
+        # listing, file proxy) so the middleware classifies real paths.
+        @app.get("/api/v1/auth/login")
+        async def login():
+            return {"ok": True}
+
+        @app.get("/api/v1/share/public/{token}")
+        async def viewer(token: str):
+            if hits is not None:
+                hits.append(token)
+            return {"page_id": "p1"}
+
+        @app.get("/api/v1/share/public/{token}/images")
+        async def images(token: str):
+            return {"images": []}
+
+        @app.get("/api/v1/share/public/{token}/f/{file_path:path}")
+        async def file(token: str, file_path: str):
+            return {"file": file_path}
+
+        return app
+
+    def _trusted_request(self, client, client_ip):
+        """Headers the trusted frontend peer forwards (one derived client
+        address, mirroring frontend src/lib/api/client-ip.ts)."""
+        return {"X-Forwarded-For": client_ip}
+
+    def test_asset_class_admits_100_hits_per_minute(self):
+        """Spec scenario "Legitimate share viewers are unaffected": an
+        asset-heavy shared page (100 asset reads by one IP) must not 429."""
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter)  # default budgets: 300 asset / 20 viewer
+        with TestClient(app, client=self.PEER) as client:
+            headers = self._trusted_request(client, "203.0.113.7")
+            for _ in range(100):
+                r = client.get("/api/v1/share/public/tok/f/assets/img_1.png", headers=headers)
+                self.assertEqual(r.status_code, 200)
+            # The image-listing route is asset class too.
+            for _ in range(20):
+                r = client.get("/api/v1/share/public/tok/images", headers=headers)
+                self.assertEqual(r.status_code, 200)
+
+    def test_asset_class_429s_at_the_limit_plus_one(self):
+        """The asset class enforces exactly its own budget (default 300) and
+        the 429 carries Retry-After."""
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter)
+        with TestClient(app, client=self.PEER) as client:
+            headers = self._trusted_request(client, "203.0.113.7")
+            url = "/api/v1/share/public/tok/f/index.html"
+            for _ in range(SHARE_ASSET_LIMIT_PER_WINDOW):
+                self.assertEqual(client.get(url, headers=headers).status_code, 200)
+            r = client.get(url, headers=headers)
+            self.assertEqual(r.status_code, 429)
+            self.assertIn("Retry-After", r.headers)
+
+    def test_viewer_class_still_429s_at_hit_21(self):
+        """The viewer route keeps the unchanged 20/min strictness; the 429
+        must not forward the request upstream."""
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        upstream_hits = []
+        app = self._build_app(limiter, hits=upstream_hits)
+        with TestClient(app, client=self.PEER) as client:
+            headers = self._trusted_request(client, "203.0.113.7")
+            for _ in range(SHARE_PUBLIC_LIMIT_PER_WINDOW):
+                r = client.get("/api/v1/share/public/tok", headers=headers)
+                self.assertEqual(r.status_code, 200)
+            r = client.get("/api/v1/share/public/tok", headers=headers)
+            self.assertEqual(r.status_code, 429)
+            self.assertIn("Retry-After", r.headers)
+            self.assertEqual(len(upstream_hits), SHARE_PUBLIC_LIMIT_PER_WINDOW)  # 429 never reached upstream
+
+    def test_client_ips_get_separate_asset_and_viewer_buckets(self):
+        """Spec scenario "Viewers are bucketed individually behind the
+        frontend": two client IPs arriving as trusted-peer requests with
+        different XFF values never share a bucket, in either class."""
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter, share_view_limit=2, share_asset_limit=2)
+        with TestClient(app, client=self.PEER) as client:
+            ip_a = self._trusted_request(client, "203.0.113.7")
+            ip_b = self._trusted_request(client, "198.51.100.9")
+
+            asset_url = "/api/v1/share/public/tok/f/assets/img.png"
+            self.assertEqual(client.get(asset_url, headers=ip_a).status_code, 200)
+            self.assertEqual(client.get(asset_url, headers=ip_a).status_code, 200)
+            self.assertEqual(client.get(asset_url, headers=ip_a).status_code, 429)  # A's asset bucket full
+            self.assertEqual(client.get(asset_url, headers=ip_b).status_code, 200)  # B is a fresh bucket
+
+            viewer_url = "/api/v1/share/public/tok"
+            self.assertEqual(client.get(viewer_url, headers=ip_a).status_code, 200)
+            self.assertEqual(client.get(viewer_url, headers=ip_a).status_code, 200)
+            self.assertEqual(client.get(viewer_url, headers=ip_a).status_code, 429)  # A's viewer bucket full
+            self.assertEqual(client.get(viewer_url, headers=ip_b).status_code, 200)  # B is a fresh bucket
+
+    def test_share_classes_use_disjoint_redis_namespaces(self):
+        """D4: kinds ``ip_auth`` / ``ip_share_view`` / ``ip_share_asset`` are
+        distinct key namespaces, so classes can never share a bucket."""
+        fakeredis_client = fakeredis.FakeStrictRedis()
+        limiter = RedisRateLimiter(client=fakeredis_client)
+        app = self._build_app(limiter)
+        with TestClient(app, client=self.PEER) as client:
+            headers = self._trusted_request(client, "203.0.113.7")
+            self.assertEqual(client.get("/api/v1/auth/login", headers=headers).status_code, 200)
+            self.assertEqual(client.get("/api/v1/share/public/tok", headers=headers).status_code, 200)
+            self.assertEqual(client.get("/api/v1/share/public/tok/f/index.html", headers=headers).status_code, 200)
+
+        keys = {k.decode() if isinstance(k, bytes) else k for k in fakeredis_client.keys("ratelimit:*")}
+        self.assertEqual(
+            keys,
+            {
+                "ratelimit:ip_auth:203.0.113.7",
+                "ratelimit:ip_share_view:203.0.113.7",
+                "ratelimit:ip_share_asset:203.0.113.7",
+            },
+        )
+
+    def test_exhausting_asset_budget_does_not_affect_auth_admission(self):
+        """Spec scenario "Share traffic does not consume the auth budget":
+        300+ asset hits from one IP leave the auth class's own 20/min budget
+        fully intact."""
+        limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
+        app = self._build_app(limiter)  # defaults: asset 300, auth 20
+        with TestClient(app, client=self.PEER) as client:
+            headers = self._trusted_request(client, "203.0.113.7")
+            asset_url = "/api/v1/share/public/tok/f/assets/img.png"
+            for _ in range(SHARE_ASSET_LIMIT_PER_WINDOW):
+                self.assertEqual(client.get(asset_url, headers=headers).status_code, 200)
+            self.assertEqual(client.get(asset_url, headers=headers).status_code, 429)  # asset budget exhausted...
+
+            # ...yet the auth class is untouched: the full 20/min budget is
+            # still available, and only its own limit denies.
+            for _ in range(AUTH_LIMIT_PER_WINDOW):
+                r = client.get("/api/v1/auth/login", headers=headers)
+                self.assertEqual(r.status_code, 200)
+            r = client.get("/api/v1/auth/login", headers=headers)
+            self.assertEqual(r.status_code, 429)
+            self.assertIn("Retry-After", r.headers)
+
+
+class TestShareAssetRouteClassification(unittest.TestCase):
+    """The asset/viewer split must track the real routers/share.py routes."""
+
+    def test_viewer_route_is_not_asset(self):
+        self.assertFalse(is_share_asset_route("/api/v1/share/public/tok"))
+
+    def test_file_route_is_asset(self):
+        self.assertTrue(is_share_asset_route("/api/v1/share/public/tok/f/index.html"))
+        self.assertTrue(is_share_asset_route("/api/v1/share/public/tok/f/assets/img_1.png"))
+
+    def test_images_route_is_asset(self):
+        self.assertTrue(is_share_asset_route("/api/v1/share/public/tok/images"))
+
+    def test_non_public_share_paths_are_not_asset(self):
+        self.assertFalse(is_share_asset_route("/api/v1/share/tok"))
+        self.assertFalse(is_share_asset_route("/api/v1/share"))
+
+    def test_undefined_subpaths_fall_to_viewer_class(self):
+        # Not real routes; must classify to the stricter (viewer) class.
+        self.assertFalse(is_share_asset_route("/api/v1/share/public/tok/images/extra"))
+        self.assertFalse(is_share_asset_route("/api/v1/share/public/f"))  # token "f"
+
+
+class TestShareAssetLimitEnv(unittest.TestCase):
+    """SHARE_ASSET_LIMIT_PER_WINDOW parsing (default 300, forgiving fallback)."""
+
+    def test_default_when_unset(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(share_asset_limit_from_env(), SHARE_ASSET_LIMIT_PER_WINDOW)
+
+    def test_env_override(self):
+        with mock.patch.dict(os.environ, {"SHARE_ASSET_LIMIT_PER_WINDOW": "500"}):
+            self.assertEqual(share_asset_limit_from_env(), 500)
+
+    def test_invalid_values_fall_back_to_default(self):
+        for bad in ("abc", "0", "-5", "  ", ""):
+            with mock.patch.dict(os.environ, {"SHARE_ASSET_LIMIT_PER_WINDOW": bad}):
+                self.assertEqual(share_asset_limit_from_env(), SHARE_ASSET_LIMIT_PER_WINDOW)
 
 
 if __name__ == "__main__":

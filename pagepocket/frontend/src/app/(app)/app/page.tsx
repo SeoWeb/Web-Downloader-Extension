@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { unstable_rethrow } from "next/navigation";
 import { archive } from "@/lib/api/archive";
 import { Dashboard } from "@/components/app/dashboard";
 import type { ListPagesResponse } from "@/lib/api/schemas";
@@ -20,6 +21,10 @@ export async function loadInitialPages(): Promise<
       sort_by: "archived_at",
     });
   } catch (error) {
+    // Next's control-flow errors (dynamic-usage bailouts from cookies()/
+    // headers(), notFound(), redirect()) must reach the framework, not be
+    // swallowed by this fallback.
+    unstable_rethrow(error);
     console.error(
       "[app] initial page list fetch failed, falling back to client fetch",
       error,

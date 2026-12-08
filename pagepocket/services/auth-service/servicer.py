@@ -260,6 +260,31 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
             return None
         return claims
 
+    def _notify_google_takeover(self, user) -> None:
+        """Audit + best-effort owner notification for an unverified-account
+        takeover (openspec pagepocket-edge-and-share-fixes, D6/6.1).
+
+        The structured audit event is the shipped behavior and fires on every
+        takeover; the timestamp rides the log record itself (`ts` under
+        LOG_FORMAT=json, asctime otherwise). This hook must never raise into
+        the RPC — the caller additionally swallows anything that slips as a
+        second belt (spec "Notification failure does not block sign-in").
+        """
+        logger.warning(
+            "audit event=google_takeover_unverified_account "
+            "user_id=%s email=%s outcome=password_removed_sessions_revoked",
+            user.id,
+            user.email,
+        )
+        # TODO(fix-register-user-enumeration / auth-email-notifications):
+        # send the owner notification email HERE once that change lands
+        # `mailer.py` — one best-effort call in its own try/except, throttled
+        # to <=1 per recipient per hour (Redis `SET mail:takeover:{email} NX
+        # EX 3600`, the same pattern as that change's duplicate-registration
+        # throttle). Content per spec: Google sign-in was linked to this
+        # address, password sign-in was removed, recover via "Forgot
+        # password" if this was not you.
+
     def GoogleAuth(self, request, context):
         body = self._exchange_google_code(request.code, request.code_verifier, request.redirect_uri)
         id_token = (body or {}).get("id_token")
@@ -313,13 +338,13 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                         # just proved the real owner controls it: drop the
                         # squatter's password and kill every session they
                         # hold BEFORE linking, and mark the email verified.
-                        # (When per-user token versioning lands —
-                        # openspec server-side-session-revocation — bump it
-                        # here too so outstanding access tokens die.)
-                        logger.warning(
-                            "GoogleAuth linking unverified account %s: clearing password and revoking sessions",
-                            user.id,
-                        )
+                        # TODO(server-side-session-revocation): when per-user
+                        # token_version lands (users.token_version + the `ver`
+                        # JWT claim), bump it HERE in the SAME transaction so
+                        # outstanding access tokens die immediately. Until
+                        # then a stolen pre-takeover access token keeps
+                        # working for at most its 1-hour lifetime (residual
+                        # window documented in the runbook security notes).
                         user.password_hash = None
                         session.execute(
                             update(RefreshToken)
@@ -328,6 +353,16 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                             .values(revoked_at=datetime.now(UTC))
                         )
                         user.is_verified = True
+                        # Audit + owner notification — best-effort, NEVER
+                        # blocks the sign-in (spec "Notification failure
+                        # does not block sign-in").
+                        try:
+                            self._notify_google_takeover(user)
+                        except Exception as exc:
+                            logger.warning(
+                                "GoogleAuth takeover notification failed: %s",
+                                exc.__class__.__name__,
+                            )
                     user.google_sub = sub
             if user is None:
                 # (c) New user: no password, verified (Google did), free plan.

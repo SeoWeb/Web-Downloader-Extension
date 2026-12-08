@@ -426,6 +426,107 @@ class TestGoogleAuth(unittest.TestCase):
         self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=squatter.refresh_token), rctx)
         self.assertEqual(rctx.code, grpc.StatusCode.UNAUTHENTICATED)
 
+    # -- Takeover notification hook (pagepocket-edge-and-share-fixes 6.1/6.4) --
+
+    def test_unverified_takeover_calls_the_notification_hook(self):
+        """Takeover: hash cleared, refresh tokens revoked, is_verified set,
+        google_sub stored — and the notification hook runs once with the
+        linked user."""
+        reg, _ = self._register(email="victim@example.com", password="attacker-pass")
+        self._login(email="victim@example.com", password="attacker-pass")  # 2nd session
+
+        # Capture plain values INSIDE the live session — ORM instances go
+        # stale (detached) once db_session closes (see _user_by_email).
+        notified = {}
+        with unittest.mock.patch.object(
+            type(self.svc),
+            "_notify_google_takeover",
+            side_effect=lambda user: notified.update(id=user.id, email=user.email),
+        ) as notify:
+            resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        notify.assert_called_once()
+        self.assertEqual(notified["id"], reg.user.id)
+        self.assertEqual(notified["email"], "victim@example.com")
+
+        user = self._user_by_email("victim@example.com")
+        self.assertIsNone(user.password_hash)
+        self.assertTrue(user.is_verified)
+        self.assertEqual(user.google_sub, "sub-victim")
+
+        # Every pre-takeover refresh token is revoked; only the fresh one lives.
+        new_hash = hashlib.sha256(resp.refresh_token.encode()).hexdigest()
+        with db_session(self.engine) as s:
+            rows = {t.token_hash: t.revoked_at for t in s.query(RefreshToken).all()}
+        self.assertEqual(len(rows), 3)
+        self.assertIsNone(rows.pop(new_hash))
+        self.assertTrue(all(v is not None for v in rows.values()))
+
+    def test_takeover_emits_structured_audit_event(self):
+        """The shipped notification behavior: the takeover logs a structured
+        audit event carrying event type, user id, email and outcome."""
+        self._register(email="victim@example.com", password="attacker-pass")
+        with self.assertLogs(_servicer_mod.logger, level="WARNING") as captured:
+            _resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        audit = [line for line in captured.output if "google_takeover_unverified_account" in line]
+        self.assertEqual(len(audit), 1)
+        victim = self._user_by_email("victim@example.com")
+        self.assertIn(f"user_id={victim.id}", audit[0])
+        self.assertIn("email=victim@example.com", audit[0])
+        self.assertIn("outcome=password_removed_sessions_revoked", audit[0])
+
+    def test_takeover_notification_failure_does_not_block_sign_in(self):
+        """Spec 'Notification failure does not block sign-in': a raising hook
+        is swallowed (and logged); the RPC still returns a full AuthResponse."""
+        self._register(email="victim@example.com", password="attacker-pass")
+
+        with (
+            unittest.mock.patch.object(
+                type(self.svc),
+                "_notify_google_takeover",
+                side_effect=RuntimeError("mailer down"),
+            ),
+            self.assertLogs(_servicer_mod.logger, level="WARNING") as captured,
+        ):
+            resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        self.assertEqual(resp.user.email, "victim@example.com")
+        self.assertTrue(resp.user.is_verified)
+        self.assertTrue(resp.access_token)
+        self.assertTrue(resp.refresh_token)
+        self.assertTrue(
+            any("takeover notification failed" in line for line in captured.output)
+        )
+        # The takeover itself still applied.
+        user = self._user_by_email("victim@example.com")
+        self.assertIsNone(user.password_hash)
+        self.assertEqual(user.google_sub, "sub-victim")
+
+    def test_verified_link_sends_no_notification(self):
+        """Spec 'Verified password account is linked without clearing the
+        password': google_sub stored, password and sessions untouched, and
+        the notification hook is never invoked."""
+        reg, _ = self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
+
+        with unittest.mock.patch.object(
+            type(self.svc), "_notify_google_takeover"
+        ) as notify:
+            resp, ctx = self._google(self._id_token(sub="sub-alice", email="alice@example.com"))
+        self.assertIsNone(ctx.code)
+        self.assertEqual(resp.user.id, reg.user.id)
+        notify.assert_not_called()
+
+        user = self._user_by_email("alice@example.com")
+        self.assertEqual(user.google_sub, "sub-alice")
+        self.assertIsNotNone(user.password_hash)
+        raw_hash = hashlib.sha256(reg.refresh_token.encode()).hexdigest()
+        with db_session(self.engine) as s:
+            self.assertIsNone(
+                s.query(RefreshToken).filter_by(token_hash=raw_hash).one().revoked_at
+            )
+
     # -- Scenario: Returning Google user --
 
     def test_returning_user_matches_by_google_sub_first(self):

@@ -234,6 +234,9 @@ services:
       # 5.10: was MISSING — without it the Redis-backed rate limiter runs in
       # permanent fail-open ("REDIS_URL not set") and never limits anything.
       REDIS_URL: redis://:${REDIS_PASSWORD:-dev-redis-change-me}@redis:6379/5
+      # D4 (edge-and-share-fixes): per-IP rate class for share ASSET hits
+      # (viewer class stays 20/min) — see middleware/rate_limit.py.
+      SHARE_ASSET_LIMIT_PER_WINDOW: ${SHARE_ASSET_LIMIT_PER_WINDOW:-300}
       # 5.10/4.4: bounded multipart ingest buffering (bytes; 256 MB default
       # matching the gRPC message-size limit).
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-268435456}

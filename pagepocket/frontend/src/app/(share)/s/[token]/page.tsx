@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, unstable_rethrow } from "next/navigation";
 import { share } from "@/lib/api/share";
 import { NotFoundError } from "@/lib/api/errors";
 import { PublicViewerShell } from "@/components/app/public-viewer-shell";
@@ -34,6 +34,9 @@ export default async function SharedPagePage({ params }: Props) {
       />
     );
   } catch (error) {
+    // Framework control flow (dynamic-usage bailouts from cookies()/headers(),
+    // redirect()) is not a share failure — rethrow before the 404/error split.
+    unstable_rethrow(error);
     // Failure split (multipage-download-fixes 8.4): a true 404 keeps the
     // not-found state; transient failures (network, gateway, 5xx) render a
     // retryable error state instead.
