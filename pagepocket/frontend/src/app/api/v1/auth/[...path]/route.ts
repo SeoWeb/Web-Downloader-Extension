@@ -6,9 +6,10 @@ import { forwardedClientIpHeadersFrom } from "@/lib/api/client-ip";
  * Proxy route for extension auth requests.
  *
  * The Chrome extension calls /api/v1/auth/{login,register,refresh,logout,google}
- * directly. This catch-all proxies those requests to the API gateway and
- * returns the raw JSON response (including JWT tokens in the body) so the
- * extension can store them in chrome.storage.local.
+ * and /api/v1/auth/password/{forgot,reset} directly. This catch-all proxies
+ * those requests to the API gateway and returns the raw JSON response
+ * (including JWT tokens in the body) so the extension can store them in
+ * chrome.storage.local.
  *
  * This is intentionally separate from the /api/session/* routes which wrap
  * tokens in HttpOnly cookies for the web frontpage.
@@ -23,6 +24,8 @@ const ALLOWED_PATHS = new Set([
   "refresh",
   "logout",
   "google",
+  "password/forgot",
+  "password/reset",
 ]);
 
 export async function POST(
