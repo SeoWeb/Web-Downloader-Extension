@@ -29,7 +29,8 @@
 ## 3. Chrome Web Store upload-key rotation (H1, runbook §3 — user-executed)
 
 - [ ] 3.1 User confirms whether §3 rotation was already partially done (runbook verification item is unchecked); if already rotated, skip to 3.4
-- [ ] 3.2 User generates a fresh RSA-2048/PKCS#8 key off-repo at `~/.keys/dist.pem` per runbook §3 commands; verify the key file is outside any git work tree
+- [x] 3.2 User generates a fresh RSA-2048/PKCS#8 key off-repo at `~/.keys/dist.pem` per runbook §3 commands; verify the key file is outside any git work tree
+  - Evidence: generated 2026-12-08 at ~/.keys/dist.pem (mode 600, dir 700, outside any git work tree, gitignored); pubkey SHA-256 8b3452a0...13bd; new-key ID ildefckagmdngmgebbpifhjlfpfeojkm differs from manifest-key ID aeojmgngnebhbjpncamiplkimkbnmpmk
 - [ ] 3.3 User packs a new extension version with the new key and uploads it to the existing CWS listing; confirm the extension ID is unchanged and an existing install updates to the new version
 - [ ] 3.4 Tick the §3 verification items in `docs/key-rotation-runbook.md`
 
