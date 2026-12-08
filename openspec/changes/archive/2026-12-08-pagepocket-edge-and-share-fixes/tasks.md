@@ -27,7 +27,7 @@
 - [x] 4.3 `services/api-gateway/middleware/rate_limit.py`: distinct kinds `ip_auth`, `ip_share_view`, `ip_share_asset`; route `/api/v1/share/public/{token}/f/**` and `/images` to the asset class with `SHARE_ASSET_LIMIT_PER_WINDOW` (default 300); everything else under share/public to the 20/min viewer class; coordinate/rebase with `harden-login-security` edits in the same file
 - [x] 4.4 Gateway tests: 100 asset hits/min from one IP pass; viewer class still 429s at 21; two IPs via trusted peer + XFF get separate buckets; exhausting share asset budget does not affect auth admission
 - [x] 4.5 Check whether share-service writes (view count/last access) on every asset hit; if so, restrict the write to the viewer route or document the load
-- [x] 4.6 Document a Cloudflare cache rule for `/api/sc/*/assets/*` honoring origin `Cache-Control`; decide the max-age vs revocation latency (Open Questions) and adjust `route.ts:108-110` if changed
+- [x] 4.6 (corrected) Cache rule premise was wrong: the gateway sent `immutable, max-age=31536000` for hashed names on token-scoped URLs, so revoked shares stayed cached for a year. Token-scoped responses now use `public, max-age=300, s-maxage=300` and never `immutable` (gateway `SHARE_FILE_CACHE_CONTROL`, proxy `route.ts` downgrades any `immutable`). Revocation latency is bounded by 300 s; no Cloudflare purge-on-revoke hook exists (would need an API token + purge call in share-service revoke; not implemented). Share proxy CORS is a fixed `Access-Control-Allow-Origin: *` without credentials/Vary because Cloudflare ignores Vary.
 
 ## 5. Refresh single-flight across processes (LOW)
 

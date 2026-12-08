@@ -88,8 +88,26 @@ def is_share_asset_route(path: str) -> bool:
     viewer resolve/validate route — is viewer class. Undefined sub-paths
     fall to the stricter viewer class.
     """
-    rest = path[len(_SHARE_PUBLIC_PREFIX):]
-    return rest.endswith("/images") or "/f/" in rest
+    parts = path[len(_SHARE_PUBLIC_PREFIX):].split("/")
+    if len(parts) == 2 and parts[0] and parts[1] == "images":
+        return True
+    return len(parts) >= 3 and bool(parts[0]) and parts[1] == "f"
+
+
+def rate_limit_ip_key(ip: str) -> str:
+    """Bucket key for an address: IPv4-mapped IPv6 collapses to plain IPv4,
+    and IPv6 is keyed on its /64 (one subscriber can rotate within a /64
+    freely, so per-address keys would be a free limit bypass)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        net = ipaddress.ip_network(f"{addr}/64", strict=False)
+        return f"{net.network_address}/64"
+    return str(addr)
 
 
 def client_ip_for_request(request: Request, trusted_proxies: tuple[str, ...] = ()) -> str:
@@ -317,7 +335,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         # Auth routes: per-client-IP limit (real client IP, not the proxy's)
         if path.startswith("/api/v1/auth/"):
-            ip = client_ip_for_request(request, self.trusted_proxies)
+            ip = rate_limit_ip_key(client_ip_for_request(request, self.trusted_proxies))
             if not self.limiter.check("ip_auth", ip, self.auth_limit):
                 return self._rate_limited()
 
@@ -327,7 +345,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # neither exhausts itself nor consumes the strict viewer class
         # (resolve/validate, 20/min) or the auth class budget.
         elif path.startswith("/api/v1/share/public/"):
-            ip = client_ip_for_request(request, self.trusted_proxies)
+            ip = rate_limit_ip_key(client_ip_for_request(request, self.trusted_proxies))
             if is_share_asset_route(path):
                 if not self.limiter.check("ip_share_asset", ip, self.share_asset_limit):
                     return self._rate_limited()

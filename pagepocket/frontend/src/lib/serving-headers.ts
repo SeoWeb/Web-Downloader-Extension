@@ -105,3 +105,16 @@ export function corsEchoHeaders(origin: string | null): Record<string, string> {
     Vary: "Origin",
   };
 }
+
+/**
+ * Fixed CORS answer for the PUBLIC share-token proxy (`/api/sc`). These
+ * responses are shared-cacheable (`public`) and Cloudflare ignores `Vary`,
+ * so the answer must NOT depend on the request Origin: a wildcard ACAO with
+ * no credentials works for the opaque-origin (`null`) sandboxed viewer
+ * (fonts, fetch) and can never leak a per-origin answer through a cache.
+ * Token-scoped bytes are already readable by anyone holding the URL, and no
+ * `Allow-Credentials` is ever sent, so `*` adds no authority.
+ */
+export function publicShareCorsHeaders(): Record<string, string> {
+  return { "Access-Control-Allow-Origin": "*" };
+}

@@ -1,7 +1,6 @@
 """Share REST routes."""
 
 import os
-import re
 import sys
 from datetime import UTC, datetime
 
@@ -18,6 +17,8 @@ from grpc_clients import archive_stub, share_stub
 from serving import content_type_for_path, sandbox_headers
 
 from routers import handle_grpc_error, require_field
+
+SHARE_FILE_CACHE_CONTROL = "public, max-age=300, s-maxage=300"
 
 router = APIRouter(prefix="/api/v1/share", tags=["share"])
 
@@ -265,10 +266,11 @@ async def get_share_file(token: str, file_path: str):
         if not content_type or content_type == "application/octet-stream":
             content_type = content_type_for_path(file_path)
 
-        # Use immutable caching for hashed filenames (long hex suffixes)
-        cache_control = "public, max-age=3600"
-        if re.search(r"_[a-f0-9]{8,}", file_path):
-            cache_control = "public, max-age=31536000, immutable"
+        # Token-scoped URL: a revoked/expired share must stop being served
+        # promptly, so shared caches (Cloudflare) may hold it only briefly,
+        # even for hashed filenames. NEVER `immutable` here. Revocation is
+        # effective within s-maxage (no CDN purge hook exists; see design).
+        cache_control = SHARE_FILE_CACHE_CONTROL
 
         # Sandboxed serving headers (task 7.1 / spec "archived-html-serving"):
         # identical set to the archive file route — CSP sandbox without

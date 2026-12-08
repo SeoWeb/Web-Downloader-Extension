@@ -1,3 +1,4 @@
+import { CHROME_WEB_STORE_SUPPORT_URL } from "@/components/marketing/site-json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -91,28 +92,38 @@ export default function PrivacyPage() {
         </p>
 
         <h2 className="mt-10 mb-3 text-xl font-semibold">
+          What the browser extension uploads
+        </h2>
+        <p className="text-muted-foreground leading-relaxed">
+          When you save a page with the PagePocket browser extension, the
+          extension uploads the captured page HTML and its assets (images,
+          stylesheets, fonts and similar files) to the PagePocket server, where
+          they are processed and stored in your library. Nothing is captured or
+          uploaded for pages you do not choose to save.
+        </p>
+
+        <h2 className="mt-10 mb-3 text-xl font-semibold">
           Retention and deletion
         </h2>
         <p className="text-muted-foreground leading-relaxed">
           Your archived pages are kept until you delete them — you can remove
           individual pages from your library in the app at any time. Account
           deletion is not automated yet: if you want your account and all of its
-          data permanently deleted, reach out through the project&rsquo;s GitHub
-          repository and we will delete it for you.
+          data permanently deleted, reach out through the Chrome Web Store
+          support tab (see Contact below) and we will delete it for you.
         </p>
 
         <h2 className="mt-10 mb-3 text-xl font-semibold">Contact</h2>
         <p className="text-muted-foreground leading-relaxed">
-          PagePocket is an open-source project. For any privacy question or
-          request — including data deletion — open an issue or contact the
-          maintainers via{" "}
+          For any privacy question or request — including data deletion —
+          contact us through the{" "}
           <Link
-            href="https://github.com/SeoWeb/Web-Downloader-Extension"
+            href={CHROME_WEB_STORE_SUPPORT_URL}
             className="text-primary hover:underline"
             target="_blank"
             rel="noopener noreferrer"
           >
-            github.com/SeoWeb/Web-Downloader-Extension
+            Chrome Web Store support tab
           </Link>
           .
         </p>

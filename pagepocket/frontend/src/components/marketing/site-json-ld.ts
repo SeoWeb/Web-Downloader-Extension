@@ -14,10 +14,6 @@
 import type { JsonLdObject } from "@/components/marketing/json-ld";
 import { marketingUrl } from "@/lib/marketing-routes";
 
-/** Open-source repo — linked from the footer and used as sameAs identity. */
-export const GITHUB_REPO_URL =
-  "https://github.com/SeoWeb/Web-Downloader-Extension";
-
 /**
  * Chrome Web Store listing. The slug still reads "web-page-downloader":
  * the store-side rename to PagePocket is a user action (see the change
@@ -25,6 +21,9 @@ export const GITHUB_REPO_URL =
  */
 export const CHROME_WEB_STORE_URL =
   "https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk";
+
+/** Chrome Web Store support tab — the public contact/support channel. */
+export const CHROME_WEB_STORE_SUPPORT_URL = `${CHROME_WEB_STORE_URL}/support`;
 
 /** Largest icon actually shipped in public/icons/ (OG-safe 256×256). */
 const ORG_LOGO_PATH = "/icons/256x256.png";
@@ -36,7 +35,7 @@ export function organizationJsonLd(): JsonLdObject {
     name: "PagePocket",
     url: marketingUrl("/"),
     logo: marketingUrl(ORG_LOGO_PATH),
-    sameAs: [GITHUB_REPO_URL],
+    sameAs: [CHROME_WEB_STORE_URL],
   };
 }
 

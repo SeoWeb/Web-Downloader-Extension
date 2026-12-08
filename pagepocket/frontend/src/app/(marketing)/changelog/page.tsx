@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { format } from "date-fns";
 import { JsonLd } from "@/components/marketing/json-ld";
 import { PageHero } from "@/components/marketing/page-hero";
@@ -41,16 +40,7 @@ export default async function ChangelogPage() {
         lede={
           <>
             Highlights, newest first — the changes that are visible from the
-            outside. For the complete development history,{" "}
-            <Link
-              href="https://github.com/SeoWeb/Web-Downloader-Extension"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary font-medium hover:underline"
-            >
-              browse the open-source repository
-            </Link>
-            .
+            outside.
           </>
         }
       />

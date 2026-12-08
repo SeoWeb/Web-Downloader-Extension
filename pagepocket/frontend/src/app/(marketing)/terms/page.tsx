@@ -1,3 +1,4 @@
+import { CHROME_WEB_STORE_SUPPORT_URL } from "@/components/marketing/site-json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -45,15 +46,6 @@ export default function TermsPage() {
           described on the{" "}
           <Link href="/pricing" className="text-primary hover:underline">
             pricing page
-          </Link>
-          . PagePocket is an open-source project; the source code is public at{" "}
-          <Link
-            href="https://github.com/SeoWeb/Web-Downloader-Extension"
-            className="text-primary hover:underline"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            github.com/SeoWeb/Web-Downloader-Extension
           </Link>
           .
         </p>
@@ -123,12 +115,19 @@ export default function TermsPage() {
 
         <h2 className="mt-10 mb-3 text-xl font-semibold">Governing terms</h2>
         <p className="text-muted-foreground leading-relaxed">
-          PagePocket is developed in the open as an open-source project; these
-          terms are the whole agreement between you and the project regarding
-          the service. Nothing here takes away rights that mandatory consumer
-          law in your country grants you. If you have a dispute, open an issue
-          on the project&rsquo;s GitHub repository — we&rsquo;d rather fix
-          problems in public than in court.
+          These terms are the whole agreement between you and PagePocket
+          regarding the service. Nothing here takes away rights that mandatory
+          consumer law in your country grants you. If you have a dispute,
+          contact us through the{" "}
+          <Link
+            href={CHROME_WEB_STORE_SUPPORT_URL}
+            className="text-primary hover:underline"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Chrome Web Store support tab
+          </Link>{" "}
+          — we&rsquo;d rather fix problems directly than in court.
         </p>
       </div>
     </section>

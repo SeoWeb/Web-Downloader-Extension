@@ -561,3 +561,25 @@ class TestShareAssetLimitEnv(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RateLimitKeyAndAssetShapeTests(unittest.TestCase):
+    def test_ipv6_keyed_on_slash_64(self):
+        from middleware.rate_limit import rate_limit_ip_key
+
+        a = rate_limit_ip_key("2001:db8:1:2::1")
+        b = rate_limit_ip_key("2001:db8:1:2:ffff:ffff:ffff:ffff")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, rate_limit_ip_key("2001:db8:1:3::1"))
+
+    def test_ipv4_mapped_normalised(self):
+        from middleware.rate_limit import rate_limit_ip_key
+
+        self.assertEqual(rate_limit_ip_key("::ffff:203.0.113.7"), "203.0.113.7")
+        self.assertEqual(rate_limit_ip_key("203.0.113.7"), "203.0.113.7")
+
+    def test_asset_route_exact_shape(self):
+        p = "/api/v1/share/public/"
+        self.assertTrue(is_share_asset_route(p + "tok/f/a/b.png"))
+        self.assertFalse(is_share_asset_route(p + "tok/x/f/y"))
+        self.assertFalse(is_share_asset_route(p + "tok/other/f"))

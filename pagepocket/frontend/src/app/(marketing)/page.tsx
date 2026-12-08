@@ -19,7 +19,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/marketing/section";
-import { CHROME_WEB_STORE_URL } from "@/components/marketing/site-json-ld";
+import {
+  CHROME_WEB_STORE_SUPPORT_URL,
+  CHROME_WEB_STORE_URL,
+} from "@/components/marketing/site-json-ld";
 import { PageHero } from "@/components/marketing/page-hero";
 import { FaqList } from "@/components/marketing/faq-list";
 import {
@@ -275,9 +278,9 @@ const faqs = [
       "Bookmarks store URLs — if the page changes or disappears, the content is gone. The Wayback Machine archives the public web at scale, but it decides what gets captured and every capture is public. PagePocket is your own archive: you choose the pages, they stay private, and every word is searchable.",
   },
   {
-    question: "Is PagePocket open source?",
+    question: "What does the browser extension capture?",
     answer:
-      "The browser extension is open source — you can read exactly what it captures at github.com/SeoWeb/Web-Downloader-Extension.",
+      "Only the pages you choose to save: the extension captures the page you are viewing, uploads it to your PagePocket library, and does nothing in the background. Its Chrome Web Store listing shows the permissions it requests.",
   },
 ];
 
@@ -761,10 +764,10 @@ export default function LandingPage() {
           <>
             Can’t find what you’re looking for?{" "}
             <Link
-              href="https://github.com/SeoWeb/Web-Downloader-Extension/issues"
+              href={CHROME_WEB_STORE_SUPPORT_URL}
               className="text-primary hover:underline"
             >
-              Open an issue
+              Contact support
             </Link>
             .
           </>

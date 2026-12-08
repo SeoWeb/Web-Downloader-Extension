@@ -1,14 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
   CHROME_WEB_STORE_URL,
-  GITHUB_REPO_URL,
+  CHROME_WEB_STORE_SUPPORT_URL,
   organizationJsonLd,
   siteJsonLd,
   softwareApplicationJsonLd,
 } from "@/components/marketing/site-json-ld";
 
 describe("siteJsonLd builders", () => {
-  it("Organization names PagePocket with absolute url, logo, and GitHub sameAs", () => {
+  it("Organization names PagePocket with absolute url, logo, and store-listing sameAs", () => {
     const org = organizationJsonLd();
 
     expect(org["@context"]).toBe("https://schema.org");
@@ -16,7 +16,11 @@ describe("siteJsonLd builders", () => {
     expect(org.name).toBe("PagePocket");
     expect(org.url).toBe("https://pagepocket.app/");
     expect(org.logo).toBe("https://pagepocket.app/icons/256x256.png");
-    expect(org.sameAs).toEqual([GITHUB_REPO_URL]);
+    expect(org.sameAs).toEqual([CHROME_WEB_STORE_URL]);
+    expect(JSON.stringify(org)).not.toContain("github.com");
+    expect(CHROME_WEB_STORE_SUPPORT_URL).toBe(
+      `${CHROME_WEB_STORE_URL}/support`,
+    );
     // Honesty policy: no invented contact channel.
     expect(org).not.toHaveProperty("contactPoint");
   });

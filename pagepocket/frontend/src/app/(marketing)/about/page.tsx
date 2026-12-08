@@ -1,3 +1,4 @@
+import { CHROME_WEB_STORE_SUPPORT_URL } from "@/components/marketing/site-json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Eye, FolderTree, Lock, Search, Share2 } from "lucide-react";
@@ -10,14 +11,14 @@ import { marketingUrl } from "@/lib/marketing-routes";
 export const metadata: Metadata = {
   title: "About",
   description:
-    "PagePocket is your private Wayback Machine: an open-source browser extension and cloud library that saves full-fidelity web pages you can search and share.",
+    "PagePocket is your private Wayback Machine: a browser extension and cloud library that saves full-fidelity web pages you can search and share.",
   alternates: {
     canonical: marketingUrl("/about"),
   },
   openGraph: {
     title: "About",
     description:
-      "PagePocket is your private Wayback Machine: an open-source browser extension and cloud library that saves full-fidelity web pages you can search and share.",
+      "PagePocket is your private Wayback Machine: a browser extension and cloud library that saves full-fidelity web pages you can search and share.",
   },
   // og:image / twitter:image come from the sibling opengraph-image.tsx /
   // twitter-image.tsx routes; metadataBase keeps the URLs absolute.
@@ -25,11 +26,10 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "About",
     description:
-      "PagePocket is your private Wayback Machine: an open-source browser extension and cloud library that saves full-fidelity web pages you can search and share.",
+      "PagePocket is your private Wayback Machine: a browser extension and cloud library that saves full-fidelity web pages you can search and share.",
   },
 };
 
-const GITHUB_URL = "https://github.com/SeoWeb/Web-Downloader-Extension";
 const CHROME_STORE_URL =
   "https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk";
 
@@ -137,20 +137,10 @@ export default function AboutPage() {
         spacing="md"
         containerSize="narrow"
         align="start"
-        eyebrow="Open source"
-        title="The code is public"
+        eyebrow="Get it"
+        title="Where to find PagePocket"
       >
         <div className="prose-blog">
-          <p>
-            PagePocket&rsquo;s extension and platform are developed in the open
-            at{" "}
-            <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer">
-              github.com/SeoWeb/Web-Downloader-Extension
-            </a>
-            . You can read how saves, storage, and sharing actually work, file
-            issues, and follow development — no black boxes, no claims you
-            can&rsquo;t check.
-          </p>
           <p>
             The extension is available on the{" "}
             <a
@@ -192,8 +182,16 @@ export default function AboutPage() {
           </p>
           <p>
             We keep a simple rule about honesty: this site only makes claims you
-            can verify from the product, the repository, and the store listing.
-            If you find a claim you can&rsquo;t, tell us on GitHub.
+            can verify from the product and the store listing. If you find a
+            claim you can&rsquo;t, tell us through the{" "}
+            <a
+              href={CHROME_WEB_STORE_SUPPORT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Chrome Web Store support tab
+            </a>
+            .
           </p>
         </div>
       </Section>

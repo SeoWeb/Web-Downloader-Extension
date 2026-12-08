@@ -4,7 +4,10 @@ import { Archive } from "lucide-react";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { MarketingAuthCta } from "@/components/app/marketing-auth-cta";
 import { JsonLd } from "@/components/marketing/json-ld";
-import { siteJsonLd } from "@/components/marketing/site-json-ld";
+import {
+  CHROME_WEB_STORE_SUPPORT_URL,
+  siteJsonLd,
+} from "@/components/marketing/site-json-ld";
 import { CF_BEACON_TOKEN } from "@/lib/env";
 
 export default async function MarketingLayout({
@@ -113,17 +116,7 @@ export default async function MarketingLayout({
               <ul className="space-y-2">
                 <li>
                   <Link
-                    href="https://github.com/SeoWeb/Web-Downloader-Extension"
-                    className="text-muted-foreground hover:text-foreground text-sm transition-colors"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    GitHub
-                  </Link>
-                </li>
-                <li>
-                  <Link
-                    href="https://github.com/SeoWeb/Web-Downloader-Extension/issues"
+                    href={CHROME_WEB_STORE_SUPPORT_URL}
                     className="text-muted-foreground hover:text-foreground text-sm transition-colors"
                     target="_blank"
                     rel="noopener noreferrer"

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { API_GATEWAY_URL } from "@/lib/env";
 import {
   contentTypeForPath,
-  corsEchoHeaders,
+  publicShareCorsHeaders,
   sandboxHeaders,
 } from "@/lib/serving-headers";
 import { isSafeSegment } from "@/lib/proxy-path";
@@ -106,16 +106,16 @@ export async function GET(
     for (const [name, value] of Object.entries(sandbox)) {
       headers.set(name, value);
     }
-    // Opaque-origin viewer CORS (archived-html-serving): echo the request
-    // Origin verbatim (including the literal `null`) on served files only —
-    // error paths gain no ACAO. No Origin → no CORS headers at all.
-    for (const [name, value] of Object.entries(
-      corsEchoHeaders(request.headers.get("origin")),
-    )) {
+    // Opaque-origin viewer CORS: fixed `*` (no credentials, no Vary) so the
+    // shared-cacheable response never depends on the request Origin.
+    for (const [name, value] of Object.entries(publicShareCorsHeaders())) {
       headers.set(name, value);
     }
-    if (!headers.has("cache-control")) {
-      headers.set("cache-control", "public, max-age=3600");
+    // Share-token URLs must not be long-lived in shared caches (revocation):
+    // default when absent, and never pass `immutable` through.
+    const cc = headers.get("cache-control");
+    if (!cc || /\bimmutable\b/i.test(cc)) {
+      headers.set("cache-control", "public, max-age=300, s-maxage=300");
     }
 
     // Stream the bytes through — never materialize a 256 MB archive via

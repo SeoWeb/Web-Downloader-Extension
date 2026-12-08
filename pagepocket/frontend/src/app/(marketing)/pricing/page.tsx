@@ -1,3 +1,4 @@
+import { CHROME_WEB_STORE_SUPPORT_URL } from "@/components/marketing/site-json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Check } from "lucide-react";
@@ -87,7 +88,7 @@ const faqs: FaqItem[] = [
   {
     question: "How do I upgrade to Pro?",
     answer:
-      "Pro costs $2/month, billed yearly at $24. Self-service billing isn't live yet: create your free account, then contact us on GitHub and we'll switch your account to Pro.",
+      "Pro costs $2/month, billed yearly at $24. Self-service billing isn't live yet: create your free account, then contact us through the Chrome Web Store support tab and we'll switch your account to Pro.",
   },
   {
     question: "Can I go back to Free?",
@@ -235,14 +236,14 @@ export default function PricingPage() {
           can save.
         </p>
         <p className="text-muted-foreground mx-auto mt-3 max-w-2xl text-center text-xs">
-          No self-service billing yet: after registering, contact us on{" "}
+          No self-service billing yet: after registering, contact us via the{" "}
           <a
-            href="https://github.com/SeoWeb/Web-Downloader-Extension"
+            href={CHROME_WEB_STORE_SUPPORT_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="text-primary hover:underline"
           >
-            GitHub
+            Chrome Web Store support tab
           </a>{" "}
           and we&apos;ll enable Pro on your account.
         </p>

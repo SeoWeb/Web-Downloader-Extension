@@ -138,6 +138,12 @@ class TestShareFileHeaders(unittest.TestCase):
         self.assertEqual(resp.headers["content-type"], "text/html; charset=utf-8")
         self.assertIn("cache-control", resp.headers)
 
+    def test_hashed_filename_is_never_immutable(self):
+        resp = self._serve(b"png", "image/png", "assets/logo_deadbeef1234.png")
+        cc = resp.headers["cache-control"]
+        self.assertNotIn("immutable", cc)
+        self.assertIn("s-maxage=300", cc)
+
     def test_binary_asset_carries_nosniff_and_pinned_type(self):
         resp = self._serve(b"gif-bytes", "image/gif", "assets/cat.gif")
         self.assertEqual(resp.headers["x-content-type-options"], "nosniff")

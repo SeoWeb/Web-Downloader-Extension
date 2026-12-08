@@ -110,48 +110,26 @@ describe("GET /api/sc/[token]/[...path] — archived-html-serving headers", () =
   });
 });
 
-describe("opaque-origin viewer CORS (Origin echo on served files)", () => {
-  it("file response with Origin: null echoes ACAO null + credentials + Vary", async () => {
-    fetchMock.mockResolvedValue(
-      gatewayResponse("<p>hi</p>", {
-        "Content-Type": "text/html; charset=utf-8",
-      }),
-    );
+describe("opaque-origin viewer CORS (fixed wildcard, cache-safe)", () => {
+  it.each([["null"], ["https://app.pagepocket.app"], [undefined]])(
+    "file response (Origin %s) gets the same fixed ACAO, no credentials, no Vary",
+    async (origin) => {
+      fetchMock.mockResolvedValue(
+        gatewayResponse("css-bytes", { "Content-Type": "text/css" }),
+      );
 
-    const res = await callGet("tok", ["index.html"], { origin: "null" });
+      const res = await callGet(
+        "tok",
+        ["assets", "style.css"],
+        origin ? { origin } : undefined,
+      );
 
-    expect(res.status).toBe(200);
-    expect(res.headers.get("access-control-allow-origin")).toBe("null");
-    expect(res.headers.get("access-control-allow-credentials")).toBe("true");
-    expect(res.headers.get("vary")).toBe("Origin");
-  });
-
-  it("file response with a real Origin echoes it verbatim", async () => {
-    fetchMock.mockResolvedValue(
-      gatewayResponse("css-bytes", { "Content-Type": "text/css" }),
-    );
-
-    const res = await callGet("tok", ["assets", "style.css"], {
-      origin: "https://app.pagepocket.app",
-    });
-
-    expect(res.headers.get("access-control-allow-origin")).toBe(
-      "https://app.pagepocket.app",
-    );
-    expect(res.headers.get("access-control-allow-credentials")).toBe("true");
-  });
-
-  it("file response without Origin gains no CORS headers at all", async () => {
-    fetchMock.mockResolvedValue(
-      gatewayResponse("png-bytes", { "Content-Type": "image/png" }),
-    );
-
-    const res = await callGet("tok", ["logo.png"]);
-
-    expect(res.headers.get("access-control-allow-origin")).toBeNull();
-    expect(res.headers.get("access-control-allow-credentials")).toBeNull();
-    expect(res.headers.get("vary")).toBeNull();
-  });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+      expect(res.headers.get("access-control-allow-credentials")).toBeNull();
+      expect(res.headers.get("vary")).toBeNull();
+    },
+  );
 
   it("error responses (404) gain no ACAO even with an Origin", async () => {
     fetchMock.mockResolvedValue(new Response("Not found", { status: 404 }));
@@ -163,7 +141,23 @@ describe("opaque-origin viewer CORS (Origin echo on served files)", () => {
     expect(res.status).toBe(404);
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
     expect(res.headers.get("access-control-allow-credentials")).toBeNull();
-    expect(res.headers.get("vary")).toBeNull();
+  });
+});
+
+describe("share-token cache policy", () => {
+  it("never passes immutable through, even if the gateway sends it", async () => {
+    fetchMock.mockResolvedValue(
+      gatewayResponse("png", {
+        "Content-Type": "image/png",
+        "Cache-Control": "public, max-age=31536000, immutable",
+      }),
+    );
+
+    const res = await callGet("tok", ["a_deadbeef12.png"]);
+
+    const cc = res.headers.get("cache-control") ?? "";
+    expect(cc).not.toContain("immutable");
+    expect(cc).toContain("s-maxage=300");
   });
 });
 
@@ -239,7 +233,9 @@ describe("streaming body handling", () => {
 
     const res = await callGet("tok", ["logo.png"]);
 
-    expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(res.headers.get("cache-control")).toBe(
+      "public, max-age=300, s-maxage=300",
+    );
   });
 
   it("passes 404 through with its status", async () => {

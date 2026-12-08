@@ -40,10 +40,6 @@ Share any saved page with a private link:
 Local ZIP Export
 Download any archive as a ZIP file to keep your own offline copy - your data is never locked in.
 
-Open Source
-The PagePocket extension is open source:
-https://github.com/SeoWeb/Web-Downloader-Extension
-
 ---
 
 Perfect For...
