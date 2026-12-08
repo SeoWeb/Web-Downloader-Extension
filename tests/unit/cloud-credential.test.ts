@@ -24,6 +24,13 @@ vi.mock("../../src/background/cloud-binding", () => ({
   ensureCloudBinding: (...args: unknown[]) => ensureCloudBindingMock(...args),
 }));
 
+const getAccessTokenMock = vi.fn();
+vi.mock("../../src/background/pagepocket-client", () => ({
+  pagepocketClient: {
+    getAccessToken: (...args: unknown[]) => getAccessTokenMock(...args),
+  },
+}));
+
 vi.mock("../../src/background/server-client", () => {
   class HttpError extends Error {
     statusCode: number;
@@ -194,6 +201,35 @@ describe("resolveCloudCredential (6.5 / D4)", () => {
     delete localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY];
     getCloudBindingMock.mockReset();
     ensureCloudBindingMock.mockReset();
+    getAccessTokenMock.mockReset();
+  });
+
+  it("refreshes an expired access token before deciding the credential", async () => {
+    seedCloudAuth({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
+    getAccessTokenMock.mockResolvedValue({
+      accessToken: "fresh",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: "raw-pp-user", email: "u@x.io" },
+    });
+    getCloudBindingMock.mockResolvedValue({ status: "unsupported" });
+
+    await expect(resolveCloudCredential()).resolves.toBe("raw-pp-user");
+    expect(getAccessTokenMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns undefined when an expired token cannot be refreshed", async () => {
+    seedCloudAuth({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
+    getAccessTokenMock.mockRejectedValue(new Error("auth"));
+
+    await expect(resolveCloudCredential()).resolves.toBeUndefined();
+    expect(getCloudBindingMock).not.toHaveBeenCalled();
+  });
+
+  it("does not refresh a still-valid token", async () => {
+    seedCloudAuth();
+    getCloudBindingMock.mockResolvedValue({ status: "unsupported" });
+    await resolveCloudCredential();
+    expect(getAccessTokenMock).not.toHaveBeenCalled();
   });
 
   it("returns undefined when the cloud toggle is off", async () => {

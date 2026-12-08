@@ -2,6 +2,7 @@ import { getResources } from "./resources";
 import { memoryManager } from "../utils/MemoryManager";
 import { requestQueue } from "../utils/RequestQueue";
 import { policyFetch } from "../utils/policyFetch";
+import { pagepocketClient } from "./pagepocket-client";
 import { allSettledWithBound } from "../utils/allSettledWithBound";
 import { cleanupAfterDownload } from "./cleanupHandlers";
 import { FilterOptions } from "../types/filterTypes";
@@ -248,11 +249,28 @@ export async function resolveCloudCredential(): Promise<string | undefined> {
       chrome.storage.session.get(PAGEPOCKET_AUTH_STORAGE_KEY),
     ]);
     const cloudEnabled = toggleResult[PAGEPOCKET_CLOUD_ENABLED_KEY] === true;
-    const auth = sessionResult[PAGEPOCKET_AUTH_STORAGE_KEY] as
+    let auth = sessionResult[PAGEPOCKET_AUTH_STORAGE_KEY] as
       | PagePocketAuthState
       | undefined;
     if (!(cloudEnabled && auth?.accessToken && auth?.user?.id)) {
       return undefined;
+    }
+
+    // The stored access token is short-lived: an expired one must not count
+    // as "authenticated". Refresh through the single refresh owner (this
+    // runs in the service worker); when that fails, run without cloud.
+    if (Date.now() >= (auth.expiresAt ?? 0) * 1000) {
+      try {
+        const fresh = await pagepocketClient.getAccessToken();
+        auth = {
+          ...auth,
+          accessToken: fresh.accessToken,
+          expiresAt: fresh.expiresAt,
+          user: fresh.user,
+        };
+      } catch {
+        return undefined;
+      }
     }
 
     const binding = await getCloudBinding();

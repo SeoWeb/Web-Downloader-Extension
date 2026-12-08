@@ -49,7 +49,7 @@ import {
 import { usePagePocket } from "./hooks/usePagePocket";
 import { usePagePocketStore } from "./stores/pagepocketStore";
 import {
-  awaitAuthResolution,
+  awaitAuthBeforeStart,
   shouldShowAuthForm,
 } from "./sidepanel/auth-gating";
 import { CloudUploadState } from "./components/CloudUploadStatus";
@@ -1116,6 +1116,8 @@ export default function SidePanel() {
     [setDownloadResponse, setScrollAttempts],
   ); // Add setters from hook to dependencies
 
+  const startingRef = useRef(false);
+
   // Memoize onClickStartDownload
   const onClickStartDownload = useCallback(async (options: Options) => {
     // (Fix 1 — D1) Pin the download identity at press time. The origin tab
@@ -1136,6 +1138,27 @@ export default function SidePanel() {
     // paused/parked download card.
     setPausedDownload(null);
     setCloudUploadState(null);
+
+    // (extension-upgrade-cloud-mode-ux D1 / task 1.5) Cloud ON + auth still
+    // unresolved (`undefined`): WAIT (max 5 s) for the in-flight auth init
+    // BEFORE the run starts — `setIsScraping(true)` is what launches the
+    // scrape, and the background resolves the cloud credential from
+    // storage once the session is created, so starting first would race
+    // the auth init. If the state is still unknown at the deadline, start
+    // WITHOUT cloud and tell the user the page was not saved to PagePocket.
+    // Store state is read fresh via getState() (the closure is stale after
+    // the await). A second press during the wait is ignored.
+    if (startingRef.current) return;
+    startingRef.current = true;
+    let authOutcome: Awaited<ReturnType<typeof awaitAuthBeforeStart>>;
+    try {
+      authOutcome = await awaitAuthBeforeStart(() =>
+        usePagePocketStore.getState(),
+      );
+    } finally {
+      startingRef.current = false;
+    }
+
     setIsScraping(true);
     setDownloadOptions(options);
     setDownloadReport(initialDownloadReport); // (5.3) Fresh report per run
@@ -1146,29 +1169,10 @@ export default function SidePanel() {
       phase: "scraping",
       isSingleFile: options.singleFile,
     }));
-
-    // (extension-upgrade-cloud-mode-ux D1 / task 1.5) Cloud ON + auth still
-    // unresolved (`undefined`): await the in-flight auth init for up to 5 s
-    // before the background resolves the cloud credential. If the state is
-    // still unknown at the deadline, proceed WITHOUT cloud and tell the
-    // user the page was not saved to PagePocket. Store state is read fresh
-    // via getState() — everything before this point may have changed it,
-    // and the closure would be stale after the await below.
-    const ppState = usePagePocketStore.getState();
-    if (ppState.cloudStorageEnabled && ppState.isAuthenticated === undefined) {
-      await awaitAuthResolution(ppState.authInitPromise);
-      const resolved = usePagePocketStore.getState();
-      if (resolved.isAuthenticated === undefined) {
-        // Still unknown at the deadline (or no init left to await) — the
-        // download runs as a non-cloud (server ZIP) download. Note: a
-        // resolve landing between the deadline and the background's own
-        // credential read can still bind cloud; the background decides by
-        // the storage state at session-creation time.
-        setMessages((prev) => [
-          ...prev,
-          { key: "status.notSavedToPagepocket" },
-        ]);
-      }
+    if (authOutcome === "unresolved") {
+      // Still unknown at the deadline — the download runs as a non-cloud
+      // (server ZIP) download.
+      setMessages((prev) => [...prev, { key: "status.notSavedToPagepocket" }]);
     }
 
     // eslint-disable-next-line react-hooks/exhaustive-deps

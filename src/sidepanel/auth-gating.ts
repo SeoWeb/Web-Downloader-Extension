@@ -70,3 +70,30 @@ export function awaitAuthResolution(
     if (timer !== undefined) clearTimeout(timer);
   });
 }
+
+/** Minimal store slice `awaitAuthBeforeStart` needs. */
+export interface AuthGateState {
+  cloudStorageEnabled: boolean;
+  isAuthenticated: boolean | undefined;
+  authInitPromise: Promise<void> | null;
+}
+
+/**
+ * Gate a Download press on auth resolution. With cloud ON and auth still
+ * unknown, waits (at most `deadlineMs`) for the in-flight init before the
+ * run is allowed to start. Returns "unresolved" when the state is STILL
+ * unknown at the deadline — the caller then runs without cloud and tells the
+ * user. State is re-read via `getState` after the wait (never a stale
+ * closure).
+ */
+export async function awaitAuthBeforeStart(
+  getState: () => AuthGateState,
+  deadlineMs: number = AUTH_RESOLVE_DEADLINE_MS,
+): Promise<"not-needed" | "resolved" | "unresolved"> {
+  const before = getState();
+  if (!before.cloudStorageEnabled || before.isAuthenticated !== undefined) {
+    return "not-needed";
+  }
+  await awaitAuthResolution(before.authInitPromise, deadlineMs);
+  return getState().isAuthenticated === undefined ? "unresolved" : "resolved";
+}
