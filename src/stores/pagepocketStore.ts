@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import type { PagePocketUser } from "../types/authTypes";
 import {
+  PAGEPOCKET_AUTH_PERSISTED_KEY,
   PAGEPOCKET_AUTH_STORAGE_KEY,
   PAGEPOCKET_CLOUD_ENABLED_KEY,
 } from "../types/authTypes";
@@ -261,32 +262,35 @@ export const usePagePocketStore = create<PagePocketState>()(
         // download form in front.
         let transientFailure = false;
         try {
-          // (§6.1/§6.2) The toggle lives in chrome.storage.local; auth
-          // stays session-only. One-time migration: a pre-§6 session-only
-          // toggle is copied to local and its session copy removed.
+          // (§6.1) The toggle lives in chrome.storage.local; auth stays
+          // session-only. Chrome clears chrome.storage.session on every
+          // extension update/reload, so a pre-§6 session-only toggle can
+          // never survive into this build — there is nothing to migrate.
+          // Instead, the first run with no stored preference defaults by
+          // sign-in history: a user who kept themselves signed in (a
+          // persisted keep-signed-in record exists) gets cloud saving ON,
+          // everyone else OFF. The default is persisted so it is decided
+          // once and the user's later choice always wins.
           const [localResult, sessionResult] = await Promise.all([
-            chrome.storage.local.get(PAGEPOCKET_CLOUD_ENABLED_KEY),
-            chrome.storage.session.get([
+            chrome.storage.local.get([
               PAGEPOCKET_CLOUD_ENABLED_KEY,
-              PAGEPOCKET_AUTH_STORAGE_KEY,
+              PAGEPOCKET_AUTH_PERSISTED_KEY,
             ]),
+            chrome.storage.session.get(PAGEPOCKET_AUTH_STORAGE_KEY),
           ]);
 
           const localToggle = localResult[PAGEPOCKET_CLOUD_ENABLED_KEY] as
             | boolean
             | undefined;
-          const sessionToggle = sessionResult[PAGEPOCKET_CLOUD_ENABLED_KEY] as
-            | boolean
-            | undefined;
-          if (localToggle === undefined && sessionToggle !== undefined) {
-            // Legacy session-only value — migrate to local (§6.2).
-            enabled = sessionToggle;
-            await chrome.storage.local.set({
-              [PAGEPOCKET_CLOUD_ENABLED_KEY]: sessionToggle,
-            });
-            await chrome.storage.session.remove(PAGEPOCKET_CLOUD_ENABLED_KEY);
+          if (localToggle === undefined) {
+            enabled = !!localResult[PAGEPOCKET_AUTH_PERSISTED_KEY];
+            if (enabled) {
+              await chrome.storage.local.set({
+                [PAGEPOCKET_CLOUD_ENABLED_KEY]: true,
+              });
+            }
           } else {
-            enabled = localToggle ?? false;
+            enabled = localToggle;
           }
 
           const auth = sessionResult[PAGEPOCKET_AUTH_STORAGE_KEY] as {

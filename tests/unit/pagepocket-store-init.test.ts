@@ -16,7 +16,8 @@
  * - `retryAuthInit()` clears the flag and re-runs initialization;
  * - the in-flight init promise is exposed on the store (`authInitPromise`);
  * - the cloud toggle lives in chrome.storage.local (survives restarts),
- *   with a one-time migration from a legacy session-only value;
+ *   (no session→local migration: Chrome clears storage.session on update, so
+ *   the default is derived from a persisted keep-signed-in record);
  * - logout must never clear the toggle (it is a preference, not auth).
  */
 
@@ -492,10 +493,12 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
     expect(localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBe(true);
   });
 
-  it("6.4c: a legacy session-only toggle is migrated to local and removed from session", async () => {
-    // Pre-§6 build: the toggle was written to chrome.storage.session.
-    sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
-    // Nothing to restore — the worker reports a definitive auth error.
+  it("6.4c: no stored preference + persisted keep-signed-in record defaults cloud ON and persists it", async () => {
+    // Extension update: storage.session was wiped, the toggle key never
+    // existed, but the user had chosen to stay signed in.
+    localStore()[PAGEPOCKET_AUTH_PERSISTED_KEY] = {
+      user: { id: "u1", email: "k@x.io" },
+    };
     sendMessageToBackgroundMock.mockResolvedValue({
       error: "auth",
       message: "No refresh token available",
@@ -505,12 +508,9 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
 
     expect(usePagePocketStore.getState().cloudStorageEnabled).toBe(true);
     expect(localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBe(true);
-    expect(sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBeUndefined();
   });
 
-  it("a local value wins over a stale legacy session value (no re-migration)", async () => {
-    localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = false;
-    sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY] = true;
+  it("no stored preference and no keep-signed-in record defaults cloud OFF", async () => {
     sendMessageToBackgroundMock.mockResolvedValue({
       error: "auth",
       message: "No refresh token available",
@@ -519,9 +519,22 @@ describe("pagepocketStore cloud toggle persistence (D5)", () => {
     await usePagePocketStore.getState().initializeFromStorage();
 
     expect(usePagePocketStore.getState().cloudStorageEnabled).toBe(false);
-    // Migration only runs when local has no value — the stale session copy
-    // is left alone (it will be wiped by the browser restart anyway).
-    expect(sessionStore[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBe(true);
+    expect(localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBeUndefined();
+  });
+
+  it("an explicit stored OFF wins over a persisted keep-signed-in record", async () => {
+    localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY] = false;
+    localStore()[PAGEPOCKET_AUTH_PERSISTED_KEY] = {
+      user: { id: "u1", email: "k@x.io" },
+    };
+    sendMessageToBackgroundMock.mockResolvedValue({
+      error: "auth",
+      message: "No refresh token available",
+    });
+
+    await usePagePocketStore.getState().initializeFromStorage();
+
+    expect(usePagePocketStore.getState().cloudStorageEnabled).toBe(false);
     expect(localStore()[PAGEPOCKET_CLOUD_ENABLED_KEY]).toBe(false);
   });
 

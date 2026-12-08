@@ -62,7 +62,7 @@ When the cloud storage toggle is ON, the extension SHALL display the current aut
 
 ### Requirement: Cloud mode stored separately from filter options
 
-The cloud storage toggle state SHALL be stored under its own `chrome.storage.local` key (`pagepocket_cloud_enabled`), independent of the `FilterOptions` stored under `webPageDownloader_filterOptions`, so it survives browser restarts. It SHALL NOT be stored only in `chrome.storage.session`. A value previously written to `chrome.storage.session` SHALL be migrated to `chrome.storage.local` once.
+The cloud storage toggle state SHALL be stored under its own `chrome.storage.local` key (`pagepocket_cloud_enabled`), independent of the `FilterOptions` stored under `webPageDownloader_filterOptions`, so it survives browser restarts. It SHALL NOT be stored only in `chrome.storage.session`. Chrome clears `chrome.storage.session` on extension update, so no session-to-local migration is performed; when no preference is stored in `chrome.storage.local`, the toggle SHALL default ON if a persisted keep-signed-in auth record exists (and that default SHALL be persisted), otherwise OFF.
 
 #### Scenario: Cloud toggle does not affect filter options
 
@@ -83,8 +83,15 @@ The cloud storage toggle state SHALL be stored under its own `chrome.storage.loc
 - **THEN** the cloud storage toggle is ON
 - **AND** the user's next download is saved to PagePocket without re-enabling the toggle
 
-#### Scenario: Session-stored toggle is migrated
+#### Scenario: Default after an extension update
 
-- **GIVEN** `pagepocket_cloud_enabled` exists in `chrome.storage.session` but not in `chrome.storage.local`
+- **GIVEN** `pagepocket_cloud_enabled` is absent from `chrome.storage.local` (and `chrome.storage.session` was cleared by the update)
+- **AND** a persisted keep-signed-in auth record exists
 - **WHEN** the store initializes
-- **THEN** the value is written to `chrome.storage.local` and removed from `chrome.storage.session`
+- **THEN** the toggle is ON and `pagepocket_cloud_enabled = true` is written to `chrome.storage.local`
+
+#### Scenario: Default without keep-signed-in
+
+- **GIVEN** `pagepocket_cloud_enabled` is absent and no persisted keep-signed-in auth record exists
+- **WHEN** the store initializes
+- **THEN** the toggle is OFF
