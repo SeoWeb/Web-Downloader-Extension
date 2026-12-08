@@ -144,7 +144,7 @@ test-integration:
 		wpass="warmup-password-123"; \
 		for i in $$(seq 1 30); do \
 			reg=$$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8090/api/v1/auth/register -H 'Content-Type: application/json' -d '{"email":"'"$$wemail"'","password":"'"$$wpass"'","name":"Warmup"}' 2>/dev/null || echo 000); \
-			if [ "$$reg" = "200" ] || [ "$$reg" = "201" ] || [ "$$reg" = "409" ]; then \
+			if [ "$$reg" = "200" ] || [ "$$reg" = "201" ] || [ "$$reg" = "202" ] || [ "$$reg" = "409" ]; then \
 				wtok=$$(curl -s -X POST http://127.0.0.1:8090/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"'"$$wemail"'","password":"'"$$wpass"'"}' 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || echo); \
 				warc=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/v1/archive/pages -H "Authorization: Bearer $$wtok" 2>/dev/null || echo 000); \
 				if [ "$$warc" = "200" ] || [ "$$warc" = "402" ]; then echo "==> archive path warm (list_pages=$$warc)"; break; fi; \
