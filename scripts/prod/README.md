@@ -1617,6 +1617,24 @@ recorded here>`, `MAIL_FROM=noreply@pagepocket.app`,
   verified; sending domain `pagepocket.app` onboarded/enabled, DNS
   MX/SPF/DKIM/DMARC confirmed via `wrangler email sending`).
 
+### Deploy record — 2026-12-08 (PagePocket quota errors + local fallback, monolith migration 011, `bfacd89`)
+
+- Commits: `b5abf62` (sidepanel watchdog), `185fa6b` (server: classify
+  PagePocket quota errors, local fallback), `37a948a` (extension pre-flight),
+  `bfacd89` (migration 011 `IRREVERSIBLE:` docstring marker — first CI run
+  `48143625007` failed workflow-lint on the downgrade `drop_column`; fixed,
+  CI `48143943794` + Deploy `48143943738` success; deploy ran no backend/frontend
+  changes, only the notify-monolith warning).
+- Monolith release (runbook §Monolith release): PREV_SHA `52fa3839f785` ->
+  `bfacd897933e`; rollback image `server-app:rollback-52fa3839f785`; backup
+  `/home/siim/backups/mysql/pre-deploy/website_downloader_pre-deploy-bfacd897933e_20261208_203730.sql.gz`;
+  no active sessions beforehand (ready 11 / failed 6); `alembic upgrade head`
+  ran `010 -> 011` (adds nullable `sessions.cloud_error_code`); row counts
+  before/after unchanged (clients 9, html_chunks 232). No sudo needed.
+- Verified: alembic current `011 (head)`, column present, `/health` ok
+  (local + public), gateway ok, overlay applied, container uid 10001 +
+  group 10002, new code present in image, zero errors in app logs.
+
 ### Ops record — 2026-12-07 (outage: host power-cycle → frontend supervision: @reboot cron → systemd user unit)
 
 - Outage: abrupt host power-cycle ~15:05 CET (no shutdown record in wtmp —
