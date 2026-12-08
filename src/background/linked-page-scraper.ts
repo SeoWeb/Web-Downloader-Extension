@@ -20,6 +20,7 @@ import {
 import { serverClient, HttpError } from "./server-client";
 import type { DownloadContext } from "./download-state";
 import { mergeFilenameMaps, type HandlerOptions } from "./download-processors";
+import type { ResourceFailureTally } from "./urlUtils";
 import {
   writeScraperSnapshot,
   clearScraperSnapshot,
@@ -1382,16 +1383,50 @@ export class LinkedPageScraper {
     // via the constructor options (never re-read live mid-run).
     //
     // (Asset-wait safety bound / task 4.4) The gated categories run
-    // CONCURRENTLY behind ONE bounded wait — the same shape as the main
-    // page's category wait in download-core (D7): 30 s of budget per
-    // remaining resource, capped at 30 minutes. After a user stop this
-    // wait resolves promptly on its own — the RequestQueue settles this
-    // download's dropped/retry-pending requests as cancelled
+    // SEQUENTIALLY (css → js → images → documents) behind ONE bounded wait:
+    // 30 s of budget per remaining resource, capped at 30 minutes. Running
+    // them one after another keeps a linked page from fanning out four
+    // handlers at once on top of the main page's own category waits. After a
+    // user stop this wait resolves promptly on its own — the RequestQueue
+    // settles this download's dropped/retry-pending requests as cancelled
     // (requestQueue.clearDownload) and the handlers enqueue nothing new
-    // (they observe the same stop signal) — so the bound is only a net
-    // for unforeseen defects: a never-settling handler can no longer hold
-    // the crawl hostage.
-    const cssPromise =
+    // (they observe the same stop signal) — so the bound is only a net for
+    // unforeseen defects: a never-settling handler can no longer hold the
+    // crawl hostage. When the bound releases the wait, categories that have
+    // not started yet are never started (`released`).
+    //
+    // Failure accounting is SETTLED EXACTLY ONCE per category: every handler
+    // writes into its own private tally; after the wait, a category that
+    // settled contributes its private count, a category released at the
+    // bound (or rejected) contributes its whole remaining batch instead.
+    // A handler finishing late only touches its private tally, which is no
+    // longer read — so a late finisher cannot double-count.
+    const categoryTallies: Record<
+      "css" | "js" | "images" | "documents",
+      ResourceFailureTally
+    > = { css: {}, js: {}, images: {}, documents: {} };
+    const optionsFor = (
+      category: "css" | "js" | "images" | "documents",
+    ): HandlerOptions => ({
+      ...handlerOptions,
+      failureTally: context?.failureTally
+        ? categoryTallies[category]
+        : undefined,
+    });
+
+    let released = false;
+    let previous: Promise<unknown> = Promise.resolve();
+    const inSequence = (
+      run: () => Promise<Map<string, string>>,
+    ): Promise<Map<string, string>> => {
+      const promise = previous.then(() =>
+        released ? new Map<string, string>() : run(),
+      );
+      previous = promise.catch(() => undefined);
+      return promise;
+    };
+
+    const cssPromise = inSequence(() =>
       this.options.downloadAssets && newCss.length > 0
         ? addCssFiles(
             newCss,
@@ -1399,11 +1434,12 @@ export class LinkedPageScraper {
             pageUrl,
             sendMessage,
             context?.downloadId,
-            handlerOptions,
+            optionsFor("css"),
           )
-        : Promise.resolve<Map<string, string>>(new Map());
+        : Promise.resolve(new Map<string, string>()),
+    );
 
-    const jsPromise =
+    const jsPromise = inSequence(() =>
       this.options.downloadAssets && newJs.length > 0
         ? addJsFiles(
             newJs,
@@ -1411,11 +1447,12 @@ export class LinkedPageScraper {
             pageUrl,
             sendMessage,
             context?.downloadId,
-            handlerOptions,
+            optionsFor("js"),
           )
-        : Promise.resolve<Map<string, string>>(new Map());
+        : Promise.resolve(new Map<string, string>()),
+    );
 
-    const imagesPromise =
+    const imagesPromise = inSequence(() =>
       this.options.downloadImages && newImages.length > 0
         ? addImageFiles(
             newImages,
@@ -1423,11 +1460,12 @@ export class LinkedPageScraper {
             pageUrl,
             sendMessage,
             context?.downloadId,
-            handlerOptions,
+            optionsFor("images"),
           )
-        : Promise.resolve<Map<string, string>>(new Map());
+        : Promise.resolve(new Map<string, string>()),
+    );
 
-    const docsPromise =
+    const docsPromise = inSequence(() =>
       this.options.downloadDocuments && newDocuments.length > 0
         ? addDocumentFiles(
             newDocuments,
@@ -1435,9 +1473,10 @@ export class LinkedPageScraper {
             pageUrl,
             sendMessage,
             context?.downloadId,
-            handlerOptions,
+            optionsFor("documents"),
           )
-        : Promise.resolve<Map<string, string>>(new Map());
+        : Promise.resolve(new Map<string, string>()),
+    );
 
     const remainingAssets =
       newCss.length + newJs.length + newImages.length + newDocuments.length;
@@ -1451,21 +1490,27 @@ export class LinkedPageScraper {
         assetWaitBoundMs,
         "Linked-page asset",
       );
+    released = true;
 
-    // Bound expiry (or an unexpected handler rejection): the handler only
-    // feeds the failure tally at the END of its run, so a released category
-    // has recorded NOTHING — compensate here by counting its whole
-    // remaining batch as failed, then continue the crawl. A stalled
-    // category must neither fail the page nor hang the queue walk.
+    // Settle each category's failure count exactly once (see above): a
+    // fulfilled category adds what its handler tallied; a released/rejected
+    // one adds its whole remaining batch (the handler only tallies at the
+    // END of its run, so a released category recorded nothing usable).
     const unwrapCategory = (
       category: "css" | "js" | "images" | "documents",
       remaining: number,
       result: PromiseSettledResult<Map<string, string>>,
     ): Map<string, string> | undefined => {
-      if (result.status === "fulfilled") return result.value;
-      if (remaining > 0 && context?.failureTally) {
-        context.failureTally[category] =
-          (context.failureTally[category] ?? 0) + remaining;
+      const tally = context?.failureTally;
+      if (result.status === "fulfilled") {
+        const failed = categoryTallies[category][category] ?? 0;
+        if (tally && failed > 0) {
+          tally[category] = (tally[category] ?? 0) + failed;
+        }
+        return result.value;
+      }
+      if (remaining > 0 && tally) {
+        tally[category] = (tally[category] ?? 0) + remaining;
       }
       logger.warn(
         `[LinkedPageScraper] ${category} wait released at the safety bound — ` +

@@ -191,4 +191,98 @@ describe("linked-page asset waits (tasks 4.4 / 8.13)", () => {
     expect(filenameMap.has("a.png")).toBe(false);
     expect(filenameMap.has("b.png")).toBe(false);
   });
+
+  it("categories run sequentially: css, then js, then images, then documents", async () => {
+    const order: string[] = [];
+    const gate = (name: string, ms: number) => async () => {
+      order.push(`${name}:start`);
+      await new Promise((r) => setTimeout(r, ms));
+      order.push(`${name}:end`);
+      return new Map<string, string>();
+    };
+    vi.spyOn(fileHandlers, "addCssFiles").mockImplementation(gate("css", 20));
+    vi.spyOn(fileHandlers, "addJsFiles").mockImplementation(gate("js", 10));
+    vi.spyOn(fileHandlers, "addImageFiles").mockImplementation(
+      gate("images", 5),
+    );
+    vi.spyOn(fileHandlers, "addDocumentFiles").mockImplementation(
+      gate("documents", 1),
+    );
+
+    const context = createDownloadContext({ tabUrl: PAGE });
+    const scraper = new LinkedPageScraper(new AssetRegistry(), {});
+    await (scraper as any).downloadAssets(
+      { css: ["a.css"], js: ["a.js"], images: ["a.png"], documents: ["a.pdf"] },
+      storage(),
+      PAGE,
+      vi.fn(),
+      context,
+    );
+
+    expect(order).toEqual([
+      "css:start",
+      "css:end",
+      "js:start",
+      "js:end",
+      "images:start",
+      "images:end",
+      "documents:start",
+      "documents:end",
+    ]);
+  });
+
+  it("a handler that finishes after the bound released it does not double-count its failures", async () => {
+    vi.useFakeTimers();
+
+    // The images handler records its own 2 failures into the tally it is
+    // given, but only AFTER the safety bound has already released the wait.
+    let finishLate!: () => void;
+    vi.spyOn(fileHandlers, "addImageFiles").mockImplementation(
+      (_urls, _storage, _page, _send, _id, options) =>
+        new Promise<Map<string, string>>((resolve) => {
+          finishLate = () => {
+            options!.failureTally!.images =
+              (options!.failureTally!.images ?? 0) + 2;
+            resolve(new Map());
+          };
+        }),
+    );
+
+    const context = createDownloadContext({ tabUrl: PAGE });
+    const scraper = new LinkedPageScraper(new AssetRegistry(), {});
+    const assetWait = (scraper as any).downloadAssets(
+      { css: [], js: [], images: ["a.png", "b.png"], documents: [] },
+      storage(),
+      PAGE,
+      vi.fn(),
+      context,
+    );
+
+    await vi.advanceTimersByTimeAsync(60_000); // bound = 2 x 30 s
+    await assetWait;
+    expect(context.failureTally.images).toBe(2);
+
+    finishLate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(context.failureTally.images).toBe(2); // settled exactly once
+  });
+
+  it("a handler that settles in time contributes its own tally once", async () => {
+    vi.spyOn(fileHandlers, "addImageFiles").mockImplementation(
+      async (_urls, _storage, _page, _send, _id, options) => {
+        options!.failureTally!.images = 1;
+        return new Map();
+      },
+    );
+    const context = createDownloadContext({ tabUrl: PAGE });
+    const scraper = new LinkedPageScraper(new AssetRegistry(), {});
+    await (scraper as any).downloadAssets(
+      { css: [], js: [], images: ["a.png", "b.png"], documents: [] },
+      storage(),
+      PAGE,
+      vi.fn(),
+      context,
+    );
+    expect(context.failureTally.images).toBe(1);
+  });
 });
