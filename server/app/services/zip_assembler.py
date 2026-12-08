@@ -754,6 +754,7 @@ class ZipAssemblerService:
                 # uploaded content.txt is pushed as a text document;
                 # downloadHtml=false → text-only push (empty html_content, no
                 # HTML assets).
+                cloud_zip_fallback = False
                 if session.pagepocket_user_id:
                     await self._update_progress(db, session, "assembling_zip", 0)
                     # 3.2 — plan comes from the server-side binding stamped on
@@ -825,59 +826,84 @@ class ZipAssemblerService:
                                 session.cloud_status = "success"
                                 session.cloud_page_id = result.page_id
                                 session.cloud_error = None
+                                session.cloud_error_code = None
                             else:
-                                session.cloud_status = "failed"
-                                session.cloud_error = result.error
+                                self._set_cloud_failed(
+                                    session, result.error,
+                                    getattr(result, "error_code", None),
+                                )
                         except Exception as cloud_exc:
                             logger.exception(
                                 "Cloud push failed for session %s: %s",
                                 session_id, cloud_exc,
                             )
-                            session.cloud_status = "failed"
-                            session.cloud_error = CLOUD_PUSH_FAILED_ERROR
+                            self._set_cloud_failed(session, CLOUD_PUSH_FAILED_ERROR)
 
-                        # Delete local file after push (success or failure)
+                        # The inlined HTML is only a push payload; the raw
+                        # session resources (kept until expires_at) are what
+                        # the fallback ZIP build below regenerates from, so
+                        # removing the temp file is safe in both outcomes.
                         try:
                             os.remove(html_path)
                         except OSError:
                             pass
 
-                        session.status = "ready"
-                        session.assembly_phase = None
-                        session.assembly_progress_pct = None
-                        session.zip_path = None
-                        # 1.2/1.6/3.2: a single-file cloud push inlines the
-                        # snapshot's resources — account late arrivals and
-                        # persist the integrity object before marking ready.
-                        await self._account_and_persist_integrity(
-                            db, session, session_id, snapshot_count, integrity,
-                            include_resources=True,
-                        )
-                        await db.flush()
-                        logger.info(
-                            "Cloud single-file assembly complete: session=%s cloud_status=%s",
-                            session_id, session.cloud_status,
-                        )
+                        if session.cloud_status == "failed":
+                            # Cloud-failure ZIP fallback: fall through to the
+                            # normal (non-cloud) Phase 4 assembly below.
+                            cloud_zip_fallback = True
+                        else:
+                            session.status = "ready"
+                            session.assembly_phase = None
+                            session.assembly_progress_pct = None
+                            session.zip_path = None
+                            # 1.2/1.6/3.2: a single-file cloud push inlines
+                            # the snapshot's resources — account late
+                            # arrivals and persist the integrity object
+                            # before marking ready.
+                            await self._account_and_persist_integrity(
+                                db, session, session_id, snapshot_count, integrity,
+                                include_resources=True,
+                            )
+                            await db.flush()
+                            logger.info(
+                                "Cloud single-file assembly complete: session=%s cloud_status=%s",
+                                session_id, session.cloud_status,
+                            )
                     else:
                         # Multi-file cloud: push processed HTML + assets.
                         # Text-only cloud (downloadHtml=false with singleFile
                         # unset — singleFile implies HTML delivery, so it can
                         # no longer land here) pushes only the text documents
                         # from here.
-                        await self._assemble_cloud_push(
-                            session_id, db, session,
-                            main_html, linked_page_htmls, page_hash_to_filename,
-                            plan=push_plan,
-                            archive_paths=archive_path_by_resource_id,
-                            download_html=download_html,
-                            markdown_content=markdown_push,
-                            text_content=text_push,
-                            integrity=integrity,
-                            snapshot_resources=all_resources,
-                            page_md_list=page_md_list,
-                            page_text_list=cloud_page_texts,
-                            linked_results=linked_results,
-                        )
+                        try:
+                            await self._assemble_cloud_push(
+                                session_id, db, session,
+                                main_html, linked_page_htmls, page_hash_to_filename,
+                                plan=push_plan,
+                                archive_paths=archive_path_by_resource_id,
+                                download_html=download_html,
+                                markdown_content=markdown_push,
+                                text_content=text_push,
+                                integrity=integrity,
+                                snapshot_resources=all_resources,
+                                page_md_list=page_md_list,
+                                page_text_list=cloud_page_texts,
+                                linked_results=linked_results,
+                                zip_fallback=True,
+                            )
+                        except Exception as cloud_exc:
+                            # Unexpected failure while preparing/pushing the
+                            # cloud payload: treat as a failed push and fall
+                            # back to the local ZIP instead of failing the
+                            # whole session.
+                            logger.exception(
+                                "Cloud push preparation failed for session %s: %s",
+                                session_id, cloud_exc,
+                            )
+                            self._set_cloud_failed(session, CLOUD_PUSH_FAILED_ERROR)
+                        if session.cloud_status == "failed":
+                            cloud_zip_fallback = True
                         # 1.6/3.2: persist integrity after the push. This
                         # covers every _assemble_cloud_push outcome (success,
                         # push failure, and its early pre-flight /
@@ -888,29 +914,39 @@ class ZipAssemblerService:
                         # are represented at all follows the push shape:
                         # HTML pushes assets, a gallery push pushes images,
                         # a text-only push represents no resources by design.
-                        if download_html:
-                            includes_resources = True
-                        elif (
-                            content_md is None
-                            and text_push is None
-                            and not page_md_list
-                            and not cloud_page_texts
-                        ):
-                            # No document at all → the images-only/gallery
-                            # shape represents its image resources. A push
-                            # carrying per-page documents (7.1) is a
-                            # text/markdown push: no resources by design.
-                            includes_resources = bool(self._image_resources(
-                                all_resources, archive_path_by_resource_id,
-                            ))
+                        if cloud_zip_fallback:
+                            # The fallback ZIP assembly (Phase 4) accounts
+                            # integrity for the artifact it actually builds.
+                            pass
                         else:
-                            includes_resources = False
-                        await self._account_and_persist_integrity(
-                            db, session, session_id, snapshot_count, integrity,
-                            include_resources=includes_resources,
-                        )
-                        await db.flush()
-                    return
+                            if download_html:
+                                includes_resources = True
+                            elif (
+                                content_md is None
+                                and text_push is None
+                                and not page_md_list
+                                and not cloud_page_texts
+                            ):
+                                # No document at all → the images-only/gallery
+                                # shape represents its image resources. A push
+                                # carrying per-page documents (7.1) is a
+                                # text/markdown push: no resources by design.
+                                includes_resources = bool(self._image_resources(
+                                    all_resources, archive_path_by_resource_id,
+                                ))
+                            else:
+                                includes_resources = False
+                            await self._account_and_persist_integrity(
+                                db, session, session_id, snapshot_count, integrity,
+                                include_resources=includes_resources,
+                            )
+                            await db.flush()
+                    if not cloud_zip_fallback:
+                        return
+                    logger.warning(
+                        "Cloud push failed (%s) — building fallback ZIP: session=%s",
+                        session.cloud_error_code, session_id,
+                    )
 
                 # ---- Phase 4: Assembling output (non-cloud) ----
                 await self._update_progress(db, session, "assembling_zip", 0)
@@ -1709,6 +1745,29 @@ class ZipAssemblerService:
     # Cloud-only assembly (replaces ZIP for cloud sessions)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _set_cloud_failed(
+        session, error: Optional[str], code: Optional[str] = None,
+    ) -> None:
+        """Record a failed cloud push: status, user-safe message and class."""
+        session.cloud_status = "failed"
+        session.cloud_error = error
+        session.cloud_error_code = code or "upload_failed"
+
+    async def _finish_cloud_failure(self, db, session, zip_fallback: bool) -> None:
+        """Settle a failed cloud push.
+
+        Without ``zip_fallback`` the session is marked ready with no output
+        (legacy push-only behaviour). With it the session stays in assembly
+        so the caller builds the fallback ZIP and only then goes ready.
+        """
+        if not zip_fallback:
+            session.status = "ready"
+            session.assembly_phase = None
+            session.assembly_progress_pct = None
+            session.zip_path = None
+        await db.flush()
+
     async def _assemble_cloud_push(
         self,
         session_id: str,
@@ -1727,8 +1786,13 @@ class ZipAssemblerService:
         page_md_list: Optional[dict[str, str]] = None,
         page_text_list: Optional[dict[str, str]] = None,
         linked_results: Optional[dict] = None,
+        zip_fallback: bool = False,
     ) -> None:
         """Push processed HTML + assets to PagePocket cloud (no local file).
+
+        ``zip_fallback=True`` (production path): on ANY failure the session is
+        left in ``assembling`` (cloud_status="failed" + cloud_error_code set)
+        so the caller can build the normal ZIP; it is not marked ready here.
 
         Encodes main_html as UTF-8, builds asset list from session
         resources, appends linked page HTMLs, calls push_to_archive(),
@@ -1854,13 +1918,8 @@ class ZipAssemblerService:
                     "session=%s %s",
                     session_id, exc,
                 )
-                session.cloud_status = "failed"
-                session.cloud_error = str(exc)
-                session.status = "ready"
-                session.assembly_phase = None
-                session.assembly_progress_pct = None
-                session.zip_path = None
-                await db.flush()
+                self._set_cloud_failed(session, str(exc))
+                await self._finish_cloud_failure(db, session, zip_fallback)
                 return
 
             image_assets = [
@@ -1882,13 +1941,8 @@ class ZipAssemblerService:
                     "(HTML off, no text/markdown document, no images)",
                     session_id,
                 )
-                session.cloud_status = "failed"
-                session.cloud_error = CLOUD_NOTHING_TO_PUSH_ERROR
-                session.status = "ready"
-                session.assembly_phase = None
-                session.assembly_progress_pct = None
-                session.zip_path = None
-                await db.flush()
+                self._set_cloud_failed(session, CLOUD_NOTHING_TO_PUSH_ERROR)
+                await self._finish_cloud_failure(db, session, zip_fallback)
                 return
 
             # Images-only session → gallery page push. Stable ordering:
@@ -1928,13 +1982,8 @@ class ZipAssemblerService:
                 "documents): session=%s payload=%s limit=%s",
                 session_id, format_mb(known_bytes), format_mb(limit),
             )
-            session.cloud_status = "failed"
-            session.cloud_error = error
-            session.status = "ready"
-            session.assembly_phase = None
-            session.assembly_progress_pct = None
-            session.zip_path = None
-            await db.flush()
+            self._set_cloud_failed(session, error)
+            await self._finish_cloud_failure(db, session, zip_fallback)
             return
 
         # Pre-flight layer 2: _build_cloud_assets stats the resource files
@@ -1962,13 +2011,8 @@ class ZipAssemblerService:
                     "Cloud push pre-flight rejected (assets): session=%s %s",
                     session_id, exc,
                 )
-                session.cloud_status = "failed"
-                session.cloud_error = str(exc)
-                session.status = "ready"
-                session.assembly_phase = None
-                session.assembly_progress_pct = None
-                session.zip_path = None
-                await db.flush()
+                self._set_cloud_failed(session, str(exc))
+                await self._finish_cloud_failure(db, session, zip_fallback)
                 return
 
             if snapshot_resources is not None:
@@ -1980,6 +2024,7 @@ class ZipAssemblerService:
 
         session.cloud_status = "pending"
         session.cloud_error = None
+        session.cloud_error_code = None
         await db.flush()
         # Surface the push phase: status polls now see "pushing_cloud" with
         # progress instead of a silent hang during the long unary RPC.
@@ -2005,22 +2050,26 @@ class ZipAssemblerService:
                 session.cloud_status = "success"
                 session.cloud_page_id = result.page_id
                 session.cloud_error = None
+                session.cloud_error_code = None
             else:
-                session.cloud_status = "failed"
-                session.cloud_error = result.error
+                self._set_cloud_failed(
+                    session, result.error, getattr(result, "error_code", None),
+                )
         except Exception as cloud_exc:
             logger.exception(
                 "Cloud push failed for session %s: %s",
                 session_id, cloud_exc,
             )
-            session.cloud_status = "failed"
-            session.cloud_error = CLOUD_PUSH_FAILED_ERROR
+            self._set_cloud_failed(session, CLOUD_PUSH_FAILED_ERROR)
 
-        session.status = "ready"
-        session.assembly_phase = None
-        session.assembly_progress_pct = None
-        session.zip_path = None
-        await db.flush()
+        if session.cloud_status == "failed":
+            await self._finish_cloud_failure(db, session, zip_fallback)
+        else:
+            session.status = "ready"
+            session.assembly_phase = None
+            session.assembly_progress_pct = None
+            session.zip_path = None
+            await db.flush()
 
         logger.info(
             "Cloud assembly complete: session=%s cloud_status=%s page_id=%s",

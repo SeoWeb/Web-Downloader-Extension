@@ -198,6 +198,12 @@ class SessionStatusResponse(BaseModel):
     cloud_status: str | None = None
     cloud_page_id: str | None = None
     cloud_error: str | None = None
+    # Failure class of a failed cloud push: "storage_full" | "page_quota" |
+    # "upload_failed" (same visibility as cloud_error).
+    cloud_error_code: str | None = None
+    # True when the ZIP/file in download_url was built as a fallback after the
+    # cloud push failed (status "ready", cloud_status "failed").
+    fallback_zip: bool = False
     api_version: str = "v1"
 
 
@@ -664,10 +670,15 @@ async def get_session_status(
     cloud_status_val = None
     cloud_page_id_val = None
     cloud_error_val = None
+    cloud_error_code_val = None
+    fallback_zip_val = False
     if session.pagepocket_user_id:
         cloud_status_val = session.cloud_status
         cloud_page_id_val = session.cloud_page_id
         cloud_error_val = session.cloud_error
+        cloud_error_code_val = session.cloud_error_code
+        if session.cloud_status == "failed" and output_type is not None:
+            fallback_zip_val = True
 
     # Archive honesty (1.4, D1): derive the persisted integrity totals from
     # the options JSON — null until finalize/assembly accounting exists.
@@ -713,6 +724,8 @@ async def get_session_status(
         cloud_status=cloud_status_val,
         cloud_page_id=cloud_page_id_val,
         cloud_error=cloud_error_val,
+        cloud_error_code=cloud_error_code_val,
+        fallback_zip=fallback_zip_val,
     )
 
 

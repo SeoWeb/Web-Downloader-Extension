@@ -950,16 +950,16 @@ class TestPushFailsFastOnMessageSize:
         assert "0.0 MB" in result.error  # precise payload size surfaced
         stub.IngestPage.assert_not_called()
 
-    def test_quota_exhaustion_keeps_retry_budget(self, monkeypatch):
-        """Quota RESOURCE_EXHAUSTED is retried, then succeeds on attempt 3."""
+    def test_generic_resource_exhausted_keeps_retry_budget(self, monkeypatch):
+        """Unclassified RESOURCE_EXHAUSTED is retried, then succeeds on attempt 3."""
         pytest.importorskip("archive_pb2", reason="proto stubs not available")
         from app.services import archive_client
 
-        quota_err = FakeRpcError("RESOURCE_EXHAUSTED", "Storage limit reached")
+        err = FakeRpcError("RESOURCE_EXHAUSTED", "Server busy, try later")
         stub = MagicMock()
         stub.IngestPage.side_effect = [
-            quota_err,
-            quota_err,
+            err,
+            err,
             types.SimpleNamespace(success=True, page_id="page-ok"),
         ]
         self._patch_stub(monkeypatch, stub)

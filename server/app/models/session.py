@@ -177,6 +177,11 @@ class Session(Base):
         nullable=True,
         comment="gRPC error details from failed cloud push",
     )
+    cloud_error_code: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+        comment="Cloud push failure class: storage_full, page_quota, upload_failed",
+    )
 
     def __repr__(self) -> str:
         return f"<Session id={self.id} status={self.status} url={self.url[:80]}>"

@@ -65,6 +65,9 @@ class CloudPushResult:
 
     page_id: Optional[str] = None
     error: Optional[str] = None
+    # Stable machine-readable failure class: "storage_full" | "page_quota" |
+    # "upload_failed" (None on success). Persisted as sessions.cloud_error_code.
+    error_code: Optional[str] = None
 
 
 @dataclass
@@ -162,6 +165,46 @@ def is_message_size_error(exc: BaseException) -> bool:
     if code is None or "RESOURCE_EXHAUSTED" not in code:
         return False
     return any(marker in text for marker in _SIZE_DETAIL_MARKERS)
+
+
+# Cloud failure classes (sessions.cloud_error_code) and the archive-service
+# quota detail prefixes they derive from (quota.py reserve_quota/confirm_quota
+# abort RESOURCE_EXHAUSTED with "exhausted:size|..." / "exhausted:quota|...").
+CLOUD_ERROR_STORAGE_FULL = "storage_full"
+CLOUD_ERROR_PAGE_QUOTA = "page_quota"
+CLOUD_ERROR_UPLOAD_FAILED = "upload_failed"
+
+STORAGE_FULL_MESSAGE = "PagePocket storage is full"
+PAGE_QUOTA_MESSAGE = "Monthly PagePocket page limit reached"
+
+
+def classify_quota_error(exc: BaseException) -> Optional[str]:
+    """Return "storage_full" / "page_quota" for a quota RESOURCE_EXHAUSTED.
+
+    Deterministic outcomes: the user's storage/monthly allowance does not
+    change within the retry window, so these are never retried. Returns None
+    for anything else (including message-size RESOURCE_EXHAUSTED).
+    """
+    code, text = _rpc_error_parts(exc)
+    if code is None or "RESOURCE_EXHAUSTED" not in code:
+        return None
+    if "exhausted:size|" in text:
+        return CLOUD_ERROR_STORAGE_FULL
+    if "exhausted:quota|" in text:
+        return CLOUD_ERROR_PAGE_QUOTA
+    # Legacy prose fallback for archive-service builds that predate the
+    # structured prefix (same fallback the gateway keeps).
+    if "storage limit reached" in text:
+        return CLOUD_ERROR_STORAGE_FULL
+    if "monthly page limit reached" in text:
+        return CLOUD_ERROR_PAGE_QUOTA
+    return None
+
+
+_QUOTA_MESSAGES = {
+    CLOUD_ERROR_STORAGE_FULL: STORAGE_FULL_MESSAGE,
+    CLOUD_ERROR_PAGE_QUOTA: PAGE_QUOTA_MESSAGE,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +450,10 @@ def push_to_archive(
         logger.warning(
             "Cloud push skipped: another push for session %s still in flight", session_id,
         )
-        return CloudPushResult(error="another push for this session is already in flight")
+        return CloudPushResult(
+            error="another push for this session is already in flight",
+            error_code=CLOUD_ERROR_UPLOAD_FAILED,
+        )
 
     max_retries = 3
     started = time.monotonic()
@@ -427,7 +473,10 @@ def push_to_archive(
                         "Cloud push returned failure: session=%s message=%s wall=%.1fs",
                         session_id, response.message, time.monotonic() - started,
                     )
-                    return CloudPushResult(error=response.message or "server returned failure")
+                    return CloudPushResult(
+                        error=response.message or "server returned failure",
+                        error_code=CLOUD_ERROR_UPLOAD_FAILED,
+                    )
             except Exception as exc:
                 # 6.2 retry classification: a message-size rejection is
                 # deterministic — the channel will refuse this exact message
@@ -440,7 +489,21 @@ def push_to_archive(
                         session_id, format_mb(total_bytes), exc,
                     )
                     return CloudPushResult(
-                        error=cloud_size_error(total_bytes, CLOUD_PUSH_MAX_PAYLOAD_BYTES)
+                        error=cloud_size_error(total_bytes, CLOUD_PUSH_MAX_PAYLOAD_BYTES),
+                        error_code=CLOUD_ERROR_UPLOAD_FAILED,
+                    )
+                # Quota exhaustion (storage full / monthly page limit) is
+                # deterministic for the retry window: fail immediately with
+                # a classified, user-safe message (detail never returned).
+                quota_code = classify_quota_error(exc)
+                if quota_code is not None:
+                    logger.warning(
+                        "Cloud push rejected by quota (%s): session=%s error=%s "
+                        "— not retrying",
+                        quota_code, session_id, exc,
+                    )
+                    return CloudPushResult(
+                        error=_QUOTA_MESSAGES[quota_code], error_code=quota_code,
                     )
                 logger.warning(
                     "Cloud push attempt %d/%d failed: session=%s error=%s",
@@ -458,7 +521,8 @@ def push_to_archive(
                     # logged above, never returned.
                     code, _detail = _rpc_error_parts(exc)
                     return CloudPushResult(
-                        error=f"Cloud upload failed ({code or type(exc).__name__})"
+                        error=f"Cloud upload failed ({code or type(exc).__name__})",
+                        error_code=CLOUD_ERROR_UPLOAD_FAILED,
                     )
     finally:
         lock.release()
