@@ -1,5 +1,6 @@
 """Simple in-memory token bucket rate limiter."""
 
+import ipaddress
 import logging
 import time
 from collections import defaultdict
@@ -124,9 +125,74 @@ class RateLimiter:
         return len(stale_keys)
 
 
+def ip_network_key(ip: str) -> str:
+    """Normalize an IP literal into a per-network rate-limiter key (D2).
+
+    IPv4 → the full address; IPv6 → its /64 prefix (e.g.
+    ``2001:db8:1:2::/64``), so clients rotating addresses inside one /64
+    share a single bucket instead of one bucket per address. Inputs that
+    are not parseable IP literals (hostnames, ``"unknown"``) pass through
+    unchanged, and IPv4-mapped IPv6 forms (``::ffff:192.0.2.1``) key by
+    their embedded IPv4 address so mapped v4 clients do not all collapse
+    into one shared ``::/64`` bucket.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except (TypeError, ValueError):
+        return ip
+    if addr.version == 4:
+        return str(addr)
+    if addr.ipv4_mapped is not None:
+        return str(addr.ipv4_mapped)
+    return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+
+
+class RegistrationIpLimiter:
+    """Registration gate combining the per-minute burst and the daily
+    per-network cap (D2) under one ``is_allowed()``.
+
+    Both windows key on the same normalized network key (``ip_network_key``):
+    the per-minute burst is consulted first, then the daily cap. A request
+    denied by one window never consumes the other's budget (a token bucket
+    only charges requests it allows), so a burst-exhausted caller cannot
+    drain its daily allowance with rejected requests.
+    """
+
+    def __init__(self, per_minute: RateLimiter, daily: RateLimiter):
+        self.per_minute = per_minute
+        self.daily = daily
+
+    def is_allowed(self, key: str, tokens: int = 1) -> tuple[bool, float]:
+        allowed, retry_after = self.per_minute.is_allowed(key, tokens)
+        if not allowed:
+            return False, retry_after
+        allowed, retry_after = self.daily.is_allowed(key, tokens)
+        if not allowed:
+            return False, retry_after
+        return True, 0.0
+
+
 # Pre-configured rate limiters
-# Registration: 5 requests/minute per IP = 5/60 per second, burst of 5
-registration_limiter = RateLimiter(rate=5 / 60, capacity=5)
+# Daily per-network registration cap (D2): at most
+# ``registration_per_ip_daily_limit`` registration attempts per client
+# network (IPv4 full address / IPv6 /64 prefix) per trailing 24h, on top
+# of the 5/min burst below. Burst == limit; the refill rate spreads the
+# budget over 24 hours so a persistent network gets roughly N fresh
+# attempts per day.
+_registration_network_daily = max(1, settings.registration_per_ip_daily_limit)
+registration_network_limiter = RateLimiter(
+    rate=_registration_network_daily / 86400,
+    capacity=_registration_network_daily,
+)
+
+# Registration: 5 requests/minute per IP = 5/60 per second, burst of 5 —
+# combined with the daily per-network cap above under a single is_allowed()
+# (D2: the daily cap sits next to the burst limiter as a sibling gate on
+# every /register outcome).
+registration_limiter = RegistrationIpLimiter(
+    per_minute=RateLimiter(rate=5 / 60, capacity=5),
+    daily=registration_network_limiter,
+)
 
 # Registration per extension instance id (7.8): at most
 # ``registration_per_instance_daily_limit`` registration attempts per

@@ -7,12 +7,12 @@
 
 ## 2. Storage quotas and registration caps
 
-- [ ] 2.1 Add a client-usage helper in `server/app/services/quota.py` (SUM of `total_size` over non-expired sessions) and enforce it in `POST /sessions` (`server/app/api/routes/sessions.py`) with 507 `storage_quota_exceeded`
-- [ ] 2.2 Enforce the client quota in the resource upload (`resources.py`) and HTML chunk (`html.py`) pre-write gates, under the existing session lock, before any file is created
-- [ ] 2.3 Add the soft-limit check (`storage_soft_limit` 507 + Retry-After) to session creation only, reusing `_disk_usage_pct()` fail-open
+- [x] 2.1 Add a client-usage helper in `server/app/services/quota.py` (SUM of `total_size` over non-expired sessions) and enforce it in `POST /sessions` (`server/app/api/routes/sessions.py`) with 507 `storage_quota_exceeded`
+- [x] 2.2 Enforce the client quota in the resource upload (`resources.py`) and HTML chunk (`html.py`) pre-write gates, under the existing session lock, before any file is created
+- [x] 2.3 Add the soft-limit check (`storage_soft_limit` 507 + Retry-After) to session creation only, reusing `_disk_usage_pct()` fail-open
 - [x] 2.4 Add an IPv6 /64 key-normalization helper and apply it to the registration limiters' keys (`server/app/api/rate_limiter.py`, `auth.py`)
 - [x] 2.5 Add the daily per-network registration limiter and charge no-`client_id` registrations to a network-keyed instance bucket (`auth.py:237-297`)
-- [ ] 2.6 Lock the client row (`SELECT … FOR UPDATE`) before the quota counts in `sessions.py:443-501` so count+insert is atomic per client
+- [x] 2.6 Lock the client row (`SELECT … FOR UPDATE`) before the quota counts in `sessions.py:443-501` so count+insert is atomic per client
 
 ## 3. Cleanup fairness and active lifetime
 
@@ -22,25 +22,25 @@
 
 ## 4. Upload memory bounds
 
-- [ ] 4.1 Replace the gzip buffering path (`resources.py:355-418`, `_decompress_bounded` at `:50-102`) with spool-to-session-temp-file plus streaming decompression in `asyncio.to_thread`, writing to disk with a running cap; preserve 413/400 error mapping and multi-member support; unlink temps on every path
-- [ ] 4.2 Add the process-wide heavy-upload semaphore with timed acquisition → 503 `server_busy` + `Retry-After`; apply it to gzip resource, HTML chunk and large multipart uploads
-- [ ] 4.3 In `html.py`, encode the chunk once and reuse the bytes for `chunk_size` and `content_hash`
+- [x] 4.1 Replace the gzip buffering path (`resources.py:355-418`, `_decompress_bounded` at `:50-102`) with spool-to-session-temp-file plus streaming decompression in `asyncio.to_thread`, writing to disk with a running cap; preserve 413/400 error mapping and multi-member support; unlink temps on every path
+- [x] 4.2 Add the process-wide heavy-upload semaphore with timed acquisition → 503 `server_busy` + `Retry-After`; apply it to gzip resource, HTML chunk and large multipart uploads
+- [x] 4.3 In `html.py`, encode the chunk once and reuse the bytes for `chunk_size` and `content_hash`
 - [x] 4.4 Set `TMPDIR=/app/storage/.tmp` in `server/docker-compose.yml` and create the directory at startup (`server/app/main.py` lifespan)
 - [x] 4.5 Remove `oom_kill_disable: true` from `server/docker-compose.yml` (keep the memory limit, `mem_swappiness: 0`, restart policy)
 
 ## 5. Path traversal
 
-- [ ] 5.1 Change `HtmlChunkRequest.pageType` to `Literal["main", "linked"]` (`html.py:39-42`) and pass `page_type.value` to `get_or_create_job` (`html.py:362-367`)
-- [ ] 5.2 Make `HtmlMergerService.get_or_create_job` reject page types outside `{"main","linked"}` (`html_merger.py:160-187`)
-- [ ] 5.3 Add a `safe_rmtree(storage_root, target)` helper using `confine_path` (`server/app/services/path_safety.py`) that refuses escaping targets or the root itself, and use it at `html_merger.py:410`, `session_manager.py:319`, `cleanup.py:97`, `sessions.py:749`
+- [x] 5.1 Change `HtmlChunkRequest.pageType` to `Literal["main", "linked"]` (`html.py:39-42`) and pass `page_type.value` to `get_or_create_job` (`html.py:362-367`)
+- [x] 5.2 Make `HtmlMergerService.get_or_create_job` reject page types outside `{"main","linked"}` (`html_merger.py:160-187`)
+- [x] 5.3 Add a `safe_rmtree(storage_root, target)` helper using `confine_path` (`server/app/services/path_safety.py`) that refuses escaping targets or the root itself, and use it at `html_merger.py:410`, `session_manager.py:319`, `cleanup.py:97`, `sessions.py:749`
 
 ## 6. Verification
 
 - [x] 6.1 Measure the largest HTML chunk the extension produces (adaptive chunker in `src/utils/AdaptiveMemoryManager.ts`) and confirm it is under the new 16 MB cap; adjust defaults if not
   - Verdict: **not under the cap — unbounded.** `CHUNK_SIZE_LIMIT` (5 MB) is dead code for chunking; the scroll path sends the full serialized DOM (`src/client/fn.ts:141` → `src/background/server-client.ts:601`) with no size guard, and the linked-page path never splits a single large element. No default constant can fix this; the extension needs an upload-path enforcement guard (~14 MB cap with splitting). **Follow-up change required (extension-side, out of scope here).**
-- [ ] 6.2 Tests: per-client quota (session creation + upload refusal, expired excluded), soft limit (creation refused, in-flight upload allowed), IPv6 /64 bucketing, no-client_id budget, daily registration cap
-- [ ] 6.3 Tests: eviction order (over-quota first, then nearest expiry; heavy in-quota client not evicted first), active-lifetime expiry, tmp spool cleanup
-- [ ] 6.4 Tests: streaming gzip (correct output, bomb aborted with no leftovers, malformed → 400, tracemalloc peak bound), semaphore 503 on timeout
-- [ ] 6.5 Tests: `pageType` traversal → 422 with no side effects; `safe_rmtree` refuses outside/root targets
-- [ ] 6.6 Concurrent session-creation race test (run against MySQL in the migration CI job from `server-runtime-reliability`; skipped on SQLite)
-- [ ] 6.7 Run the full server test suite (`cd server && pytest`) and confirm it passes
+- [x] 6.2 Tests: per-client quota (session creation + upload refusal, expired excluded), soft limit (creation refused, in-flight upload allowed), IPv6 /64 bucketing, no-client_id budget, daily registration cap
+- [x] 6.3 Tests: eviction order (over-quota first, then nearest expiry; heavy in-quota client not evicted first), active-lifetime expiry, tmp spool cleanup
+- [x] 6.4 Tests: streaming gzip (correct output, bomb aborted with no leftovers, malformed → 400, tracemalloc peak bound), semaphore 503 on timeout
+- [x] 6.5 Tests: `pageType` traversal → 422 with no side effects; `safe_rmtree` refuses outside/root targets
+- [x] 6.6 Concurrent session-creation race test (run against MySQL in the migration CI job from `server-runtime-reliability`; skipped on SQLite)
+- [x] 6.7 Run the full server test suite (`cd server && pytest`) and confirm it passes

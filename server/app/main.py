@@ -42,6 +42,12 @@ async def lifespan(app: FastAPI):
     import app.models  # noqa: F401
     from app.db.database import async_session_factory, init_db
     os.makedirs(settings.storage_root, exist_ok=True)
+    # D10: keep Starlette's multipart spool files on the guarded storage
+    # volume (docker-compose.yml sets TMPDIR to this path) so the disk guard
+    # measures them and the periodic cleanup can reap stale .tmp files.
+    tmp_dir = os.path.join(settings.storage_root, ".tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    logger.info("Temp spool directory: %s", tmp_dir)
 
     await init_db()
 

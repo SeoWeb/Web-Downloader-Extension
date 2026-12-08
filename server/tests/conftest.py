@@ -20,6 +20,17 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 # engine side effects when only model metadata is needed.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# app.config requires MYSQL_CONNECTION_STRING at import time — it has no
+# credential default since server-public-launch-hardening D13 (an unset DSN
+# must fail real startups). Point it at a dummy DSN so the suite bootstraps
+# without a local .env or exported variable; no test connects to it (they
+# use SQLite or stub app.db.database). setdefault keeps an explicitly
+# exported value in charge.
+os.environ.setdefault(
+    "MYSQL_CONNECTION_STRING",
+    "mysql+aiomysql://test-user:test-password@localhost:3306/website_downloader",
+)
+
 
 @pytest_asyncio.fixture
 async def sqlite_db(tmp_path):
@@ -40,13 +51,16 @@ async def sqlite_db(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _disable_disk_guard(monkeypatch):
-    """The global 507 disk guard reads the REAL volume usage of the test
-    machine; disable it by default so suites are deterministic. Tests of the
-    guard itself re-enable it explicitly."""
+    """The global 507 disk guards read the REAL volume usage of the test
+    machine (often nearly full); disable BOTH tiers by default so suites
+    are deterministic. The soft tier is decoupled from the hard guard's
+    kill-switch (server-public-launch-hardening 2.3), so it needs its own
+    zero here. Tests of a guard itself re-enable it explicitly."""
     from app.config import settings
     from app.services import quota
 
     monkeypatch.setattr(settings, "disk_reject_uploads_threshold_pct", 0)
+    monkeypatch.setattr(settings, "disk_soft_limit_new_sessions_pct", 0)
     quota.reset_disk_cache()
     yield
     quota.reset_disk_cache()

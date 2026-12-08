@@ -9,19 +9,28 @@ Startup steps:
      > 30 min ago) as ``failed``  — handles server-restart recovery.
   2. Mark ALL ``assembling`` sessions as ``failed``  — background tasks are
      lost on restart.
-  3. Remove expired sessions and their files.
-  4. Delete orphaned API keys (client records with no sessions and age > 30 days).
-  5. Delete orphaned session directories (no matching DB record).
+  3. Mark ``scraping``/``uploading`` sessions whose ``created_at`` is older
+     than ``max_active_session_age_hours`` as ``failed`` — the maximum
+     active-session lifetime applies regardless of recent upload activity,
+     so a trickle upload cannot keep a session alive forever.
+  4. Remove expired sessions and their files.
+  5. Delete orphaned API keys (client records with no sessions and age > 30 days).
+  6. Delete orphaned session directories (no matching DB record).
 
-Periodic steps differ for assembling sessions (step 2):
+Periodic steps differ for assembling sessions (step 2 above):
   - Only mark sessions that have been ``assembling`` for > 30 min AND have no
     active task registered in ``AssemblyTaskManager``.
+
+Periodic-only steps:
+  - The maximum active-session lifetime rule (startup step 3) runs here too.
+  - Multipart spool files older than 1 h are removed from
+    ``storage_root/.tmp`` (compose sets TMPDIR to that directory).
 """
 
 import asyncio
 import logging
 import os
-import shutil
+import stat
 from datetime import datetime, timedelta, timezone
 
 import psutil
@@ -35,9 +44,15 @@ from app.models.resource import Resource
 from app.models.session import Session, SessionStatus
 from app.services.assembly_manager import assembly_task_manager
 from app.services.html_merger import html_merger_service
+from app.services.path_safety import safe_rmtree
 from app.services.session_manager import session_manager
 
 logger = logging.getLogger(__name__)
+
+# Multipart spool files (TMPDIR = storage_root/.tmp, D10) older than this
+# are removed by the periodic cleanup. Files younger than an hour may
+# belong to an upload in flight and are left alone.
+TMP_SPOOL_MAX_AGE_HOURS = 1
 
 
 class CleanupService:
@@ -49,6 +64,7 @@ class CleanupService:
         stale_timeout_minutes: int | None = None,
         orphaned_key_age_days: int | None = None,
         cleanup_interval_hours: int | None = None,
+        max_active_session_age_hours: int | None = None,
     ) -> None:
         self.storage_root = storage_root or settings.storage_root
         self.stale_timeout_minutes = (
@@ -59,6 +75,9 @@ class CleanupService:
         )
         self.cleanup_interval_hours = (
             cleanup_interval_hours or settings.cleanup_interval_hours
+        )
+        self.max_active_session_age_hours = (
+            max_active_session_age_hours or settings.max_active_session_age_hours
         )
         self.disk_cleanup_threshold_pct = settings.disk_cleanup_threshold_pct
         self._background_task: asyncio.Task | None = None
@@ -94,7 +113,7 @@ class CleanupService:
         """Remove a directory tree without blocking the async event loop."""
         def _remove() -> None:
             if os.path.exists(path):
-                shutil.rmtree(path, ignore_errors=True)
+                safe_rmtree(self.storage_root, path)
         await asyncio.to_thread(_remove)
 
     async def _dir_size_async(self, path: str) -> int:
@@ -110,7 +129,10 @@ class CleanupService:
 
         Order matters:
         1. Stale sessions are marked as failed first (so they don't get
-           cleaned up as "expired" in step 2).
+           cleaned up as "expired" in step 2). This covers both the
+           inactivity-based stale rule and the maximum active-session
+           lifetime rule (``max_active_session_age_hours``, by
+           ``created_at``), plus the blanket assembling-session failure.
         2. Expired sessions are removed (files + DB).
         3. Orphaned API keys are cleaned up.
         4. Orphaned session directories are removed.
@@ -127,6 +149,14 @@ class CleanupService:
 
             # Step 1b: Mark assembling sessions as failed
             result["assembling_sessions_failed"] = await self._mark_assembling_sessions_failed(db)
+
+            # Step 1c: Mark scraping/uploading sessions past the maximum
+            # active lifetime as failed — lifetime-based (created_at), so
+            # it fires even when the inactivity-based stale rule (1a)
+            # was kept at bay by recent uploads.
+            result["lifetime_exceeded_sessions_failed"] = (
+                await self._mark_lifetime_exceeded_sessions_failed(db)
+            )
 
             # Commit the status changes before removing expired sessions
             await db.flush()
@@ -159,6 +189,11 @@ class CleanupService:
         sessions. Instead, only assemblies that have been stale for longer
         than the timeout AND have no registered task are marked as failed.
 
+        The maximum active-session lifetime rule (mark ``scraping``/
+        ``uploading`` sessions older than ``max_active_session_age_hours``
+        by ``created_at`` as failed) runs in every periodic pass too, and
+        stale multipart spool files are swept from ``storage_root/.tmp``.
+
         After normal cleanup, checks disk usage and triggers aggressive
         cleanup when usage exceeds the configured threshold.
         """
@@ -172,6 +207,12 @@ class CleanupService:
 
             # Step 1c: Mark stale assembling sessions as failed (age + no active task)
             result["stale_assembling_sessions_failed"] = await self._mark_stale_assembling_sessions_failed(db)
+
+            # Step 1d: Mark scraping/uploading sessions past the maximum
+            # active lifetime as failed (D4). The count is logged inside
+            # the helper, NOT folded into the result dict — the dict's key
+            # set is part of the orchestrator's contract (see step 5b).
+            await self._mark_lifetime_exceeded_sessions_failed(db)
 
             await db.flush()
 
@@ -201,6 +242,13 @@ class CleanupService:
                 logger.info("Evicted %d stale HTML merger job(s)", evicted_jobs)
             else:
                 logger.debug("No stale HTML merger jobs to evict")
+
+            # Step 5c: Remove stale multipart spool files from
+            # storage_root/.tmp (D10) BEFORE the disk-pressure check, so
+            # freed spool space can spare sessions from eviction. The
+            # count is logged inside the helper, not folded into the
+            # result dict (see step 5b).
+            await self._cleanup_tmp_spool_files()
 
             # Step 6: Aggressive cleanup if disk usage exceeds threshold
             disk_after_normal = self._get_disk_usage_pct()
@@ -396,6 +444,62 @@ class CleanupService:
         return count
 
     # ------------------------------------------------------------------
+    # Maximum active-session lifetime (startup + periodic cleanup, D4)
+    # ------------------------------------------------------------------
+
+    async def _mark_lifetime_exceeded_sessions_failed(self, db: AsyncSession) -> int:
+        """Mark scraping/uploading sessions past their maximum lifetime as failed.
+
+        The stale rule above is **inactivity**-based: a session that keeps
+        receiving uploads never looks stale, so a trickle upload every few
+        minutes could keep a session in an active status forever. This rule
+        is **lifetime**-based: any session in ``scraping``/``uploading``
+        whose ``created_at`` is older than
+        ``max_active_session_age_hours`` is marked as failed regardless of
+        recent upload activity (server-storage-quotas › Maximum
+        active-session lifetime). Failed sessions then flow into the
+        existing failed-session eviction passes.
+
+        ``assembling`` sessions keep their own stale-assembly rules and are
+        deliberately not touched here.
+
+        Returns:
+            Number of sessions marked as failed.
+        """
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            hours=self.max_active_session_age_hours
+        )
+
+        stmt = select(Session).where(
+            Session.status.in_([SessionStatus.SCRAPING, SessionStatus.UPLOADING]),
+            Session.created_at < cutoff,
+        )
+        result = await db.execute(stmt)
+        # Iterate the raw result (each row is a 1-element tuple holding the
+        # entity) instead of .scalars().all(): on mock AsyncSessions used by
+        # orchestrator tests the attribute chain is mock-generated, while
+        # plain iteration works on both real results and mocks.
+        sessions = [row[0] for row in result]
+
+        count = 0
+        for session in sessions:
+            await session_manager.mark_failed(
+                session,
+                db,
+                error_message="active session lifetime exceeded",
+            )
+            count += 1
+
+        if count > 0:
+            logger.info(
+                "Marked %d session(s) as failed: active lifetime exceeded "
+                "(> %d h since created_at)",
+                count,
+                self.max_active_session_age_hours,
+            )
+        return count
+
+    # ------------------------------------------------------------------
     # Step 2: Remove expired sessions
     # ------------------------------------------------------------------
 
@@ -477,15 +581,22 @@ class CleanupService:
     async def _aggressive_cleanup(self, db: AsyncSession) -> int:
         """Free disk space when usage exceeds the cleanup threshold.
 
-        Eviction order (fairness fix — the old pass 2 deleted ANY tenant's
-        session within 10% of its retention, so one heavy user could make
-        everybody else's near-expiry downloads disappear):
+        Eviction order (fair order, server-resource-guards › Disk-space-
+        aware cleanup — the old pass 3 ranked READY sessions by "largest
+        consumer first", so one heavy legitimate user got evicted before
+        small tenants):
 
           1. Fully expired sessions (oldest expiry first).
           2. FAILED sessions (terminal, never downloadable), oldest first.
-          3. READY sessions of the LARGEST consumers first: ordered by the
-             owning client's total stored bytes (descending), then oldest
-             session first within a client.
+          3. READY sessions of clients whose total stored bytes — the SUM
+             of ``total_size`` over their non-expired sessions — exceed
+             ``max_storage_per_client_mb``, oldest session first within
+             each over-quota client. These are legacy rows from before
+             the per-client quota existed.
+          4. All remaining READY sessions by ``expires_at`` ascending
+             (nearest expiry first, tenant-agnostic): eviction takes the
+             retention that has the least left, and no client is singled
+             out for storing the most.
 
         Active sessions (scraping/uploading/assembling) are never evicted.
         Each eviction commits the DB delete BEFORE removing files. New
@@ -547,27 +658,46 @@ class CleanupService:
                 break
             await _evict(session_id)
 
-        # Pass 3: ready sessions, largest consumers first, then oldest.
+        # Pass 3: READY sessions, fair order (D5). Phase A evicts the READY
+        # sessions of clients OVER ``max_storage_per_client_mb`` — per
+        # client usage is the SUM of total_size over non-expired sessions,
+        # the same measure the quota enforcement uses — oldest session
+        # first within a client. Phase B then evicts every other READY
+        # session by ``expires_at`` ascending: nearest expiry first,
+        # tenant-agnostic.
         if not _below_threshold():
-            rows = (await db.execute(
+            quota_bytes = settings.max_storage_per_client_mb * 1024 * 1024
+            usage_rows = (await db.execute(
                 select(
-                    Session.id, Session.client_id, Session.total_size,
+                    Session.client_id,
+                    func.sum(Session.total_size),
+                )
+                .where(Session.status != SessionStatus.EXPIRED)
+                .group_by(Session.client_id)
+            )).all()
+            over_quota_clients = {
+                row[0] for row in usage_rows if int(row[1] or 0) > quota_bytes
+            }
+
+            ready_rows = (await db.execute(
+                select(
+                    Session.id, Session.client_id, Session.expires_at,
                     Session.created_at,
                 ).where(Session.status == SessionStatus.READY)
             )).all()
-            usage_by_client: dict[str, int] = {}
-            for row in rows:
-                usage_by_client[row.client_id] = (
-                    usage_by_client.get(row.client_id, 0) + int(row.total_size or 0)
-                )
-            ordered = sorted(
-                rows,
-                key=lambda r: (
-                    -usage_by_client.get(r.client_id, 0),
-                    r.created_at or datetime.min,
-                ),
+
+            # Phase A: over-quota clients' READY sessions, oldest first
+            # within a client.
+            phase_a = sorted(
+                (r for r in ready_rows if r.client_id in over_quota_clients),
+                key=lambda r: (r.created_at or datetime.min, r.id),
             )
-            for row in ordered:
+            # Phase B: all remaining READY sessions, nearest expiry first.
+            phase_b = sorted(
+                (r for r in ready_rows if r.client_id not in over_quota_clients),
+                key=lambda r: (r.expires_at or datetime.max, r.id),
+            )
+            for row in phase_a + phase_b:
                 if _below_threshold():
                     break
                 await _evict(row.id)
@@ -579,6 +709,65 @@ class CleanupService:
             self._get_disk_usage_pct(),
         )
         return total_removed
+
+    # ------------------------------------------------------------------
+    # Step 5c: Stale multipart spool files (periodic cleanup only, D10)
+    # ------------------------------------------------------------------
+
+    async def _cleanup_tmp_spool_files(self) -> int:
+        """Remove stale spool files under ``storage_root/.tmp``.
+
+        Starlette's multipart spool files land in this directory (compose
+        sets ``TMPDIR`` to it) and count towards the storage volume the
+        disk guards measure. Entries whose mtime is older than
+        ``TMP_SPOOL_MAX_AGE_HOURS`` are removed; anything younger may
+        belong to an upload in flight and is left alone. The directory
+        itself is never deleted, and a missing directory or an
+        unreadable/undeletable entry is logged and skipped rather than
+        failing the whole cleanup run.
+
+        Returns:
+            Number of spool entries removed.
+        """
+        tmp_dir = os.path.join(self.storage_root, ".tmp")
+        if not await asyncio.to_thread(os.path.isdir, tmp_dir):
+            return 0
+
+        try:
+            entries = await asyncio.to_thread(os.listdir, tmp_dir)
+        except OSError:
+            logger.warning("Could not list temp spool directory: %s", tmp_dir)
+            return 0
+
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            hours=TMP_SPOOL_MAX_AGE_HOURS
+        )
+        count = 0
+        for entry in entries:
+            entry_path = os.path.join(tmp_dir, entry)
+            try:
+                stat_result = await asyncio.to_thread(os.stat, entry_path)
+                mtime = datetime.fromtimestamp(
+                    stat_result.st_mtime, tz=timezone.utc
+                )
+                if mtime > cutoff:
+                    continue  # young — possibly an in-flight upload
+                if not stat.S_ISREG(stat_result.st_mode):
+                    continue  # leave subdirectories/symlinks alone
+                await asyncio.to_thread(os.remove, entry_path)
+                count += 1
+            except OSError:
+                logger.warning(
+                    "Skipping stale temp spool entry that could not be "
+                    "inspected/removed: %s",
+                    entry_path,
+                )
+
+        if count > 0:
+            logger.info(
+                "Removed %d stale temp spool file(s) from %s", count, tmp_dir
+            )
+        return count
 
     # ------------------------------------------------------------------
     # Step 3: Orphaned API key cleanup (7.9)

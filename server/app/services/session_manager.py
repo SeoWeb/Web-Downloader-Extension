@@ -11,7 +11,6 @@ Centralizes the rules for session state transitions:
 
 import logging
 import os
-import shutil
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -19,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.session import Session, SessionStatus
+from app.services.path_safety import safe_rmtree
 
 logger = logging.getLogger(__name__)
 
@@ -316,7 +316,7 @@ class SessionManager:
         """
         session_dir = self.get_session_dir(session_id)
         if os.path.exists(session_dir):
-            shutil.rmtree(session_dir, ignore_errors=True)
+            safe_rmtree(self.storage_root, session_dir)
             logger.info("Deleted session files: id=%s", session_id)
             return True
         return False

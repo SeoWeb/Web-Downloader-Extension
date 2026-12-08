@@ -5,7 +5,6 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -25,7 +24,16 @@ from app.models.resource import Resource
 from app.models.session import Session, SessionStatus
 from app.services import archive_client
 from app.services.assembly_manager import assembly_task_manager
-from app.services.quota import ensure_disk_capacity, lock_session_for_quota
+from app.services.path_safety import safe_rmtree
+from app.services.quota import (
+    client_storage_quota_bytes,
+    ensure_client_creation_quota,
+    ensure_disk_capacity,
+    ensure_disk_soft_limit_for_new_sessions,
+    get_client_usage_bytes,
+    lock_client_for_session_admission,
+    lock_session_for_quota,
+)
 from app.services.url_validation import validate_session_url
 
 logger = logging.getLogger(__name__)
@@ -381,6 +389,13 @@ async def create_session(
     # tenants' sessions to make room (see app/services/quota.py).
     ensure_disk_capacity()
 
+    # Global SOFT limit (server-public-launch-hardening 2.3, D3): between
+    # disk_soft_limit_new_sessions_pct and the hard reject threshold above,
+    # only NEW sessions are refused — uploads to already-active sessions
+    # continue until the hard limit so captures in flight can finish.
+    # Session-creation-only by design; fail-open probe (quota.py).
+    ensure_disk_soft_limit_for_new_sessions()
+
     opts = body.options or SessionOptions()
 
     # --- Session-URL validation (api-abuse-hardening 2.x, D4) ---
@@ -439,6 +454,28 @@ async def create_session(
             )
 
     now = datetime.now(timezone.utc)
+
+    # --- Race-free admission (server-public-launch-hardening 2.6, D12) ---
+    # Lock THIS client's row before the count-then-insert block below, in
+    # the same transaction as the counts, the insert and the commit, so
+    # concurrent creates for one client serialize (N concurrent requests
+    # can never exceed the caps). Different clients lock different rows and
+    # do not contend. See app/services/quota.py for the commit-first /
+    # read-view detail and the SQLite dialect gate.
+    await lock_client_for_session_admission(db, client.id)
+
+    # --- Per-client stored-byte quota (server-public-launch-hardening
+    # 2.1, D1) --- Under the client row lock: usage is the SUM of
+    # total_size over the client's non-expired sessions (expired ones do
+    # not count). At or above the quota the request is refused with no
+    # session row and no directory. A non-numeric or non-positive setting
+    # disables the gate.
+    quota_bytes = client_storage_quota_bytes(
+        settings.max_storage_per_client_mb
+    )
+    if quota_bytes > 0:
+        used_bytes = await get_client_usage_bytes(db, client.id)
+        ensure_client_creation_quota(used_bytes, quota_bytes)
 
     # --- Per-client session-creation quota (api-abuse-hardening 3.x, D5) ---
     # Two indexed COUNTs against ix_sessions_client_id, evaluated BEFORE
@@ -746,7 +783,7 @@ async def delete_session(
     # leaves an orphan directory, which the periodic orphaned-directory
     # cleanup removes.
     await asyncio.to_thread(
-        lambda: shutil.rmtree(session_dir, ignore_errors=True) if os.path.exists(session_dir) else None
+        lambda: safe_rmtree(settings.storage_root, session_dir) if os.path.exists(session_dir) else None
     )
 
     logger.info("Deleted session: id=%s", session_id)

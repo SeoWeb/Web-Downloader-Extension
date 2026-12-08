@@ -11,7 +11,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.rate_limiter import registration_instance_limiter, registration_limiter
+from app.api.rate_limiter import (
+    ip_network_key,
+    registration_instance_limiter,
+    registration_limiter,
+)
 from app.config import settings
 from app.db.database import get_db
 from app.models.client import Client
@@ -211,8 +215,17 @@ async def register(
         _validate_client_id(body.client_id)
 
     client_ip = get_client_ip(request)
+    # D2: IP-keyed limiters key IPv4 clients by their full address and
+    # IPv6 clients by their /64 prefix, so rotating addresses inside one
+    # prefix cannot rotate the limit key. Non-IP-literal values (e.g. the
+    # "unknown" peer fallback) pass through unchanged.
+    network_key = ip_network_key(client_ip)
     warn_untrusted_forwarded_header(request)
-    allowed, retry_after = registration_limiter.is_allowed(client_ip)
+    # Per-minute burst + daily per-network cap (D2), enforced by one call —
+    # deliberately the FIRST gate (D2 ordering): every outcome below —
+    # fresh 201, re-unlock 200, 409, 401 — consumes this bucket, so the
+    # proof gate cannot be probed at unbounded volume.
+    allowed, retry_after = registration_limiter.is_allowed(network_key)
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -290,6 +303,27 @@ async def register(
                 detail={
                     "error": "rate_limit_exceeded",
                     "message": "Too many registration attempts for this instance id. "
+                    "Please try again later.",
+                    "api_version": "v1",
+                },
+                headers=retry_after_headers(retry_after),
+            )
+    else:
+        # No client_id (D2): the caller would otherwise skip the
+        # per-instance limiter entirely and gain extra budget. Charge the
+        # instance budget to a synthetic bucket keyed by the normalized
+        # client network instead; the "network:" prefix keeps these keys
+        # disjoint from client-chosen instance ids. Exhausting the bucket
+        # → 429, so omitting the identifier grants no extra registrations.
+        allowed, retry_after = registration_instance_limiter.is_allowed(
+            f"network:{network_key}"
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "error": "rate_limit_exceeded",
+                    "message": "Too many registration attempts for this network. "
                     "Please try again later.",
                     "api_version": "v1",
                 },

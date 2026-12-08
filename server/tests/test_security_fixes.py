@@ -625,7 +625,12 @@ class TestBodySizeLimit:
     def test_html_chunk_cap_is_bounded(self):
         from app.config import Settings
 
-        s = Settings(max_session_size_mb=1000)
+        # mysql_connection_string is required (no credential default, D13);
+        # pass a dummy DSN so the test does not depend on the environment.
+        s = Settings(
+            mysql_connection_string="mysql+aiomysql://test-user:test-password@localhost:3306/test",
+            max_session_size_mb=1000,
+        )
         assert s.max_html_chunk_size_mb <= s.max_html_chunk_size_cap_mb
         assert s.max_html_chunk_size_cap_mb < s.max_json_body_mb
 
@@ -655,23 +660,31 @@ class TestDiskGuard:
 
     @pytest.mark.asyncio
     async def test_aggressive_cleanup_spares_small_tenant(self, sqlite_db, tmp_path):
-        """Above the threshold, the largest consumer's ready sessions go
-        first; a small tenant's near-expiry session survives."""
+        """Above the threshold, the small tenant's near-expiry ready session
+        goes first; the heavy client — the largest consumer but within the
+        default per-client quota — is NOT singled out for its size (fair
+        eviction order, server-public-launch-hardening D5; replaces the old
+        largest-consumer-first ranking)."""
         from app.services.cleanup import CleanupService
 
+        mb = 1024 * 1024
         _e, factory = sqlite_db
         now = datetime.now(UTC)
         async with factory() as db:
             db.add(Client(id="big", api_key_hash="hb"))
             db.add(Client(id="small", api_key_hash="hs"))
+            # Small tenant: session expires in 2 days.
             db.add(Session(id="small-1", client_id="small", url="u",
-                           status=SessionStatus.READY, total_size=10,
-                           expires_at=now + timedelta(minutes=5),
+                           status=SessionStatus.READY, total_size=100 * mb,
+                           expires_at=now + timedelta(days=2),
                            created_at=now - timedelta(days=6)))
+            # Heavy tenant: 3 x 1.4 GB = 4.2 GB total — below the default
+            # 5120 MB quota — expiring in 20 days; big-0 is the oldest
+            # READY session in the DB.
             for i in range(3):
                 db.add(Session(id=f"big-{i}", client_id="big", url="u",
-                               status=SessionStatus.READY, total_size=1000,
-                               expires_at=now + timedelta(days=6),
+                               status=SessionStatus.READY, total_size=1400 * mb,
+                               expires_at=now + timedelta(days=20),
                                created_at=now - timedelta(hours=3 - i)))
             await db.commit()
 
@@ -682,8 +695,8 @@ class TestDiskGuard:
             await svc._aggressive_cleanup(db)
         async with factory() as db:
             left = {s.id for s in (await db.execute(select(Session))).scalars()}
-        assert "small-1" in left
-        assert "big-0" not in left  # oldest of the largest consumer went first
+        assert "small-1" not in left  # nearest expiry went first
+        assert left == {"big-0", "big-1", "big-2"}  # in-quota heavy client untouched
 
 
 # ---------------------------------------------------------------------------

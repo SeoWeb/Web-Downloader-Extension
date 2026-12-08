@@ -20,7 +20,6 @@ import html
 import logging
 import os
 import re
-import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +29,7 @@ from lxml import etree
 
 from app.config import settings
 from app.services.assembly_manager import assembly_task_manager
+from app.services.path_safety import safe_rmtree
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,11 @@ DEFAULT_MAX_HTML_SIZE = 200 * 1024 * 1024  # 200 MB server-side limit
 COMPLEXITY_ELEMENT_THRESHOLD = 100_000
 COMPLEXITY_NESTING_THRESHOLD = 50
 COMPLEXITY_TABLE_ROW_THRESHOLD = 5_000
+
+# Closed page-type set (server-public-launch-hardening 5.2, D11): page
+# types become chunk-directory names under the storage root, so anything
+# outside this set is refused no matter which caller supplies it.
+VALID_PAGE_TYPES = frozenset({"main", "linked"})
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +169,21 @@ class HtmlMergerService:
         page_type: str = "main",
         page_url: Optional[str] = None,
     ) -> AssemblyJob:
-        """Return existing job or create a blank one."""
+        """Return existing job or create a blank one.
+
+        Raises:
+            ValueError: If ``page_type`` is outside the closed set
+                ``{"main", "linked"}`` (server-public-launch-hardening 5.2,
+                D11). No job is created for an invalid type: the page type
+                becomes a filesystem path component under the storage root,
+                so it is validated here regardless of what the API layer
+                already checked.
+        """
+        if page_type not in VALID_PAGE_TYPES:
+            raise ValueError(
+                f"Invalid page type {page_type!r}: must be one of "
+                f"{sorted(VALID_PAGE_TYPES)}"
+            )
         key = self._job_key(session_id, page_url_hash)
         if key not in self._jobs:
             chunk_dir = os.path.join(
@@ -407,13 +426,13 @@ class HtmlMergerService:
         # Delete individual chunk files
         if job.chunk_dir and os.path.isdir(job.chunk_dir):
             try:
-                shutil.rmtree(job.chunk_dir)
-                logger.info(
-                    "Chunk directory removed: session=%s page=%s dir=%s",
-                    job.session_id,
-                    job.page_url_hash,
-                    job.chunk_dir,
-                )
+                if safe_rmtree(self.storage_root, job.chunk_dir, ignore_errors=False):
+                    logger.info(
+                        "Chunk directory removed: session=%s page=%s dir=%s",
+                        job.session_id,
+                        job.page_url_hash,
+                        job.chunk_dir,
+                    )
             except OSError as exc:
                 logger.warning(
                     "Failed to remove chunk directory: session=%s page=%s exc=%s",

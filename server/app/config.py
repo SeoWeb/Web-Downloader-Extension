@@ -1,3 +1,4 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -9,7 +10,11 @@ class Settings(BaseSettings):
     server_port: int = 8000
 
     # MySQL
-    mysql_connection_string: str = "mysql+aiomysql://root:password@localhost:3306/website_downloader"
+    # REQUIRED (server-public-launch-hardening D13): no credential default —
+    # an unset DSN must fail startup naming the missing setting instead of
+    # silently connecting with a built-in root:password credential. The
+    # _require_mysql_dsn validator below produces the clear error message.
+    mysql_connection_string: str
 
     # Storage
     storage_root: str = "./storage"
@@ -29,6 +34,17 @@ class Settings(BaseSettings):
     # the anonymous abuser.
     max_active_sessions_per_client: int = 20
     max_sessions_per_client_per_day: int = 200
+
+    # Per-client stored-byte quota (server-storage-quotas D1): usage is the
+    # SUM of total_size over the client's non-expired sessions (plus the
+    # in-flight upload), enforced at session creation and before each
+    # upload is persisted. Refusals are 507 storage_quota_exceeded.
+    max_storage_per_client_mb: int = 5120
+    # Maximum active-session lifetime in HOURS (D4): periodic cleanup marks
+    # scraping/uploading sessions older than this (by created_at) as failed
+    # regardless of recent upload activity, so a trickle upload can no
+    # longer keep a session alive forever.
+    max_active_session_age_hours: int = 6
 
     # CORS
     cors_allowed_origins: list[str] = []
@@ -51,11 +67,20 @@ class Settings(BaseSettings):
     # and uploads are refused with 507 instead of evicting other tenants'
     # data. 0 disables the guard.
     disk_reject_uploads_threshold_pct: int = 95
+    # Global soft limit for NEW sessions only (D3): at/above this storage-
+    # volume usage POST /sessions returns 507 storage_soft_limit (+ Retry-
+    # After) while uploads to already-active sessions continue until the
+    # hard threshold above. Must stay strictly BELOW
+    # disk_reject_uploads_threshold_pct whenever both are non-zero —
+    # enforced at startup by _validate_disk_threshold_order. 0 disables it.
+    disk_soft_limit_new_sessions_pct: int = 85
     docker_mem_limit: str = "1g"
 
     # Cleanup
     cleanup_interval_hours: int = 1
-    orphaned_api_key_age_days: int = 30
+    # Short retention for never-used clients (D2): rows with no sessions
+    # whose last authentication (or creation) is older than this are reaped.
+    orphaned_api_key_age_days: int = 7
 
     # API
     api_version: str = "v1"
@@ -91,6 +116,9 @@ class Settings(BaseSettings):
     # Max distinct registration attempts per extension instance id per day
     # and per client IP per day (burst == limit, refill spread over 24h).
     registration_per_instance_daily_limit: int = 10
+    # Daily registration cap per client network (D2): IPv4 full address /
+    # IPv6 /64 prefix, per trailing 24h, on top of the per-minute limiter.
+    registration_per_ip_daily_limit: int = 20
     # Upper bound for the Retry-After hint emitted on a registration 429
     # (D5): the raw refill estimate for the per-instance limiter is
     # hours-scale, which is useless operationally — the client caps its
@@ -117,11 +145,66 @@ class Settings(BaseSettings):
     # bodies). Multipart resource uploads stream to disk, so their cap is
     # generous; every other endpoint parses JSON fully in memory.
     max_upload_body_mb: int = 512
-    max_json_body_mb: int = 48
+    # Lowered 48 -> 20 (D8): with the 4 concurrency slots below the worst
+    # case in-memory JSON footprint stays well under the container limit.
+    max_json_body_mb: int = 20
     # Absolute ceiling for one HTML chunk regardless of the percentage
     # rule below (25% of a 1000 MB session was a 250 MB in-memory JSON
     # string). Must stay below max_json_body_mb (JSON escaping overhead).
-    max_html_chunk_size_cap_mb: int = 32
+    max_html_chunk_size_cap_mb: int = 16
+
+    # Heavy-upload concurrency (D7): one process-wide semaphore bounds the
+    # simultaneous gzip-resource / HTML-chunk / large-multipart uploads so
+    # worst-case memory fits the container. Acquisition waits at most
+    # heavy_upload_wait_seconds, then responds 503 server_busy + Retry-After.
+    max_concurrent_heavy_uploads: int = 4
+    heavy_upload_wait_seconds: int = 10
+
+    # ── Startup validation ─────────────────────────────────────────────
+    # Both validators run when Settings() is instantiated at import time,
+    # i.e. before uvicorn serves anything, so misconfiguration kills the
+    # process at startup with an error naming the offending setting.
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_mysql_dsn(cls, data):
+        """Refuse to start without MYSQL_CONNECTION_STRING (D13).
+
+        Runs before field validation so the failure names the setting and
+        its format instead of a bare pydantic "Field required".
+        """
+        values = data if isinstance(data, dict) else {}
+        dsn = values.get("mysql_connection_string")
+        if not dsn or not str(dsn).strip():
+            raise ValueError(
+                "MYSQL_CONNECTION_STRING is required but not set — add it to "
+                "server/.env or the environment, e.g. "
+                "mysql+aiomysql://<user>:<password>@<host>:3306/<database>"
+            )
+        return data
+
+    @model_validator(mode="after")
+    def _validate_disk_threshold_order(self):
+        """The new-session soft limit must sit below the hard threshold.
+
+        server-storage-quotas › Global soft limit for new sessions: when
+        both guards are enabled (non-zero), refusing new work must happen
+        before uploads start failing.
+        """
+        if (
+            self.disk_soft_limit_new_sessions_pct > 0
+            and self.disk_reject_uploads_threshold_pct > 0
+            and self.disk_soft_limit_new_sessions_pct
+            >= self.disk_reject_uploads_threshold_pct
+        ):
+            raise ValueError(
+                f"disk_soft_limit_new_sessions_pct "
+                f"({self.disk_soft_limit_new_sessions_pct}) must be lower "
+                f"than disk_reject_uploads_threshold_pct "
+                f"({self.disk_reject_uploads_threshold_pct}) when both "
+                f"guards are enabled (0 disables a guard)"
+            )
+        return self
 
     model_config = {
         "env_file": ".env",
