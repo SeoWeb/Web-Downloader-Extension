@@ -189,7 +189,7 @@ jobs:
           FP: ${{ secrets.CONTABO_SSH_FINGERPRINT }}
         run: |
           if [ -z "$FP" ]; then
-            echo "::error::secret CONTABO_SSH_FINGERPRINT is not set — refusing to SSH without host-key verification. Add it (SHA256 fingerprint): ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -  → use the 'SHA256:...' field."
+            echo "::error::secret CONTABO_SSH_FINGERPRINT is not set — refusing to SSH without host-key verification. Add it (SHA256 fingerprint): ssh-keyscan -t ecdsa <host> | ssh-keygen -lf -  → use the 'SHA256:...' field (keep the prefix). NOTE: drone-ssh's Go SSH client usually negotiates the ECDSA host key, not the ED25519 that plain OpenSSH prefers — pin the ECDSA fingerprint (2026-12-08 deploy incident: an ED25519 pin matched OpenSSH but handshake-failed three runs)."
             exit 1
           fi
       - name: Deploy backend to Contabo
@@ -355,7 +355,7 @@ jobs:
           FP: ${{ secrets.CONTABO_SSH_FINGERPRINT }}
         run: |
           if [ -z "$FP" ]; then
-            echo "::error::secret CONTABO_SSH_FINGERPRINT is not set — refusing to SSH without host-key verification. Add it (SHA256 fingerprint): ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -  → use the 'SHA256:...' field."
+            echo "::error::secret CONTABO_SSH_FINGERPRINT is not set — refusing to SSH without host-key verification. Add it (SHA256 fingerprint): ssh-keyscan -t ecdsa <host> | ssh-keygen -lf -  → use the 'SHA256:...' field (keep the prefix). NOTE: drone-ssh's Go SSH client usually negotiates the ECDSA host key, not the ED25519 that plain OpenSSH prefers — pin the ECDSA fingerprint (2026-12-08 deploy incident: an ED25519 pin matched OpenSSH but handshake-failed three runs)."
             exit 1
           fi
       - name: Deploy frontend to Contabo

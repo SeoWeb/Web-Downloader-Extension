@@ -185,9 +185,9 @@ and the compose changes interlock (prod compose requires `REDIS_PASSWORD`).
   matches; **canary: marker row present in scratch, ABSENT from source** (restore
   targeted scratch only). Scratch dropped. Operator: coordinator agent.
 
-| Date                                          | Backup used | DB  | Result | Canary evidence |
-| --------------------------------------------- | ----------- | --- | ------ | --------------- |
-| _(pending — execute step 10 and record here)_ |             |     |        |                 |
+| Date                                                 | Backup used                                     | DB      | Result                                     | Canary evidence                                                                                                            |
+| ---------------------------------------------------- | ----------------------------------------------- | ------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-08 06:17 UTC (deploy-pipeline-hardening 5.6) | auth_db_pre-deploy-drill_20261208_071741.sql.gz | auth_db | DRILL VERIFIED — tables + row counts match | marker row present in scratch `auth_db_drill_1796710661`, ABSENT from source; scratch dropped. Operator: coordinator agent |
 
 ## 4. Regular deploy flow (backend)
 

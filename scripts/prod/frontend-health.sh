@@ -52,6 +52,20 @@ PROBE_BODY=""
 
 declare -a FAILURES=()
 
+# --- unit-active guard -------------------------------------------------------
+# 2026-12-08 incident: a manually restored nohup next-server (old seed build)
+# grabbed :3000 while the unit sat in an EADDRINUSE restart-loop — every
+# probe PASSED against the stray process, so a probes-only check never
+# noticed the supervisor was down. Probes verify the SITE; this verifies
+# the UNIT (production-runtime spec: "Deploy uses the unit" / ad-hoc
+# process management must not take over). The timer runs us as root, so
+# the restart here needs no sudo.
+if ! systemctl is-active --quiet "$UNIT"; then
+  logger -t "$TAG" -p err "${UNIT} unit is NOT active while ${BASE_URL} answers — stray/ad-hoc server suspected on the port; restarting ${UNIT} once"
+  systemctl restart "$UNIT" || logger -t "$TAG" -p err "systemctl restart ${UNIT} FAILED — operator action required"
+  fail "${UNIT} unit not active (restart issued; probes below report the resulting state)"
+fi
+
 # fetch URL -> sets PROBE_CODE (may be 000/empty on connection failure) and
 # PROBE_BODY; one curl per probe, bounded by --max-time. Returns non-zero on
 # curl-level failure (still fills PROBE_CODE when a status was received).
