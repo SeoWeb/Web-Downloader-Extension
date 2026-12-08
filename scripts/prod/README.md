@@ -1746,6 +1746,26 @@ release by the coordinator agent (user-ordered).
 - **Confinement:** auth/library/search/share/archive-service have NO
   published ports (mTLS-only) — unchanged.
 
+## 15b. Ops record - Let's Encrypt cert expanded to app.pagepocket.app (2026-12-08)
+
+User-ordered, executed on the host. The `pagepocket.app` cert now covers
+`pagepocket.app` AND `app.pagepocket.app` (SAN verified), expires 2027-03-08.
+
+- Backup first: root-only `/root/letsencrypt-backup-<ts>.tgz` (/etc/letsencrypt + /etc/nginx).
+- Cause of the earlier failure path: the port-80 `pagepocket.app` block did not
+  name `app.pagepocket.app`, so HTTP for it hit the 444 default server
+  (Cloudflare 520). Fix: port-80 block now has
+  `server_name pagepocket.app app.pagepocket.app;` and the certbot redirect
+  `if` matches both hosts. `nginx -t` + reload.
+- Authenticator/installer are `nginx` (renewal conf); command used:
+  `certbot certonly --nginx --cert-name pagepocket.app --expand -d pagepocket.app -d app.pagepocket.app`
+  (dry run first, then real).
+- Note: `certbot renew --dry-run` run non-interactively sleeps a random delay
+  of up to ~8 min before starting; this is normal.
+- **User step (Cloudflare dashboard):** SSL/TLS mode can now be switched to
+  **Full (strict)**. Re-verify https://pagepocket.app, https://app.pagepocket.app
+  and https://server.pagepocket.app/api/v1/health afterwards.
+
 ## 16. Security notes
 
 - **Google takeover of unverified accounts — residual window** (task 6.2 doc

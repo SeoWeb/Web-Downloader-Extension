@@ -88,8 +88,9 @@ through the `DOCKER` iptables chain); nginx on the host is not affected.
 - `zz-default-server.conf` (from `default-server.conf`) replaced the old
   `default` site in `sites-enabled`.
 - The port-80 certbot blocks are ungated.
-- The cert covers only `pagepocket.app`. **TODO:** run `certbot --expand` for
-  `app.pagepocket.app` before switching Cloudflare to Full (strict).
+- The cert now covers `pagepocket.app` and `app.pagepocket.app` (expanded
+  2026-12-08; the port-80 block also names `app.pagepocket.app`). Cloudflare SSL
+  can be switched to Full (strict) (user step in the dashboard).
 
 ## Rollout + verification
 
