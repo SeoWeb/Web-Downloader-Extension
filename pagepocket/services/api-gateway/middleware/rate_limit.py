@@ -42,8 +42,8 @@ import time
 
 from config import trusted_proxies as parse_trusted_proxies
 from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
 from serving import is_navigation_request, sandbox_headers
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
 logger = logging.getLogger(__name__)

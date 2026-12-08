@@ -9,14 +9,15 @@ outage, and recovery after the failure cooldown.
 import os
 import time
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 import fakeredis
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from middleware.rate_limit import (
-    AUTH_LIMIT_PER_WINDOW,
     ARCHIVE_ASSET_LIMIT_PER_WINDOW,
+    AUTH_LIMIT_PER_WINDOW,
     AUTHENTICATED_LIMIT_PER_WINDOW,
     SHARE_ASSET_LIMIT_PER_WINDOW,
     SHARE_PUBLIC_LIMIT_PER_WINDOW,
@@ -586,7 +587,7 @@ class TestArchiveAssetBrowsing(unittest.TestCase):
 
         return app
 
-    AUTH = {"Authorization": "Bearer tok"}
+    AUTH: ClassVar[dict[str, str]] = {"Authorization": "Bearer tok"}
 
     def test_300_archive_asset_gets_not_limited(self):
         limiter = RedisRateLimiter(client=fakeredis.FakeStrictRedis())
