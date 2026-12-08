@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocketi üleslaadimine ebaõnnestus: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocketi salvestusruum on täis. Vabasta ruumi või uuenda oma paketti, et rohkem lehti salvestada.",
+      "pagepocketPageQuota": "Oled jõudnud PagePocketi kuu lehtede piirini. Oota lähtestamist või uuenda oma paketti.",
+      "pagepocketFallbackStorageFull": "PagePocketi salvestusruum on täis — salvestati selle asemel sinu arvutisse",
+      "pagepocketFallbackPageQuota": "PagePocketi kuine lehtede piir on täis — salvestati selle asemel sinu arvutisse",
+      "pagepocketFallbackUploadFailed": "PagePocketi üleslaadimine ebaõnnestus — salvestati selle asemel sinu arvutisse",
+      "pagepocketManageStorage": "Halda salvestusruumi",
+      "pagepocketDownloadZipInstead": "Laadi selle asemel alla ZIP-ina",
+      "pagepocketCannotSaveTitle": "PagePocketi salvestamine pole praegu võimalik"
     },
     "permissions": {
       "storage": {

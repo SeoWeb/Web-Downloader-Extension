@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocket 업로드 실패: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket 저장 공간이 가득 찼습니다. 공간을 확보하거나 요금제를 업그레이드하세요.",
+      "pagepocketPageQuota": "이번 달 PagePocket 페이지 한도에 도달했습니다. 초기화될 때까지 기다리거나 요금제를 업그레이드하세요.",
+      "pagepocketFallbackStorageFull": "PagePocket 저장 공간이 가득 차서 대신 컴퓨터에 저장했습니다",
+      "pagepocketFallbackPageQuota": "PagePocket 월간 페이지 한도에 도달하여 대신 컴퓨터에 저장했습니다",
+      "pagepocketFallbackUploadFailed": "PagePocket 업로드에 실패하여 대신 컴퓨터에 저장했습니다",
+      "pagepocketManageStorage": "저장 공간 관리",
+      "pagepocketDownloadZipInstead": "대신 ZIP으로 다운로드",
+      "pagepocketCannotSaveTitle": "지금은 PagePocket에 저장할 수 없습니다"
     },
     "permissions": {
       "storage": {

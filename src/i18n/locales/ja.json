@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocket へのアップロードに失敗しました: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket のストレージがいっぱいです。容量を空けるか、プランをアップグレードしてください。",
+      "pagepocketPageQuota": "今月の PagePocket のページ数上限に達しました。リセットを待つか、プランをアップグレードしてください。",
+      "pagepocketFallbackStorageFull": "PagePocket のストレージがいっぱいのため、代わりにお使いのコンピューターに保存しました",
+      "pagepocketFallbackPageQuota": "PagePocket の月間ページ数上限に達したため、代わりにお使いのコンピューターに保存しました",
+      "pagepocketFallbackUploadFailed": "PagePocket へのアップロードに失敗したため、代わりにお使いのコンピューターに保存しました",
+      "pagepocketManageStorage": "ストレージを管理",
+      "pagepocketDownloadZipInstead": "代わりに ZIP でダウンロード",
+      "pagepocketCannotSaveTitle": "現在 PagePocket に保存できません"
     },
     "permissions": {
       "storage": {

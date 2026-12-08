@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Prijenos na PagePocket nije uspio: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket pohrana je puna. Oslobodite prostor ili nadogradite paket kako biste spremili više stranica.",
+      "pagepocketPageQuota": "Dosegnuli ste mjesečno ograničenje stranica u PagePocketu. Pričekajte resetiranje ili nadogradite paket.",
+      "pagepocketFallbackStorageFull": "PagePocket pohrana je puna — umjesto toga spremljeno na vaše računalo",
+      "pagepocketFallbackPageQuota": "Dosegnuto je mjesečno ograničenje stranica u PagePocketu — umjesto toga spremljeno na vaše računalo",
+      "pagepocketFallbackUploadFailed": "Prijenos na PagePocket nije uspio — umjesto toga spremljeno na vaše računalo",
+      "pagepocketManageStorage": "Upravljanje pohranom",
+      "pagepocketDownloadZipInstead": "Umjesto toga preuzmi kao ZIP",
+      "pagepocketCannotSaveTitle": "Trenutno nije moguće spremiti u PagePocket"
     },
     "permissions": {
       "storage": {

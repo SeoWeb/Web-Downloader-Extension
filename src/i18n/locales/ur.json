@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocket پر اپ لوڈ ناکام ہو گیا: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket اسٹوریج بھر گئی ہے۔ مزید صفحات محفوظ کرنے کے لیے جگہ خالی کریں یا اپنا پلان اپ گریڈ کریں۔",
+      "pagepocketPageQuota": "آپ PagePocket کی ماہانہ صفحات کی حد تک پہنچ چکے ہیں۔ ری سیٹ ہونے کا انتظار کریں یا اپنا پلان اپ گریڈ کریں۔",
+      "pagepocketFallbackStorageFull": "PagePocket اسٹوریج بھر گئی ہے — اس کے بجائے آپ کے کمپیوٹر پر محفوظ کیا گیا",
+      "pagepocketFallbackPageQuota": "PagePocket کی ماہانہ صفحات کی حد پوری ہو گئی — اس کے بجائے آپ کے کمپیوٹر پر محفوظ کیا گیا",
+      "pagepocketFallbackUploadFailed": "PagePocket پر اپ لوڈ ناکام ہو گیا — اس کے بجائے آپ کے کمپیوٹر پر محفوظ کیا گیا",
+      "pagepocketManageStorage": "اسٹوریج کا نظم کریں",
+      "pagepocketDownloadZipInstead": "اس کے بجائے ZIP کے طور پر ڈاؤن لوڈ کریں",
+      "pagepocketCannotSaveTitle": "اس وقت PagePocket میں محفوظ نہیں کیا جا سکتا"
     },
     "permissions": {
       "storage": {

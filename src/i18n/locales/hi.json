@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocket पर अपलोड विफल रहा: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket स्टोरेज भर गया है। और पेज सहेजने के लिए जगह खाली करें या अपना प्लान अपग्रेड करें।",
+      "pagepocketPageQuota": "आप इस महीने की PagePocket पेज सीमा तक पहुँच चुके हैं। रीसेट होने तक प्रतीक्षा करें या अपना प्लान अपग्रेड करें।",
+      "pagepocketFallbackStorageFull": "PagePocket स्टोरेज भर गया है — इसके बजाय आपके कंप्यूटर पर सहेजा गया",
+      "pagepocketFallbackPageQuota": "PagePocket की मासिक पेज सीमा पूरी हो गई — इसके बजाय आपके कंप्यूटर पर सहेजा गया",
+      "pagepocketFallbackUploadFailed": "PagePocket पर अपलोड विफल रहा — इसके बजाय आपके कंप्यूटर पर सहेजा गया",
+      "pagepocketManageStorage": "स्टोरेज प्रबंधित करें",
+      "pagepocketDownloadZipInstead": "इसके बजाय ZIP के रूप में डाउनलोड करें",
+      "pagepocketCannotSaveTitle": "अभी PagePocket में सहेजा नहीं जा सकता"
     },
     "permissions": {
       "storage": {

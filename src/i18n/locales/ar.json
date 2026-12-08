@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "فشل الرفع إلى PagePocket: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "مساحة تخزين PagePocket ممتلئة. أفرِغ بعض المساحة أو قم بترقية خطتك لحفظ المزيد من الصفحات.",
+      "pagepocketPageQuota": "لقد بلغت الحد الشهري للصفحات في PagePocket. انتظر إعادة التعيين أو قم بترقية خطتك.",
+      "pagepocketFallbackStorageFull": "مساحة تخزين PagePocket ممتلئة — تم الحفظ على جهازك بدلاً من ذلك",
+      "pagepocketFallbackPageQuota": "تم بلوغ الحد الشهري للصفحات في PagePocket — تم الحفظ على جهازك بدلاً من ذلك",
+      "pagepocketFallbackUploadFailed": "فشل الرفع إلى PagePocket — تم الحفظ على جهازك بدلاً من ذلك",
+      "pagepocketManageStorage": "إدارة التخزين",
+      "pagepocketDownloadZipInstead": "التنزيل كملف ZIP بدلاً من ذلك",
+      "pagepocketCannotSaveTitle": "تعذّر الحفظ في PagePocket حاليًا"
     },
     "permissions": {
       "storage": {

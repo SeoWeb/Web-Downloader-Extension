@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Tải lên PagePocket thất bại: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Dung lượng PagePocket đã đầy. Hãy giải phóng dung lượng hoặc nâng cấp gói để lưu thêm trang.",
+      "pagepocketPageQuota": "Bạn đã đạt giới hạn số trang hằng tháng của PagePocket. Hãy chờ đặt lại hoặc nâng cấp gói của bạn.",
+      "pagepocketFallbackStorageFull": "Dung lượng PagePocket đã đầy — đã lưu vào máy tính của bạn",
+      "pagepocketFallbackPageQuota": "Đã đạt giới hạn số trang hằng tháng của PagePocket — đã lưu vào máy tính của bạn",
+      "pagepocketFallbackUploadFailed": "Tải lên PagePocket thất bại — đã lưu vào máy tính của bạn",
+      "pagepocketManageStorage": "Quản lý dung lượng",
+      "pagepocketDownloadZipInstead": "Tải xuống dưới dạng ZIP",
+      "pagepocketCannotSaveTitle": "Hiện không thể lưu vào PagePocket"
     },
     "permissions": {
       "storage": {

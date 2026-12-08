@@ -263,7 +263,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Upload to PagePocket failed: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -281,7 +281,15 @@
       "sessionFullPagesCaptured": "Session size limit reached — {{captured}} of {{total}} pages were captured.",
       "stoppedWithArchiveTitle": "Download stopped — partial archive available",
       "stoppedWithArchiveSubtitle": "The server saved what was captured before the stop. You can download the partial archive.",
-      "archiveWarningHeading": "Archive warning"
+      "archiveWarningHeading": "Archive warning",
+      "pagepocketStorageFull": "PagePocket storage is full. Free up space or upgrade your plan to save more pages.",
+      "pagepocketPageQuota": "You've reached this month's PagePocket page limit. Wait for it to reset or upgrade your plan.",
+      "pagepocketFallbackStorageFull": "PagePocket storage is full — saved to your computer instead",
+      "pagepocketFallbackPageQuota": "PagePocket monthly page limit reached — saved to your computer instead",
+      "pagepocketFallbackUploadFailed": "Upload to PagePocket failed — saved to your computer instead",
+      "pagepocketManageStorage": "Manage storage",
+      "pagepocketDownloadZipInstead": "Download as ZIP instead",
+      "pagepocketCannotSaveTitle": "Can't save to PagePocket right now"
     },
     "permissions": {
       "storage": {

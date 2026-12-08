@@ -168,11 +168,13 @@ export function shouldDeclareInterruptedForAll(
 // These terminal keys end the run without moving the phase, so the panel must
 // mark the run terminal-resolved itself (which disarms the watchdog).
 // status.complete / status.cancelled / status.serverError already move the
-// phase to a non-armed value and are intentionally NOT listed.
+// phase to a non-armed value and are intentionally NOT listed. The
+// storage-full terminals (status.pagepocketStorageFull / PageQuota /
+// UploadError) also move the phase (to "failed") in the reducer, so they are
+// NOT listed either — the reducer-vs-set cross-check test enforces that.
 // ---------------------------------------------------------------------------
 const PHASE_SILENT_TERMINAL_KEYS: ReadonlySet<string> = new Set([
   "status.pagepocketUploadComplete",
-  "status.pagepocketUploadError",
   "status.noDownloadableContent",
   "status.cloudNotLinked",
   "status.cloudIdentityMismatch",

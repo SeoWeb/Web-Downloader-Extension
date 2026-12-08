@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Muat naik ke PagePocket gagal: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Storan PagePocket penuh. Kosongkan ruang atau naik taraf pelan anda untuk menyimpan lebih banyak halaman.",
+      "pagepocketPageQuota": "Anda telah mencapai had halaman bulanan PagePocket. Tunggu sehingga ditetapkan semula atau naik taraf pelan anda.",
+      "pagepocketFallbackStorageFull": "Storan PagePocket penuh — disimpan pada komputer anda",
+      "pagepocketFallbackPageQuota": "Had halaman bulanan PagePocket dicapai — disimpan pada komputer anda",
+      "pagepocketFallbackUploadFailed": "Muat naik ke PagePocket gagal — disimpan pada komputer anda",
+      "pagepocketManageStorage": "Urus storan",
+      "pagepocketDownloadZipInstead": "Muat turun sebagai ZIP sebaliknya",
+      "pagepocketCannotSaveTitle": "Tidak dapat menyimpan ke PagePocket buat masa ini"
     },
     "permissions": {
       "storage": {

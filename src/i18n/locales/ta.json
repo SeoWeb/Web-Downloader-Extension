@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocket-க்கு பதிவேற்றம் தோல்வியடைந்தது: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket சேமிப்பகம் நிரம்பியுள்ளது. மேலும் பக்கங்களைச் சேமிக்க இடத்தை விடுவிக்கவும் அல்லது உங்கள் திட்டத்தை மேம்படுத்தவும்.",
+      "pagepocketPageQuota": "இந்த மாதத்திற்கான PagePocket பக்க வரம்பை அடைந்துவிட்டீர்கள். மீட்டமைக்கப்படும் வரை காத்திருக்கவும் அல்லது உங்கள் திட்டத்தை மேம்படுத்தவும்.",
+      "pagepocketFallbackStorageFull": "PagePocket சேமிப்பகம் நிரம்பியுள்ளது — அதற்குப் பதிலாக உங்கள் கணினியில் சேமிக்கப்பட்டது",
+      "pagepocketFallbackPageQuota": "PagePocket மாதாந்திர பக்க வரம்பு எட்டப்பட்டது — அதற்குப் பதிலாக உங்கள் கணினியில் சேமிக்கப்பட்டது",
+      "pagepocketFallbackUploadFailed": "PagePocket-க்கு பதிவேற்றம் தோல்வியடைந்தது — அதற்குப் பதிலாக உங்கள் கணினியில் சேமிக்கப்பட்டது",
+      "pagepocketManageStorage": "சேமிப்பகத்தை நிர்வகி",
+      "pagepocketDownloadZipInstead": "அதற்குப் பதிலாக ZIP ஆகப் பதிவிறக்கவும்",
+      "pagepocketCannotSaveTitle": "இப்போது PagePocket-இல் சேமிக்க முடியாது"
     },
     "permissions": {
       "storage": {

@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "ההעלאה ל-PagePocket נכשלה: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "האחסון של PagePocket מלא. פנו מקום או שדרגו את התוכנית כדי לשמור עוד דפים.",
+      "pagepocketPageQuota": "הגעתם למגבלת הדפים החודשית של PagePocket. המתינו לאיפוס או שדרגו את התוכנית.",
+      "pagepocketFallbackStorageFull": "האחסון של PagePocket מלא — נשמר במקום זאת במחשב שלכם",
+      "pagepocketFallbackPageQuota": "הגעתם למגבלת הדפים החודשית של PagePocket — נשמר במקום זאת במחשב שלכם",
+      "pagepocketFallbackUploadFailed": "ההעלאה ל-PagePocket נכשלה — נשמר במקום זאת במחשב שלכם",
+      "pagepocketManageStorage": "ניהול אחסון",
+      "pagepocketDownloadZipInstead": "הורדה כקובץ ZIP במקום",
+      "pagepocketCannotSaveTitle": "לא ניתן לשמור ב-PagePocket כרגע"
     },
     "permissions": {
       "storage": {

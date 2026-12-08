@@ -31,6 +31,8 @@ import {
 } from "./server-client";
 import { launchGoogleSignIn, GoogleSignInError } from "./google-auth";
 import { pagepocketClient, isTransientAuthError } from "./pagepocket-client";
+import { clearCloudBypass, setCloudBypass } from "./cloud-bypass";
+import { decideCloudPreflight } from "../common/cloud-failure";
 import { isHttpUrl } from "./urlUtils";
 import { getFetchPolicyViolation } from "../utils/policyFetch";
 
@@ -83,7 +85,7 @@ async function createServerSession(
     // A pre-created session is REUSED by download-core, so it must carry the
     // same cloud identity download-core would have sent (the panel cannot
     // resolve it — the credential lives in background-owned storage).
-    const pagepocketUserId = await resolveCloudCredential();
+    const pagepocketUserId = await resolveCloudCredential(tabId);
     const sessionId = await createSessionWithCloudRetry(url, {
       ...options,
       ...(pagepocketUserId ? { pagepocketUserId } : {}),
@@ -1015,6 +1017,33 @@ export async function messageWorker(
         }
         return { error: "auth", message };
       }
+    }
+
+    case messageActions.PAGEPOCKET_PREFLIGHT: {
+      // (storage-full handling) Pre-flight for a cloud-targeted download.
+      // Single refresh owner: getStorageUsage() goes through the client's
+      // authenticated fetch (mutex-guarded refresh). FAIL-OPEN: any failure
+      // (network, auth, HTTP, missing fields) lets the download proceed and
+      // relies on the server's post-failure ZIP fallback.
+      const tabIdForPreflight =
+        typeof data?.tabId === "number" ? data.tabId : undefined;
+      await clearCloudBypass(tabIdForPreflight);
+      try {
+        if (!(await resolveCloudCredential())) return { block: false };
+        const usage = await pagepocketClient.getStorageUsage();
+        return decideCloudPreflight(usage);
+      } catch (err) {
+        console.warn(
+          "[PagePocket] storage pre-flight failed — proceeding:",
+          err instanceof Error ? err.message : err,
+        );
+        return { block: false };
+      }
+    }
+
+    case messageActions.PAGEPOCKET_DOWNLOAD_AS_ZIP: {
+      if (typeof data?.tabId === "number") await setCloudBypass(data.tabId);
+      return { success: true };
     }
 
     default:

@@ -79,6 +79,8 @@ import {
   type PagePocketAuthState,
 } from "../types/authTypes";
 import { ensureCloudBinding, getCloudBinding } from "./cloud-binding";
+import { clearCloudBypass, isCloudBypassed } from "./cloud-bypass";
+import { cloudFailurePush, cloudFallbackPush } from "../common/cloud-failure";
 
 const EMPTY_MAP: Map<string, string> = new Map();
 
@@ -237,8 +239,13 @@ export function isEmptyDownload(
  * Returns undefined when cloud mode is off or there is no authenticated
  * PagePocket user — the server creates a normal (non-cloud) session.
  */
-export async function resolveCloudCredential(): Promise<string | undefined> {
+export async function resolveCloudCredential(
+  tabId?: number,
+): Promise<string | undefined> {
   try {
+    // "Download as ZIP instead" chosen on the storage-full pre-flight card:
+    // this tab's run is a normal (non-cloud) server download.
+    if (await isCloudBypassed(tabId)) return undefined;
     // (extension-upgrade-cloud-mode-ux §6.1) The cloud toggle now lives in
     // chrome.storage.local (it survives restarts; one-time migrated from
     // session). Auth stays session-only (extension-security-hardening) —
@@ -448,6 +455,19 @@ function startAssemblyHeartbeat(
  * rejection in the service worker and never affects the download pipeline.
  * A successful push behaves exactly as the bare call did.
  */
+/**
+ * Storage-full handling: when the cloud push failed but the server built the
+ * ZIP as a fallback (already downloaded by waitForDownload), tell the user
+ * why the page went to their computer instead of PagePocket.
+ */
+function pushCloudFallbackNotice(
+  sendMessage: (message: string | { key: string; options?: any }) => unknown,
+  downloadResult: { cloudFallback?: { code: any; error: string } } | null,
+): void {
+  const fb = downloadResult?.cloudFallback;
+  if (fb) pushToPanelSafely(sendMessage, cloudFallbackPush(fb.code, fb.error));
+}
+
 function pushToPanelSafely(
   sendMessage: (message: string | { key: string; options?: any }) => unknown,
   message: string | { key: string; options?: any },
@@ -568,7 +588,7 @@ export async function downloadResources(
     // When set, the server will push the assembled result to PagePocket
     // instead of creating a ZIP file (identity sourced from the server-side
     // binding — task 6.5 / D4).
-    const pagepocketUserId = await resolveCloudCredential();
+    const pagepocketUserId = await resolveCloudCredential(tabId);
 
     // Create server session (reuse existing if created during INITIALIZE_DIFFERENTIAL_SCRAPING)
     const existingSessionId = getActiveServerSessionId(tabId!);
@@ -716,6 +736,7 @@ export async function downloadResources(
       pushToPanelSafely(sendMessage, { key: "status.memoryCleanupPerformed" });
     }
   } finally {
+    await clearCloudBypass(tabId);
     await setTabDownloadComplete(tabId!);
     setDownloadAbortController(null, tabId!);
     disconnectKeepalivePort(tabId!);
@@ -1390,11 +1411,15 @@ async function executeDownloadServerMode(
       });
     } else if (downloadResult?.cloudError) {
       // Cloud push failed — show specific error
-      pushToPanelSafely(sendMessage, {
-        key: "status.pagepocketUploadError",
-        options: { error: downloadResult.cloudError },
-      });
+      pushToPanelSafely(
+        sendMessage,
+        cloudFailurePush(
+          downloadResult.cloudErrorCode ?? "upload_failed",
+          downloadResult.cloudError,
+        ),
+      );
     } else {
+      pushCloudFallbackNotice(sendMessage, downloadResult);
       // (15.3 + 15.4) Send the server download URL to the UI so it can display
       // a "Download from server" button and show the URL in DownloadComplete.
       // Also include the URL in the status.complete message as a defensive
@@ -1693,11 +1718,15 @@ async function finalizeAndPollAssembly(
       options: { serverSessionId: sessionId, failedCount },
     });
   } else if (downloadResult?.cloudError) {
-    pushToPanelSafely(sendMessage, {
-      key: "status.pagepocketUploadError",
-      options: { error: downloadResult.cloudError },
-    });
+    pushToPanelSafely(
+      sendMessage,
+      cloudFailurePush(
+        downloadResult.cloudErrorCode ?? "upload_failed",
+        downloadResult.cloudError,
+      ),
+    );
   } else if (downloadResult?.downloadUrl) {
+    pushCloudFallbackNotice(sendMessage, downloadResult);
     // (archive-warning-and-replace-fixes 4.2) Same additive warning probe
     // as the main path's completion sends.
     const archiveWarning = await lookupArchiveWarning(sessionId);
@@ -1917,11 +1946,15 @@ export async function resumeServerDownload(
           options: { serverSessionId, failedCount: 0 },
         });
       } else if (downloadResult?.cloudError) {
-        pushToPanelSafely(sendMessage, {
-          key: "status.pagepocketUploadError",
-          options: { error: downloadResult.cloudError },
-        });
+        pushToPanelSafely(
+          sendMessage,
+          cloudFailurePush(
+            downloadResult.cloudErrorCode ?? "upload_failed",
+            downloadResult.cloudError,
+          ),
+        );
       } else if (downloadResult?.downloadUrl) {
+        pushCloudFallbackNotice(sendMessage, downloadResult);
         // (archive-warning-and-replace-fixes 4.2) Same additive warning
         // probe as the main path's completion send.
         const archiveWarning = await lookupArchiveWarning(serverSessionId);

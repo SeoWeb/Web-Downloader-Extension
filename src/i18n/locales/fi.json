@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Lataus PagePocketiin epäonnistui: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocketin tallennustila on täynnä. Vapauta tilaa tai päivitä tilauksesi tallentaaksesi lisää sivuja.",
+      "pagepocketPageQuota": "Olet saavuttanut PagePocketin kuukausittaisen sivurajan. Odota nollautumista tai päivitä tilauksesi.",
+      "pagepocketFallbackStorageFull": "PagePocketin tallennustila on täynnä — tallennettiin sen sijaan tietokoneellesi",
+      "pagepocketFallbackPageQuota": "PagePocketin kuukausittainen sivuraja on täynnä — tallennettiin sen sijaan tietokoneellesi",
+      "pagepocketFallbackUploadFailed": "Lataus PagePocketiin epäonnistui — tallennettiin sen sijaan tietokoneellesi",
+      "pagepocketManageStorage": "Hallinnoi tallennustilaa",
+      "pagepocketDownloadZipInstead": "Lataa sen sijaan ZIP-tiedostona",
+      "pagepocketCannotSaveTitle": "Tallennus PagePocketiin ei onnistu juuri nyt"
     },
     "permissions": {
       "storage": {

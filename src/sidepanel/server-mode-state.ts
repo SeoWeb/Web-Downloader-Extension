@@ -6,6 +6,12 @@
  * transition logic can be unit-tested without React.
  */
 
+import {
+  classifyCloudFailureKey,
+  normalizeCloudErrorCode,
+  type CloudErrorCode,
+} from "../common/cloud-failure";
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -84,6 +90,17 @@ export interface ServerModeState {
    * on a push payload are ignored.
    */
   serverError: { error: string; reason: string } | null;
+  /**
+   * (storage-full handling) Why the PagePocket cloud save did not happen.
+   * `fallback: true` = a ZIP was downloaded instead (the run still ends in
+   * "ready"/complete); `fallback: false` = terminal cloud failure with no
+   * file (phase "failed").
+   */
+  cloudNotice: {
+    code: CloudErrorCode;
+    fallback: boolean;
+    error: string | null;
+  } | null;
 }
 
 export const initialServerModeState: ServerModeState = {
@@ -103,6 +120,7 @@ export const initialServerModeState: ServerModeState = {
   archiveWarning: null,
   serverSessionId: null,
   serverError: null,
+  cloudNotice: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -282,6 +300,36 @@ export function applyServerModeMessage(
     // (15.7) Scraping phase
     case "status.scraping":
       return { ...prev, phase: "scraping" };
+
+    // (storage-full handling) Cloud failure WITH a ZIP fallback: the run
+    // continues to serverDownloadReady / complete; only the notice is stored.
+    // Cloud failure WITHOUT a file: terminal — the phase leaves every
+    // watchdog-armed state ("failed" renders the cloud-failure card).
+    case "status.pagepocketFallbackStorageFull":
+    case "status.pagepocketFallbackPageQuota":
+    case "status.pagepocketFallbackUploadFailed":
+    case "status.pagepocketStorageFull":
+    case "status.pagepocketPageQuota":
+    case "status.pagepocketUploadError": {
+      const info = classifyCloudFailureKey(msgKey);
+      if (!info) return prev;
+      const code = normalizeCloudErrorCode(options?.code ?? info.code);
+      const notice = {
+        code,
+        fallback: info.fallback,
+        error: typeof options?.error === "string" ? options.error : null,
+      };
+      if (info.fallback) return { ...prev, cloudNotice: notice };
+      return {
+        ...prev,
+        phase: "failed",
+        cloudNotice: notice,
+        serverError: null,
+        linkedPageCurrent: null,
+        linkedPageTotal: null,
+        linkedPagePhase: null,
+      };
+    }
 
     // Unrecognised message — no state change
     default:

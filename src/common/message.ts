@@ -36,7 +36,11 @@ export type MessageAction =
   | "PAGEPOCKET_UPLOAD_START"
   | "PAGEPOCKET_UPLOAD_PROGRESS"
   | "PAGEPOCKET_UPLOAD_COMPLETE"
-  | "PAGEPOCKET_UPLOAD_ERROR"
+  // (storage-full handling) Pre-flight: may this tab's cloud download start?
+  | "PAGEPOCKET_PREFLIGHT"
+  // (storage-full handling) "Download as ZIP instead": run this tab's next
+  // download as a normal (non-cloud) server ZIP download.
+  | "PAGEPOCKET_DOWNLOAD_AS_ZIP"
   // (google-sign-in-via-background) Run the Google PKCE sign-in flow in the
   // background service worker — chrome.identity is unreliable from a side
   // panel, and the background owns all chrome.* plumbing.
@@ -78,6 +82,8 @@ export const PRIVILEGED_ACTIONS: ReadonlySet<MessageAction> =
     // is handed out to THIS extension's pages only — a content script or
     // foreign extension must never be able to ask for it.
     "PAGEPOCKET_GET_ACCESS_TOKEN",
+    "PAGEPOCKET_PREFLIGHT",
+    "PAGEPOCKET_DOWNLOAD_AS_ZIP",
   ]);
 
 export const messageActions: Record<MessageAction, MessageAction> = {
@@ -117,7 +123,8 @@ export const messageActions: Record<MessageAction, MessageAction> = {
   PAGEPOCKET_UPLOAD_START: "PAGEPOCKET_UPLOAD_START",
   PAGEPOCKET_UPLOAD_PROGRESS: "PAGEPOCKET_UPLOAD_PROGRESS",
   PAGEPOCKET_UPLOAD_COMPLETE: "PAGEPOCKET_UPLOAD_COMPLETE",
-  PAGEPOCKET_UPLOAD_ERROR: "PAGEPOCKET_UPLOAD_ERROR",
+  PAGEPOCKET_PREFLIGHT: "PAGEPOCKET_PREFLIGHT",
+  PAGEPOCKET_DOWNLOAD_AS_ZIP: "PAGEPOCKET_DOWNLOAD_AS_ZIP",
   // (google-sign-in-via-background)
   GOOGLE_SIGN_IN: "GOOGLE_SIGN_IN",
   // (extension-auth-and-queue-reliability D1 / task 1.1)

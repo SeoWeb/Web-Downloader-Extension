@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Kupakia kwenye PagePocket kumeshindwa: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Hifadhi ya PagePocket imejaa. Futa nafasi au pandisha mpango wako ili kuhifadhi kurasa zaidi.",
+      "pagepocketPageQuota": "Umefikia kikomo cha kila mwezi cha kurasa cha PagePocket. Subiri kiwekwe upya au pandisha mpango wako.",
+      "pagepocketFallbackStorageFull": "Hifadhi ya PagePocket imejaa — imehifadhiwa kwenye kompyuta yako badala yake",
+      "pagepocketFallbackPageQuota": "Kikomo cha kila mwezi cha kurasa cha PagePocket kimefikiwa — imehifadhiwa kwenye kompyuta yako badala yake",
+      "pagepocketFallbackUploadFailed": "Kupakia kwenye PagePocket kumeshindwa — imehifadhiwa kwenye kompyuta yako badala yake",
+      "pagepocketManageStorage": "Dhibiti hifadhi",
+      "pagepocketDownloadZipInstead": "Pakua kama ZIP badala yake",
+      "pagepocketCannotSaveTitle": "Haiwezi kuhifadhi kwenye PagePocket sasa hivi"
     },
     "permissions": {
       "storage": {

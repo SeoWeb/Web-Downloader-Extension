@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Įkelti į „PagePocket“ nepavyko: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "„PagePocket“ saugykla pilna. Atlaisvinkite vietos arba pakeiskite planą, kad galėtumėte išsaugoti daugiau puslapių.",
+      "pagepocketPageQuota": "Pasiekėte mėnesio „PagePocket“ puslapių limitą. Palaukite, kol jis atsinaujins, arba pakeiskite planą.",
+      "pagepocketFallbackStorageFull": "„PagePocket“ saugykla pilna — vietoj to išsaugota jūsų kompiuteryje",
+      "pagepocketFallbackPageQuota": "Pasiektas mėnesio „PagePocket“ puslapių limitas — vietoj to išsaugota jūsų kompiuteryje",
+      "pagepocketFallbackUploadFailed": "Įkelti į „PagePocket“ nepavyko — vietoj to išsaugota jūsų kompiuteryje",
+      "pagepocketManageStorage": "Tvarkyti saugyklą",
+      "pagepocketDownloadZipInstead": "Vietoj to atsisiųsti kaip ZIP",
+      "pagepocketCannotSaveTitle": "Šiuo metu negalima išsaugoti „PagePocket“"
     },
     "permissions": {
       "storage": {

@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "上傳至 PagePocket 失敗：{{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket 儲存空間已滿。請釋出空間或升級方案以儲存更多頁面。",
+      "pagepocketPageQuota": "您已達到本月 PagePocket 的頁面數量上限。請等待重設或升級方案。",
+      "pagepocketFallbackStorageFull": "PagePocket 儲存空間已滿，已改為儲存到您的電腦",
+      "pagepocketFallbackPageQuota": "已達到 PagePocket 每月頁面數量上限，已改為儲存到您的電腦",
+      "pagepocketFallbackUploadFailed": "上傳至 PagePocket 失敗，已改為儲存到您的電腦",
+      "pagepocketManageStorage": "管理儲存空間",
+      "pagepocketDownloadZipInstead": "改為下載 ZIP",
+      "pagepocketCannotSaveTitle": "目前無法儲存到 PagePocket"
     },
     "permissions": {
       "storage": {

@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "A PagePocketre való feltöltés sikertelen: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "A PagePocket tárhelye megtelt. Szabadítson fel helyet, vagy váltson magasabb csomagra több oldal mentéséhez.",
+      "pagepocketPageQuota": "Elérte a PagePocket havi oldalkorlátját. Várja meg a visszaállítást, vagy váltson magasabb csomagra.",
+      "pagepocketFallbackStorageFull": "A PagePocket tárhelye megtelt — helyette a számítógépére mentve",
+      "pagepocketFallbackPageQuota": "Elérte a PagePocket havi oldalkorlátját — helyette a számítógépére mentve",
+      "pagepocketFallbackUploadFailed": "A PagePocketre való feltöltés sikertelen — helyette a számítógépére mentve",
+      "pagepocketManageStorage": "Tárhely kezelése",
+      "pagepocketDownloadZipInstead": "Letöltés inkább ZIP-ként",
+      "pagepocketCannotSaveTitle": "Jelenleg nem lehet menteni a PagePocketbe"
     },
     "permissions": {
       "storage": {

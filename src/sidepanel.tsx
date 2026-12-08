@@ -53,6 +53,12 @@ import {
   shouldShowAuthForm,
 } from "./sidepanel/auth-gating";
 import { CloudUploadState } from "./components/CloudUploadStatus";
+import { CloudPreflightCard } from "./sidepanel/components/CloudStorageNotice";
+import { runCloudPreflight } from "./sidepanel/utils/cloudPreflight";
+import {
+  classifyCloudFailureKey,
+  isCloudFailureTerminalKey,
+} from "./common/cloud-failure";
 import { PagePocketAnnouncement } from "./components/PagePocketAnnouncement";
 import {
   ServerProcessingNotice,
@@ -161,6 +167,12 @@ export default function SidePanel() {
   // PagePocket cloud upload state
   const [cloudUploadState, setCloudUploadState] =
     useState<CloudUploadState | null>(null);
+  // (storage-full handling) Pre-flight verdict: when set, the download was
+  // NOT started because the PagePocket account is full / out of page quota.
+  const [cloudPreflightBlock, setCloudPreflightBlock] = useState<{
+    reason: "storage_full" | "page_quota";
+    options: Options;
+  } | null>(null);
   // (5.3 + 5.5) Aggregated per-category download report for DownloadComplete
   const [downloadReport, setDownloadReport] = useState<DownloadReport>(
     initialDownloadReport,
@@ -616,7 +628,8 @@ export default function SidePanel() {
           // else it fires 45 s later with a false "service restarted".
           if (
             panelRouting === "terminal-apply" &&
-            isPhaseSilentTerminalKey(data.message?.key)
+            (isPhaseSilentTerminalKey(data.message?.key) ||
+              isCloudFailureTerminalKey(data.message?.key))
           ) {
             resolvedTerminalRef.current = "failed";
           }
@@ -657,16 +670,17 @@ export default function SidePanel() {
             setIsScraping(false);
             setIsScrapingLinkedPages(false);
             setDownloadResponse(null);
-          } else if (ppKey === "status.pagepocketUploadError") {
-            const opts = data.message?.options ?? {};
-            setCloudUploadState({
-              status: "error",
-              progress: 0,
-              errorMessage: opts.error,
-              isQuotaError: opts.quotaExceeded ?? false,
-            });
+          } else if (isCloudFailureTerminalKey(ppKey)) {
+            // (storage-full handling) Terminal cloud failure with no file:
+            // the reducer moves the phase to "failed" and stores the notice
+            // the cloud-failure card renders.
+            setCloudUploadState(null);
             setIsScraping(false);
             setIsScrapingLinkedPages(false);
+          } else if (ppKey && classifyCloudFailureKey(ppKey)) {
+            // Cloud failure that fell back to a ZIP: drop the cloud
+            // progress card so the ZIP completion UI shows.
+            setCloudUploadState(null);
           } else if (ppKey === "status.noDownloadableContent") {
             // (Fix C — zero-content abort) The background refused to
             // finalize an empty session. Reset to the connected state with
@@ -695,7 +709,7 @@ export default function SidePanel() {
             if (
               msgKey === "status.complete" ||
               msgKey === "status.pagepocketUploadComplete" ||
-              msgKey === "status.pagepocketUploadError" ||
+              isCloudFailureTerminalKey(msgKey) ||
               msgKey === "status.noDownloadableContent"
             ) {
               setLiveSessionId(null);
@@ -751,28 +765,6 @@ export default function SidePanel() {
           setIsScraping(false);
           setIsScrapingLinkedPages(false);
           setDownloadResponse(null);
-          break;
-
-        case messageActions.PAGEPOCKET_UPLOAD_ERROR:
-          // (Fix 1 — D1) Terminal: always evaluated; resolves the UI when
-          // it belongs to the tracked download.
-          if (
-            routeAndReset({ tabId: data.tabId }, "terminal") ===
-            "terminal-ignore"
-          )
-            break;
-          setCloudUploadState({
-            status: "error",
-            progress: 0,
-            errorMessage: data.error,
-            isQuotaError: data.isQuotaError ?? false,
-          });
-          // (Fix D.1) The download is no longer live.
-          setLiveSessionId(null);
-          // (Round 9) Stop the liveness poll — terminal via push.
-          setPollSessionId(null);
-          setIsScraping(false);
-          setIsScrapingLinkedPages(false);
           break;
 
         case messageActions.DOWNLOAD_COMPLETE:
@@ -1174,6 +1166,7 @@ export default function SidePanel() {
       setPausedDownload(null);
       setServerModeState(initialServerModeState); // Reset server-mode state
       setCloudUploadState(null); // Reset cloud upload state
+      setCloudPreflightBlock(null);
       setDownloadReport(initialDownloadReport); // (5.3) Reset download report
       // (Round 9 — Fix B) Stop any liveness poll from a finished run.
       setPollSessionId(null);
@@ -1187,6 +1180,7 @@ export default function SidePanel() {
 
   // Memoize onClickStartDownload
   const onClickStartDownload = useCallback(async (options: Options) => {
+    setCloudPreflightBlock(null);
     // (Fix 1 — D1) Pin the download identity at press time. The origin tab
     // is the same press-time snapshot useScrapingDownloader's Effect 1 pins
     // for this run (both read the same render's tabId); the server session
@@ -1233,6 +1227,21 @@ export default function SidePanel() {
       startingRef.current = false;
     }
 
+    // (storage-full handling) Pre-flight: only when this run targets
+    // PagePocket. Fail-open — any failure proceeds; the server's post-failure
+    // ZIP fallback still protects the user.
+    const ppState = usePagePocketStore.getState();
+    if (ppState.cloudStorageEnabled && ppState.isAuthenticated === true) {
+      const verdict = await runCloudPreflight(
+        sendMessageToBackground as never,
+        liveTabIdRef.current,
+      );
+      if (verdict.block) {
+        setCloudPreflightBlock({ reason: verdict.reason, options });
+        return;
+      }
+    }
+
     setIsScraping(true);
     setDownloadOptions(options);
     setDownloadReport(initialDownloadReport); // (5.3) Fresh report per run
@@ -1251,6 +1260,32 @@ export default function SidePanel() {
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Keep dependencies minimal
+
+  // "Download as ZIP instead": the background runs this tab's next download
+  // as a normal (non-cloud) server ZIP download, then the press is replayed.
+  const onDownloadZipInstead = useCallback(async () => {
+    const block = cloudPreflightBlock;
+    if (!block) return;
+    try {
+      await sendMessageToBackground(messageActions.PAGEPOCKET_DOWNLOAD_AS_ZIP, {
+        tabId: liveTabIdRef.current,
+      });
+    } catch {
+      // Without the override the run would target PagePocket again; do not
+      // start a download that is known to be rejected.
+      return;
+    }
+    setCloudPreflightBlock(null);
+    setIsScraping(true);
+    setDownloadOptions(block.options);
+    setDownloadReport(initialDownloadReport);
+    setMessages((prev) => [...prev, { key: "status.scraping" }]);
+    setServerModeState((prev) => ({
+      ...prev,
+      phase: "scraping",
+      isSingleFile: block.options.singleFile,
+    }));
+  }, [cloudPreflightBlock]);
 
   const resetError = useCallback(() => {
     setError(null);
@@ -1413,6 +1448,12 @@ export default function SidePanel() {
         // (D3) Unconfigured server URL — Download unavailable.
         serviceNotConfigured={serviceConfigured === false}
       />
+      {cloudPreflightBlock && (
+        <CloudPreflightCard
+          reason={cloudPreflightBlock.reason}
+          onDownloadZip={() => void onDownloadZipInstead()}
+        />
+      )}
       <DownloadStatus
         tabId={tabId}
         // (Fix 1 — D1) Controls (Pause/Resume — and Stop via the hook's
@@ -1596,13 +1637,6 @@ export default function SidePanel() {
           );
         }}
         cloudUploadState={cloudUploadState}
-        onRetryCloudUpload={() => {
-          if (downloadOptions) {
-            setCloudUploadState(null);
-            setIsScraping(true);
-            setMessages((prev) => [...prev, { key: "status.scraping" }]);
-          }
-        }}
       />
       <DownloadComplete
         tabId={tabId}
@@ -1616,6 +1650,7 @@ export default function SidePanel() {
         cloudUploadState={cloudUploadState}
         downloadReport={downloadReport}
         failedUploads={serverModeState.failedUploads}
+        cloudNotice={serverModeState.cloudNotice}
       />
     </div>
   );

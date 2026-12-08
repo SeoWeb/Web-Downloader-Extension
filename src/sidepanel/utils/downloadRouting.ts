@@ -106,6 +106,9 @@ const TERMINAL_STATUS_KEYS: ReadonlySet<string> = new Set([
   "status.cloudIdentityMismatch",
   "status.pagepocketUploadComplete",
   "status.pagepocketUploadError",
+  // (storage-full handling) cloud failure with no fallback file
+  "status.pagepocketStorageFull",
+  "status.pagepocketPageQuota",
 ]);
 
 /** Class a PANEL_MESSAGE payload key into the D1 message classes. */

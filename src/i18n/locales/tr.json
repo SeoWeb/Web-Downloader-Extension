@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "PagePocket'a yükleme başarısız oldu: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket depolama alanı dolu. Daha fazla sayfa kaydetmek için yer açın veya planınızı yükseltin.",
+      "pagepocketPageQuota": "PagePocket aylık sayfa sınırına ulaştınız. Sıfırlanmasını bekleyin veya planınızı yükseltin.",
+      "pagepocketFallbackStorageFull": "PagePocket depolama alanı dolu — bunun yerine bilgisayarınıza kaydedildi",
+      "pagepocketFallbackPageQuota": "PagePocket aylık sayfa sınırına ulaşıldı — bunun yerine bilgisayarınıza kaydedildi",
+      "pagepocketFallbackUploadFailed": "PagePocket'a yükleme başarısız oldu — bunun yerine bilgisayarınıza kaydedildi",
+      "pagepocketManageStorage": "Depolamayı yönet",
+      "pagepocketDownloadZipInstead": "Bunun yerine ZIP olarak indir",
+      "pagepocketCannotSaveTitle": "Şu anda PagePocket'a kaydedilemiyor"
     },
     "permissions": {
       "storage": {

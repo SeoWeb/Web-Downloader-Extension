@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "อัปโหลดไปยัง PagePocket ไม่สำเร็จ: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "พื้นที่จัดเก็บ PagePocket เต็มแล้ว ล้างพื้นที่หรืออัปเกรดแพ็กเกจเพื่อบันทึกหน้าเพิ่ม",
+      "pagepocketPageQuota": "คุณใช้ครบโควตาจำนวนหน้ารายเดือนของ PagePocket แล้ว รอการรีเซ็ตหรืออัปเกรดแพ็กเกจของคุณ",
+      "pagepocketFallbackStorageFull": "พื้นที่จัดเก็บ PagePocket เต็ม — บันทึกลงในคอมพิวเตอร์ของคุณแทน",
+      "pagepocketFallbackPageQuota": "ครบโควตาจำนวนหน้ารายเดือนของ PagePocket — บันทึกลงในคอมพิวเตอร์ของคุณแทน",
+      "pagepocketFallbackUploadFailed": "อัปโหลดไปยัง PagePocket ไม่สำเร็จ — บันทึกลงในคอมพิวเตอร์ของคุณแทน",
+      "pagepocketManageStorage": "จัดการพื้นที่จัดเก็บ",
+      "pagepocketDownloadZipInstead": "ดาวน์โหลดเป็น ZIP แทน",
+      "pagepocketCannotSaveTitle": "ไม่สามารถบันทึกไปยัง PagePocket ได้ในขณะนี้"
     },
     "permissions": {
       "storage": {

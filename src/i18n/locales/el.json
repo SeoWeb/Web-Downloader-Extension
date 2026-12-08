@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Η μεταφόρτωση στο PagePocket απέτυχε: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Ο αποθηκευτικός χώρος του PagePocket είναι γεμάτος. Ελευθερώστε χώρο ή αναβαθμίστε το πλάνο σας για να αποθηκεύσετε περισσότερες σελίδες.",
+      "pagepocketPageQuota": "Φτάσατε το μηνιαίο όριο σελίδων του PagePocket. Περιμένετε την επαναφορά ή αναβαθμίστε το πλάνο σας.",
+      "pagepocketFallbackStorageFull": "Ο χώρος του PagePocket είναι γεμάτος — αποθηκεύτηκε στον υπολογιστή σας",
+      "pagepocketFallbackPageQuota": "Επιτεύχθηκε το μηνιαίο όριο σελίδων του PagePocket — αποθηκεύτηκε στον υπολογιστή σας",
+      "pagepocketFallbackUploadFailed": "Η μεταφόρτωση στο PagePocket απέτυχε — αποθηκεύτηκε στον υπολογιστή σας",
+      "pagepocketManageStorage": "Διαχείριση αποθηκευτικού χώρου",
+      "pagepocketDownloadZipInstead": "Λήψη ως ZIP",
+      "pagepocketCannotSaveTitle": "Αδυναμία αποθήκευσης στο PagePocket αυτή τη στιγμή"
     },
     "permissions": {
       "storage": {

@@ -382,17 +382,27 @@ const TERMINAL_KEYS = [
   "status.cloudIdentityMismatch",
   "status.pagepocketUploadComplete",
   "status.pagepocketUploadError",
+  // storage-full handling: terminal cloud failures with no fallback file
+  "status.pagepocketStorageFull",
+  "status.pagepocketPageQuota",
 ];
 
 describe("isPhaseSilentTerminalKey", () => {
   it("flags terminal pushes that leave the phase on assembling", () => {
-    expect(isPhaseSilentTerminalKey("status.pagepocketUploadError")).toBe(true);
+    expect(isPhaseSilentTerminalKey("status.cloudNotLinked")).toBe(true);
     expect(isPhaseSilentTerminalKey("status.noDownloadableContent")).toBe(true);
   });
 
   it("does not flag progress keys or phase-moving terminals", () => {
     expect(isPhaseSilentTerminalKey("status.assemblyProgress")).toBe(false);
     expect(isPhaseSilentTerminalKey("status.complete")).toBe(false);
+    // The reducer moves these to "failed", so they need no silent entry.
+    expect(isPhaseSilentTerminalKey("status.pagepocketUploadError")).toBe(
+      false,
+    );
+    expect(isPhaseSilentTerminalKey("status.pagepocketStorageFull")).toBe(
+      false,
+    );
     expect(isPhaseSilentTerminalKey(undefined)).toBe(false);
   });
 

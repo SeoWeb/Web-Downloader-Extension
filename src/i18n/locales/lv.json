@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Augšupielāde PagePocket neizdevās: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket krātuve ir pilna. Atbrīvojiet vietu vai jauniniet plānu, lai saglabātu vairāk lapu.",
+      "pagepocketPageQuota": "Esat sasniedzis PagePocket mēneša lapu limitu. Gaidiet atiestatīšanu vai jauniniet plānu.",
+      "pagepocketFallbackStorageFull": "PagePocket krātuve ir pilna — tā vietā saglabāts jūsu datorā",
+      "pagepocketFallbackPageQuota": "Sasniegts PagePocket mēneša lapu limits — tā vietā saglabāts jūsu datorā",
+      "pagepocketFallbackUploadFailed": "Augšupielāde PagePocket neizdevās — tā vietā saglabāts jūsu datorā",
+      "pagepocketManageStorage": "Pārvaldīt krātuvi",
+      "pagepocketDownloadZipInstead": "Tā vietā lejupielādēt kā ZIP",
+      "pagepocketCannotSaveTitle": "Pašlaik nevar saglabāt PagePocket"
     },
     "permissions": {
       "storage": {

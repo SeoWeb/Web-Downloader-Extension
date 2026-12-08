@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "بارگذاری در PagePocket ناموفق بود: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "فضای ذخیره‌سازی PagePocket پر است. برای ذخیره صفحات بیشتر، فضا آزاد کنید یا طرح خود را ارتقا دهید.",
+      "pagepocketPageQuota": "به سقف ماهانه صفحات PagePocket رسیده‌اید. منتظر بازنشانی بمانید یا طرح خود را ارتقا دهید.",
+      "pagepocketFallbackStorageFull": "فضای ذخیره‌سازی PagePocket پر است — به‌جای آن روی رایانه شما ذخیره شد",
+      "pagepocketFallbackPageQuota": "سقف ماهانه صفحات PagePocket پر شده است — به‌جای آن روی رایانه شما ذخیره شد",
+      "pagepocketFallbackUploadFailed": "بارگذاری در PagePocket ناموفق بود — به‌جای آن روی رایانه شما ذخیره شد",
+      "pagepocketManageStorage": "مدیریت فضای ذخیره‌سازی",
+      "pagepocketDownloadZipInstead": "دانلود به‌صورت ZIP",
+      "pagepocketCannotSaveTitle": "اکنون امکان ذخیره در PagePocket وجود ندارد"
     },
     "permissions": {
       "storage": {

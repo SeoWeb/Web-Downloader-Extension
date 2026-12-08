@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Încărcarea în PagePocket a eșuat: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Spațiul de stocare PagePocket este plin. Eliberați spațiu sau treceți la un plan superior pentru a salva mai multe pagini.",
+      "pagepocketPageQuota": "Ați atins limita lunară de pagini din PagePocket. Așteptați resetarea sau treceți la un plan superior.",
+      "pagepocketFallbackStorageFull": "Spațiul PagePocket este plin — salvat în schimb pe computerul dvs.",
+      "pagepocketFallbackPageQuota": "Limita lunară de pagini din PagePocket a fost atinsă — salvat în schimb pe computerul dvs.",
+      "pagepocketFallbackUploadFailed": "Încărcarea în PagePocket a eșuat — salvat în schimb pe computerul dvs.",
+      "pagepocketManageStorage": "Gestionați stocarea",
+      "pagepocketDownloadZipInstead": "Descărcați în schimb ca ZIP",
+      "pagepocketCannotSaveTitle": "Momentan nu se poate salva în PagePocket"
     },
     "permissions": {
       "storage": {

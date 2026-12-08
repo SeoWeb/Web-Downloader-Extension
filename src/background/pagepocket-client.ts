@@ -172,6 +172,19 @@ interface IngestResponse {
   api_version: string;
 }
 
+/**
+ * Gateway `GET /api/v1/archive/storage` snapshot (archive router
+ * get_storage_usage). Every field is optional-by-contract: a missing field
+ * means "unknown" and never blocks a download (fail-open).
+ */
+export interface PagePocketStorageUsage {
+  usedBytes: number | null;
+  storageLimitBytes: number | null;
+  pagesThisMonth: number | null;
+  pageLimitMonthly: number | null;
+  plan: string | null;
+}
+
 export interface IngestPageParams {
   url: string;
   title?: string;
@@ -803,6 +816,34 @@ export class PagePocketClient {
     }
 
     return (await res.json()) as IngestResponse;
+  }
+
+  // -----------------------------------------------------------------------
+  // Storage usage (storage-full pre-flight)
+  // -----------------------------------------------------------------------
+
+  /**
+   * Fetch the account's storage/page-quota snapshot through the
+   * authenticated path (automatic single-flight token refresh on 401).
+   * Throws on network/auth/HTTP failure — callers decide fail-open.
+   */
+  async getStorageUsage(): Promise<PagePocketStorageUsage> {
+    const res = await this.authenticatedFetch("/api/v1/archive/storage", {
+      method: "GET",
+    });
+    if (!res.ok) {
+      await this.throwForStatus(res, "getStorageUsage");
+    }
+    const body = (await res.json()) as Record<string, unknown>;
+    const num = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    return {
+      usedBytes: num(body.used_bytes),
+      storageLimitBytes: num(body.storage_limit_bytes),
+      pagesThisMonth: num(body.pages_this_month),
+      pageLimitMonthly: num(body.page_limit_monthly),
+      plan: typeof body.plan === "string" ? body.plan : null,
+    };
   }
 
   // -----------------------------------------------------------------------

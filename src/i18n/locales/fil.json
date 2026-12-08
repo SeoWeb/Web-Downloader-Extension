@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Nabigo ang pag-upload sa PagePocket: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Puno na ang storage ng PagePocket. Magbakante ng espasyo o i-upgrade ang iyong plan para makapag-save ng mas maraming pahina.",
+      "pagepocketPageQuota": "Naabot mo na ang buwanang limitasyon ng pahina sa PagePocket. Hintayin ang pag-reset o i-upgrade ang iyong plan.",
+      "pagepocketFallbackStorageFull": "Puno na ang storage ng PagePocket — na-save na lang sa iyong computer",
+      "pagepocketFallbackPageQuota": "Naabot na ang buwanang limitasyon ng pahina sa PagePocket — na-save na lang sa iyong computer",
+      "pagepocketFallbackUploadFailed": "Nabigo ang pag-upload sa PagePocket — na-save na lang sa iyong computer",
+      "pagepocketManageStorage": "Pamahalaan ang storage",
+      "pagepocketDownloadZipInstead": "I-download na lang bilang ZIP",
+      "pagepocketCannotSaveTitle": "Hindi makapag-save sa PagePocket ngayon"
     },
     "permissions": {
       "storage": {

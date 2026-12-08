@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Не вдалося завантажити в PagePocket: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Сховище PagePocket заповнене. Звільніть місце або перейдіть на інший тариф, щоб зберігати більше сторінок.",
+      "pagepocketPageQuota": "Ви досягли місячного ліміту сторінок PagePocket. Дочекайтеся скидання або перейдіть на інший тариф.",
+      "pagepocketFallbackStorageFull": "Сховище PagePocket заповнене — натомість збережено на вашому комп'ютері",
+      "pagepocketFallbackPageQuota": "Досягнуто місячного ліміту сторінок PagePocket — натомість збережено на вашому комп'ютері",
+      "pagepocketFallbackUploadFailed": "Не вдалося завантажити в PagePocket — натомість збережено на вашому комп'ютері",
+      "pagepocketManageStorage": "Керувати сховищем",
+      "pagepocketDownloadZipInstead": "Натомість завантажити як ZIP",
+      "pagepocketCannotSaveTitle": "Наразі не можна зберегти в PagePocket"
     },
     "permissions": {
       "storage": {

@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Falha no envio para o PagePocket: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "O armazenamento do PagePocket está cheio. Libere espaço ou faça upgrade do seu plano para salvar mais páginas.",
+      "pagepocketPageQuota": "Você atingiu o limite mensal de páginas do PagePocket. Aguarde a renovação ou faça upgrade do seu plano.",
+      "pagepocketFallbackStorageFull": "O armazenamento do PagePocket está cheio — salvo no seu computador",
+      "pagepocketFallbackPageQuota": "Limite mensal de páginas do PagePocket atingido — salvo no seu computador",
+      "pagepocketFallbackUploadFailed": "Falha no envio para o PagePocket — salvo no seu computador",
+      "pagepocketManageStorage": "Gerenciar armazenamento",
+      "pagepocketDownloadZipInstead": "Baixar como ZIP",
+      "pagepocketCannotSaveTitle": "Não foi possível salvar no PagePocket agora"
     },
     "permissions": {
       "storage": {

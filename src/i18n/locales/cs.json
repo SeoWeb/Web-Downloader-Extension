@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Nahrání do PagePocket se nezdařilo: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "Úložiště PagePocket je plné. Uvolněte místo nebo upgradujte tarif, abyste mohli ukládat další stránky.",
+      "pagepocketPageQuota": "Dosáhli jste měsíčního limitu stránek v PagePocket. Počkejte na jeho obnovení nebo upgradujte tarif.",
+      "pagepocketFallbackStorageFull": "Úložiště PagePocket je plné — stránka byla místo toho uložena do vašeho počítače",
+      "pagepocketFallbackPageQuota": "Byl dosažen měsíční limit stránek v PagePocket — stránka byla místo toho uložena do vašeho počítače",
+      "pagepocketFallbackUploadFailed": "Nahrání do PagePocket se nezdařilo — stránka byla místo toho uložena do vašeho počítače",
+      "pagepocketManageStorage": "Spravovat úložiště",
+      "pagepocketDownloadZipInstead": "Místo toho stáhnout jako ZIP",
+      "pagepocketCannotSaveTitle": "Do PagePocket se teď nedá uložit"
     },
     "permissions": {
       "storage": {

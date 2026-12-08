@@ -354,6 +354,16 @@ export interface SessionStatusResponse {
   cloud_status?: string | null;
   cloud_page_id?: string | null;
   cloud_error?: string | null;
+  /**
+   * (storage-full handling) Machine-readable cloud failure reason; null on
+   * success or older servers. Unknown values are treated as upload_failed.
+   */
+  cloud_error_code?: "storage_full" | "page_quota" | "upload_failed" | null;
+  /**
+   * True when, after a cloud failure, the server built the normal ZIP as a
+   * fallback (status "ready", cloud_status "failed", download_url set).
+   */
+  fallback_zip?: boolean | null;
   api_version: string;
 }
 

@@ -222,7 +222,7 @@
       "pagepocketUploading": "Uploading to PagePocket...",
       "pagepocketUploadProgress": "Upload progress: {{progress}}%",
       "pagepocketUploadComplete": "Saved to PagePocket",
-      "pagepocketUploadError": "Upload failed",
+      "pagepocketUploadError": "Opplasting til PagePocket mislyktes: {{error}}",
       "pagepocketUploadRetry": "Retry upload",
       "pagepocketViewPage": "View in PagePocket",
       "pagepocketQuotaExceeded": "PagePocket storage quota exceeded",
@@ -267,7 +267,15 @@
       "serverProcessedHint": "Pages are processed on the PagePocket server — try again in a moment.",
       "serviceNotConfigured": "Download service not configured",
       "serviceUnreachable": "Download service unreachable",
-      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket"
+      "notSavedToPagepocket": "PagePocket could not be confirmed in time — this page was not saved to PagePocket",
+      "pagepocketStorageFull": "PagePocket-lagringen er full. Frigjør plass eller oppgrader abonnementet for å lagre flere sider.",
+      "pagepocketPageQuota": "Du har nådd månedlig sidegrense i PagePocket. Vent på tilbakestilling eller oppgrader abonnementet.",
+      "pagepocketFallbackStorageFull": "PagePocket-lagringen er full — lagret på datamaskinen din i stedet",
+      "pagepocketFallbackPageQuota": "Månedlig sidegrense i PagePocket er nådd — lagret på datamaskinen din i stedet",
+      "pagepocketFallbackUploadFailed": "Opplasting til PagePocket mislyktes — lagret på datamaskinen din i stedet",
+      "pagepocketManageStorage": "Administrer lagring",
+      "pagepocketDownloadZipInstead": "Last ned som ZIP i stedet",
+      "pagepocketCannotSaveTitle": "Kan ikke lagre i PagePocket akkurat nå"
     },
     "permissions": {
       "storage": {

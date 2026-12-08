@@ -19,6 +19,7 @@ import {
   CloudUploadStatus,
   CloudUploadState,
 } from "../../components/CloudUploadStatus";
+import { CloudFailureCard, CloudFallbackNotice } from "./CloudStorageNotice";
 
 // ---------------------------------------------------------------------------
 // Server-mode UI state (tasks 15.1–15.7)
@@ -118,7 +119,6 @@ interface DownloadStatusProps {
   /** Cloud upload state for PagePocket. */
   cloudUploadState?: CloudUploadState | null;
   /** Retry the cloud upload. */
-  onRetryCloudUpload?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +205,6 @@ export function DownloadStatus({
   pausedDownload,
   onResumePaused,
   cloudUploadState,
-  onRetryCloudUpload,
 }: DownloadStatusProps) {
   const { t } = useTranslation();
 
@@ -363,10 +362,7 @@ export function DownloadStatus({
     return (
       <div className="pt-8 animate-fade-in">
         <div className="card p-6 bg-white space-y-4">
-          <CloudUploadStatus
-            state={cloudUploadState}
-            onRetry={onRetryCloudUpload}
-          />
+          <CloudUploadStatus state={cloudUploadState} />
           <ScrapingControls
             tabId={controlsTabId}
             isPaused={isPaused}
@@ -381,6 +377,20 @@ export function DownloadStatus({
   // -----------------------------------------------------------------------
   // (15.5 + 15.6) Server error / timeout display
   // -----------------------------------------------------------------------
+  // (storage-full handling) Terminal cloud failure with no file produced.
+  if (
+    serverModeState?.phase === "failed" &&
+    serverModeState.cloudNotice &&
+    !serverModeState.cloudNotice.fallback
+  ) {
+    return (
+      <CloudFailureCard
+        notice={serverModeState.cloudNotice}
+        onRetry={onRetryServer}
+      />
+    );
+  }
+
   if (
     serverModeState &&
     (serverModeState.phase === "failed" || serverModeState.phase === "timeout")
@@ -520,6 +530,9 @@ export function DownloadStatus({
               Clean sessions render unchanged. */}
           {serverModeState.archiveWarning && (
             <ArchiveWarningBlock message={serverModeState.archiveWarning} />
+          )}
+          {serverModeState.cloudNotice?.fallback && (
+            <CloudFallbackNotice notice={serverModeState.cloudNotice} />
           )}
           <button
             onClick={onDownloadFromServer}

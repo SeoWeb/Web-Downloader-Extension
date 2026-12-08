@@ -20,6 +20,8 @@ import { DownloadReport } from "../utils/downloadReport";
 import { PAGEPOCKET_URL } from "../../common/pagepocket-mode";
 import { sendMessage } from "../../common/chrome";
 import { SessionDelete } from "./SessionDelete";
+import { CloudFallbackNotice } from "./CloudStorageNotice";
+import type { ServerModeState } from "../server-mode-state";
 
 const ChromeExtensionRating = React.lazy(
   () => import("../../components/ChromeExtensionRating"),
@@ -49,6 +51,8 @@ interface DownloadCompleteProps {
    * 0/undefined renders nothing — a clean download is unchanged.
    */
   failedUploads?: number;
+  /** (storage-full handling) Why the cloud save fell back to a ZIP. */
+  cloudNotice?: ServerModeState["cloudNotice"];
 }
 
 export function DownloadComplete({
@@ -62,6 +66,7 @@ export function DownloadComplete({
   cloudUploadState,
   downloadReport,
   failedUploads,
+  cloudNotice,
 }: DownloadCompleteProps) {
   const { t } = useTranslation();
   const [downloadId, setDownloadId] = useState<number | null>(null);
@@ -70,12 +75,12 @@ export function DownloadComplete({
 
   // close-cloud-lifecycle-gaps D2: the panel's tracked cloud status mirrors
   // the server's cloud_status — the upload-complete message only fires on a
-  // successful push ("success"), an upload error maps to "failed", and a
+  // successful push ("success"), a cloud failure that fell back to a ZIP (cloudNotice) maps to "failed", and a
   // purely local/server ZIP has no cloud status at all.
   const cloudStatus =
     cloudUploadState?.status === "success"
       ? "success"
-      : cloudUploadState?.status === "error"
+      : cloudNotice
         ? "failed"
         : null;
 
@@ -163,6 +168,8 @@ export function DownloadComplete({
           </h2>
           <p className="text-slate-500 mt-2">{t("status.zipLocation")}</p>
         </div>
+
+        {cloudNotice?.fallback && <CloudFallbackNotice notice={cloudNotice} />}
 
         {/* (D3) Completed with N failed uploads — a partial success must be
             visible instead of rendering as a clean success hero. */}

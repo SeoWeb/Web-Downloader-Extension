@@ -23,6 +23,10 @@ import {
   SessionStatusResponse,
   serverClient as defaultServerClient,
 } from "./server-client";
+import {
+  normalizeCloudErrorCode,
+  type CloudErrorCode,
+} from "../common/cloud-failure";
 import { trackDownload } from "./download-state";
 
 // ---------------------------------------------------------------------------
@@ -41,6 +45,13 @@ export interface ServerDownloadResult {
   cloudPageId?: string;
   /** Cloud push error message when server cloud push failed. */
   cloudError?: string;
+  /** Machine-readable reason for `cloudError` / `cloudFallback`. */
+  cloudErrorCode?: CloudErrorCode;
+  /**
+   * Cloud push failed but the server built the ZIP as a fallback and it was
+   * downloaded normally (this result then carries the usual ZIP fields).
+   */
+  cloudFallback?: { code: CloudErrorCode; error: string };
 }
 
 /** Callback type for status updates during assembly polling. */
@@ -317,14 +328,24 @@ export class ServerDownloadHandler {
       };
     }
 
-    // Cloud push failed: server finished assembly but cloud push errored
-    if (status.cloud_error) {
-      return {
-        downloadId: 0,
-        downloadUrl: "",
-        filename: "",
-        cloudError: status.cloud_error,
-      };
+    // Cloud push failed. With `fallback_zip` the server also built the normal
+    // ZIP: fall through to the regular ZIP download below and tag the result.
+    // Without a fallback ZIP surface the specific error (no download URL).
+    let cloudFallback: ServerDownloadResult["cloudFallback"];
+    if (status.cloud_error || status.cloud_status === "failed") {
+      const code = normalizeCloudErrorCode(status.cloud_error_code);
+      const error = status.cloud_error ?? "";
+      if (status.fallback_zip === true && status.download_url) {
+        cloudFallback = { code, error };
+      } else {
+        return {
+          downloadId: 0,
+          downloadUrl: "",
+          filename: "",
+          cloudError: error,
+          cloudErrorCode: code,
+        };
+      }
     }
 
     // Extract download URL from status, self-healing a same-host http://
@@ -363,6 +384,7 @@ export class ServerDownloadHandler {
       downloadId: chromeDownloadId,
       downloadUrl,
       filename,
+      ...(cloudFallback ? { cloudFallback } : {}),
     };
   }
 
