@@ -1,96 +1,96 @@
-Nunca mais perca o acesso a conteúdo web importante. O PagePocket permite que você salve cópias completas e perfeitas de qualquer site para visualização offline—sem necessidade de internet.
+O PagePocket é o seu Wayback Machine privado. Guarde qualquer página web como uma cópia completa e de alta fidelidade - HTML, CSS, imagens e tipos de letra - e mantenha-a na sua biblioteca privada na nuvem, com pesquisa e partilha.
 
-Seja um site que cai, muda ou você simplesmente precisa de acesso offline, esta extensão garante que você sempre tenha um arquivo permanente ao seu alcance.
-
----
-
-Recursos Principais
-Arquivamento Completo de Sites
-Salve tudo o que faz uma página web funcionar:
-
-- Conteúdo HTML - A estrutura e o texto da página
-- Imagens - Todas as fotos, gráficos e imagens de fundo
-- Folhas de estilo (CSS) - Preserve o design visual exato
-- Scripts (JavaScript) - Mantenha elementos interativos funcionais
-- Documentos - Capture automaticamente PDFs, DOCs e outros arquivos incorporados
-  Controle Granular de Download
-  Escolha exatamente o que você quer salvar com nosso sistema de filtros flexível:
-- Baixe apenas imagens para uma galeria de fotos
-- Salve apenas o conteúdo de texto sem desordem
-- Obtenha recursos CSS/JS para referência de desenvolvimento
-- Crie arquivos leves excluindo recursos pesados
-  Desempenho de Nível Empresarial
-  Construído para lidar com as tarefas de arquivamento mais exigentes:
-- Downloads em Streaming - Processe sites de vários gigabytes sem problemas de memória
-- Montagem Incremental - Lide com arquivos HTML enormes que travam outras ferramentas
-- Lógica de Repetição Inteligente - Recuperação automática de interrupções de rede
-- Gerenciamento de Fila - Baixe múltiplos recursos eficientemente em paralelo
-  Sua Biblioteca Privada
-- Seus arquivos são sincronizados com sua biblioteca privada do PagePocket: pesquise em tudo o que você salvou e compartilhe qualquer página com um link
-  Verdadeiramente Global
-  Totalmente localizado em 45 idiomas incluindo:
-  Inglês, Espanhol, Francês, Alemão, Japonês, Chinês, Árabe, Russo, Português, Italiano, Coreano, Hindi e 33+ mais.
+Os sites mudam, ficam offline ou desaparecem. O PagePocket garante que a página que encontrou é a página que guarda, para sempre. Foi criado para profissionais que precisam de registos fiáveis da web: investigadores, jornalistas, programadores e arquivistas.
 
 ---
 
-Perfeito Para...
+Principais funcionalidades
 
-Pesquisadores e Estudantes
+Gravação de páginas com fidelidade total
+O PagePocket captura a página completa tal como ela apareceu:
 
-- Arquive artigos acadêmicos e citações antes que desapareçam
-- Salve materiais de pesquisa para estudo offline
-- Crie backups permanentes de materiais de referência
+- Conteúdo HTML - a estrutura da página e todo o seu texto
+- Imagens - fotografias, gráficos e imagens de fundo
+- Folhas de estilo (CSS) - o design visual exato
+- Tipos de letra - webfonts incorporadas para que as páginas arquivadas sejam apresentadas corretamente
 
-Viajantes e Nômades Digitais
+Biblioteca privada na nuvem
+Os seus arquivos são sincronizados com a sua biblioteca privada do PagePocket:
 
-- Baixe guias de viagem para acesso offline
-- Salve mapas, itinerários e confirmações de reserva
-- Leia artigos em voos sem WiFi
+- Plano gratuito: 50 páginas por cada 30 dias consecutivos, 500 MB de armazenamento
+- Pro: 2 $/mês (faturado anualmente, 24 $/ano), páginas praticamente ilimitadas, 10 GB de armazenamento
+- A sua biblioteca é privada - nada é público, a menos que o partilhe
 
-Desenvolvedores Web e Designers
+Pesquisa de texto integral
+Pesquise em tudo o que alguma vez guardou. Encontre novamente uma página por qualquer palavra que ela continha, e não apenas pelo título.
 
-- Inspecione estruturas de sites offline
-- Extraia recursos e ativos para referência
-- Arquive sites de clientes para portfólio ou propósitos legais
+Coleções aninhadas
+Organize as páginas guardadas em coleções aninhadas com cores, para que os grandes projetos de investigação se mantenham estruturados e fáceis de consultar.
 
-Jornalistas e Criadores de Conteúdo
+Vista de leitura limpa
+Abra qualquer página guardada numa vista limpa e legível. O leitor mostra uma captura estática da página: os scripts nunca são executados dentro das páginas arquivadas. Isto é intencional - mantém cada arquivo fiel ao que capturou e seguro de abrir.
 
-- Preserve evidências e fontes permanentemente
+Ligações de partilha
+Partilhe qualquer página guardada com uma ligação privada:
+
+- Data de expiração opcional em cada ligação
+- Revogue o acesso em qualquer momento
+- A contagem de visualizações indica-lhe quando uma ligação foi aberta
+
+Exportação local em ZIP
+Transfira qualquer arquivo como ficheiro ZIP para manter a sua própria cópia offline - os seus dados nunca ficam bloqueados.
+
+---
+
+Ideal para...
+
+Investigadores e estudantes
+
+- Arquive artigos académicos e citações antes que desapareçam
+- Guarde materiais de investigação para estudar offline
+- Crie cópias de segurança permanentes de materiais de referência
+
+Jornalistas e criadores de conteúdos
+
+- Preserve provas e fontes de forma permanente
 - Arquive artigos antes que sejam editados ou removidos
-- Crie bibliotecas de pesquisa offline
+- Crie bibliotecas de investigação offline
 
-Arquivistas Digitais
+Programadores e designers web
 
-- Preserve a história da internet antes que os sites saiam do ar
-- Crie backups de conteúdo cultural ou histórico importante
+- Inspecione a estrutura de sites offline
+- Extraia recursos e ficheiros para referência
+- Arquive sites de clientes para portefólio ou fins legais
+
+Arquivistas digitais
+
+- Preserve a história da internet antes que os sites fiquem offline
+- Crie cópias de segurança de conteúdos culturais ou históricos importantes
 - Construa repositórios de conhecimento offline
 
----
+Viajantes e nómadas digitais
 
-Recursos Bônus
-
-- Exportação de Arquivo HTML Único - Perfeito para compartilhar ou enviar páginas completas por e-mail
-- Modo Somente Texto - Extraia conteúdo limpo e legível sem formatação
-- Rastreamento de Progresso - Atualizações de status em tempo real durante downloads
-- Detecção Inteligente de Recursos - Encontra e salva automaticamente todas as dependências da página
-- Filtros Personalizáveis - Salve suas preferências para uso repetido
+- Transfira guias de viagem para acesso offline
+- Guarde mapas, itinerários e confirmações de reserva
+- Leia artigos em voos sem Wi-Fi
 
 ---
 
-Como Funciona
+Como funciona
 
-1. Clique no ícone da extensão em qualquer página web que você queira salvar
-2. Escolha suas opções - Selecione o que baixar (HTML, imagens, CSS, etc.)
-3. Clique em "Iniciar Download" - Acompanhe o progresso em tempo real
-4. Acesse seu arquivo - Encontre o arquivo ZIP ou arquivo HTML único na sua pasta de Downloads
+1. Clique no ícone do PagePocket em qualquer página web que pretenda guardar
+2. A página é guardada com fidelidade total na sua biblioteca privada do PagePocket
+3. Organize-a em coleções e volte a encontrá-la mais tarde com a pesquisa de texto integral
+4. Abra-a na vista de leitura limpa, exporte-a como ZIP ou partilhe-a com uma ligação
 
-É isso! Salve sua primeira página em segundos.
-
----
-
-NB! Alguns sites fazem grandes esforços para impedir que alguém baixe seu conteúdo e, portanto, para alguns sites o HTML baixado pode diferir do HTML original.
+Instale o PagePocket a partir da Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Privacidade e dados
+Quando guarda uma página, a extensão envia o HTML dessa página e os seus recursos (imagens, folhas de estilo, tipos de letra e ficheiros semelhantes) para o servidor do PagePocket, que os processa para montar o seu arquivo. Os recursos do mesmo site são obtidos com os seus cookies desse site, pelo que o conteúdo em que tem sessão iniciada pode ser incluído. Nada é capturado nem enviado relativamente a páginas que não escolha guardar. Os arquivos são mantidos na sua biblioteca privada até que os elimine; os dados temporários de ZIP e de sessão são removidos do servidor depois de concluída a sua transferência. Detalhes: https://pagepocket.app/privacy
+
+---
+
+Nota! Alguns sites fazem todos os possíveis para impedir que alguém transfira o seu conteúdo e, por isso, em alguns sites a página guardada pode diferir da original. A vista de leitura mostra sempre uma captura estática - os scripts nunca são executados dentro das páginas arquivadas.

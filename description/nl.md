@@ -1,103 +1,96 @@
-Verlies nooit meer de toegang tot belangrijke webinhoud. PagePocket stelt je in staat om volledige, pixelperfecte kopieën van elke website op te slaan voor offline weergave—geen internet vereist.
+PagePocket is je eigen, privé Wayback Machine. Sla elke webpagina op als een complete, getrouwe kopie - HTML, CSS, afbeeldingen en lettertypen - en bewaar die in je eigen privé cloudbibliotheek, doorzoekbaar en deelbaar.
 
-Of een website nu offline gaat, verandert of je gewoon offline toegang nodig hebt, deze extensie zorgt ervoor dat je altijd een permanent archief bij de hand hebt.
-
----
-
-Belangrijkste Functies
-Volledige Website Archivering
-Sla alles op wat een webpagina laat werken:
-
-- HTML-inhoud - De paginastructuur en tekst
-- Afbeeldingen - Alle foto's, afbeeldingen en achtergrondafbeeldingen
-- Stylesheets (CSS) - Behoud het exacte visuele ontwerp
-- Scripts (JavaScript) - Houd interactieve elementen functioneel
-- Documenten - Leg automatisch PDF's, DOC's en andere ingesloten bestanden vast
-
-Gedetailleerde Downloadcontrole
-Kies precies wat je wilt opslaan met ons flexibele filtersysteem:
-
-- Download alleen afbeeldingen voor een fotogalerij
-- Sla alleen de tekstinhoud op zonder rommel
-- Haal CSS/JS-assets op voor ontwikkelingsreferentie
-- Creëer lichtgewicht archieven door zware bronnen uit te sluiten
-
-Prestaties op Ondernemingsniveau
-Gebouwd om de meest veeleisende archiveertaken aan te kunnen:
-
-- Streaming Downloads - Verwerk websites van meerdere gigabytes zonder geheugenproblemen
-- Incrementele Assemblage - Verwerk enorme HTML-bestanden die andere tools laten crashen
-- Slimme Herhalings logica - Automatisch herstel van netwerkonderbrekingen
-- Wachtrijbeheer - Download meerdere bronnen efficiënt parallel
-
-Je Persoonlijke Bibliotheek
-
-- Je archieven worden gesynchroniseerd met je privébibliotheek van PagePocket: zoek in alles wat je hebt opgeslagen en deel elke pagina met een link
-
-Echt Wereldwijd
-Volledig gelokaliseerd in 45 talen waaronder:
-Engels, Spaans, Frans, Duits, Japans, Chinees, Arabisch, Russisch, Portugees, Italiaans, Koreaans, Hindi en 33+ meer.
+Websites veranderen, gaan offline of verdwijnen. PagePocket zorgt ervoor dat de pagina die je hebt gevonden ook de pagina is die je bewaart, voorgoed. Het is gemaakt voor professionals die betrouwbare vastleggingen van het web nodig hebben: onderzoekers, journalisten, ontwikkelaars en archivarissen.
 
 ---
 
-Perfect Voor...
+Belangrijkste functies
 
-Onderzoekers & Studenten
+Paginaopslag met volledige getrouwheid
+PagePocket legt de complete pagina vast zoals die er te zien was:
 
-- Archiveer academische artikelen en citaten voordat ze verdwijnen
+- HTML-inhoud - de paginastructuur en alle tekst
+- Afbeeldingen - foto's, afbeeldingen en achtergrondafbeeldingen
+- Stylesheets (CSS) - het exacte visuele ontwerp
+- Lettertypen - ingebedde weblettertypen zodat gearchiveerde pagina's correct worden weergegeven
+
+Privé cloudbibliotheek
+Je archieven worden gesynchroniseerd met je privé PagePocket-bibliotheek:
+
+- Gratis abonnement: 50 pagina's per voortschrijdende 30 dagen, 500 MB opslag
+- Pro: $2/maand (jaarlijks gefactureerd à $24/jaar), vrijwel onbeperkt aantal pagina's, 10 GB opslag
+- Je bibliotheek is privé - niets is openbaar tenzij je het deelt
+
+Zoeken in volledige tekst
+Zoek in alles wat je ooit hebt opgeslagen. Vind een pagina terug via elk woord dat erin stond, niet alleen via de titel.
+
+Geneste collecties
+Orden opgeslagen pagina's in geneste collecties met kleuren, zodat grote onderzoeksprojecten gestructureerd en overzichtelijk blijven.
+
+Overzichtelijke leesweergave
+Open elke opgeslagen pagina in een overzichtelijke, goed leesbare weergave. De lezer toont een statische momentopname van de pagina: scripts worden nooit uitgevoerd in gearchiveerde pagina's. Dat is bewust - zo blijft elk archief getrouw aan wat je hebt vastgelegd en veilig om te openen.
+
+Deellinks
+Deel elke opgeslagen pagina met een privélink:
+
+- Optionele vervaldatum op elke link
+- Trek de toegang op elk moment in
+- Weergavetellers laten zien wanneer een link is geopend
+
+Lokale ZIP-export
+Download elk archief als ZIP-bestand om je eigen offlinekopie te bewaren - je gegevens zitten nooit vast.
+
+---
+
+Perfect voor...
+
+Onderzoekers en studenten
+
+- Archiveer wetenschappelijke artikelen en citaten voordat ze verdwijnen
 - Sla onderzoeksmateriaal op voor offline studie
-- Creëer permanente back-ups van referentiemateriaal
+- Maak permanente back-ups van referentiemateriaal
 
-Reizigers & Digitale Nomaden
-
-- Download reisgidsen voor offline toegang
-- Sla kaarten, reisschema's en boekingsbevestigingen op
-- Lees artikelen op vluchten zonder WiFi
-
-Webontwikkelaars & Ontwerpers
-
-- Inspecteer websitestructuren offline
-- Extraheer assets en bronnen voor referentie
-- Archiveer klantwebsites voor portfolio of juridische doeleinden
-
-Journalisten & Content Creators
+Journalisten en contentmakers
 
 - Bewaar bewijs en bronnen permanent
 - Archiveer artikelen voordat ze worden bewerkt of verwijderd
-- Creëer offline onderzoeksbibliotheken
+- Maak offline onderzoeksbibliotheken
 
-Digitale Archivarissen
+Webontwikkelaars en ontwerpers
 
-- Bewaar internetgeschiedenis voordat websites offline gaan
-- Creëer back-ups van belangrijke culturele of historische inhoud
-- Bouw offline kennisrepositories
+- Bekijk websitestructuren offline
+- Haal assets en bronnen eruit als referentie
+- Archiveer klantwebsites voor portfolio- of juridische doeleinden
 
----
+Digitale archivarissen
 
-Bonusfuncties
+- Bewaar de geschiedenis van het internet voordat websites offline gaan
+- Maak back-ups van belangrijke culturele of historische inhoud
+- Bouw offline kennisopslagplaatsen
 
-- Enkele HTML-bestand Export - Perfect voor het delen of e-mailen van volledige pagina's
-- Alleen-tekst Modus - Extraheer schone, leesbare inhoud zonder opmaak
-- Voortgangsregistratie - Real-time statusupdates tijdens downloads
-- Slimme Brondetectie - Vindt en slaat automatisch alle paginaafhankelijkheden op
-- Aanpasbare Filters - Sla je voorkeuren op voor herhaald gebruik
+Reizigers en digitale nomaden
 
----
-
-Hoe Het Werkt
-
-1. Klik op het extensiepictogram op elke webpagina die je wilt opslaan
-2. Kies je opties - Selecteer wat te downloaden (HTML, afbeeldingen, CSS, enz.)
-3. Klik op "Start Download" - Bekijk de voortgang in realtime
-4. Toegang tot je archief - Vind het ZIP-bestand of enkele HTML-bestand in je Downloads-map
-
-Dat is het! Sla je eerste pagina binnen enkele seconden op.
+- Download reisgidsen voor offline toegang
+- Sla kaarten, reisschema's en boekingsbevestigingen op
+- Lees artikelen in het vliegtuig zonder wifi
 
 ---
 
-NB! Sommige websites doen er alles aan om te voorkomen dat iemand hun inhoud downloadt, en daarom kan de gedownloade HTML voor sommige websites verschillen van de originele HTML.
+Zo werkt het
+
+1. Klik op het PagePocket-pictogram op een webpagina die je wilt opslaan
+2. De pagina wordt met volledige getrouwheid opgeslagen in je privé PagePocket-bibliotheek
+3. Orden hem in collecties en vind hem later terug met zoeken in volledige tekst
+4. Open hem in de overzichtelijke leesweergave, exporteer hem als ZIP of deel hem met een link
+
+Installeer PagePocket vanuit de Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Privacy en gegevens
+Wanneer je een pagina opslaat, stuurt de extensie de HTML van die pagina en de bijbehorende assets (afbeeldingen, stylesheets, lettertypen en vergelijkbare bestanden) naar de PagePocket-server, die ze verwerkt om je archief samen te stellen. Assets van dezelfde site worden opgehaald met je cookies voor die site, zodat inhoud waarbij je bent ingelogd kan worden opgenomen. Er wordt niets vastgelegd of geüpload voor pagina's die je niet kiest om op te slaan. Archieven blijven in je privébibliotheek tot je ze verwijdert; tijdelijke ZIP- en sessiegegevens worden van de server verwijderd nadat je download is voltooid. Details: https://pagepocket.app/privacy
+
+---
+
+NB! Sommige websites doen er alles aan om te voorkomen dat iemand hun inhoud downloadt, waardoor de opgeslagen pagina bij sommige websites kan afwijken van het origineel. De leesweergave toont altijd een statische momentopname - scripts worden nooit uitgevoerd in gearchiveerde pagina's.

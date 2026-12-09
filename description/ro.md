@@ -1,103 +1,96 @@
-Nu mai pierdeți niciodată accesul la conținut web important. PagePocket vă permite să salvați copii complete, perfecte la nivel de pixel ale oricărui site web pentru vizualizare offline—fără internet necesar.
+PagePocket este propriul tău Wayback Machine privat. Salvează orice pagină web ca o copie completă, de înaltă fidelitate - HTML, CSS, imagini și fonturi - și păstreaz-o în biblioteca ta privată din cloud, cu căutare și partajare.
 
-Fie că un site web cade, se schimbă sau pur și simplu aveți nevoie de acces offline, această extensie asigură că aveți întotdeauna un arhivă permanentă la îndemână.
-
----
-
-Caracteristici Principale
-Arhivare Completă a Site-urilor Web
-Salvați tot ce face o pagină web să funcționeze:
-
-- Conținut HTML - Structura și textul paginii
-- Imagini - Toate fotografiile, graficele și imaginile de fundal
-- Foi de stil (CSS) - Păstrați designul vizual exact
-- Scripturi (JavaScript) - Mențineți elementele interactive funcționale
-- Documente - Capturați automat PDF-uri, DOC-uri și alte fișiere încorporate
-
-Control Granular al Descărcărilor
-Alegeți exact ce doriți să salvați cu sistemul nostru flexibil de filtre:
-
-- Descărcați doar imagini pentru o galerie foto
-- Salvați doar conținutul text fără dezordine
-- Obțineți resurse CSS/JS pentru referință de dezvoltare
-- Creați arhive ușoare excludând resursele grele
-
-Performanță de Nivel Enterprise
-Construit pentru a gestiona cele mai solicitante sarcini de arhivare:
-
-- Descărcări în Streaming - Procesați site-uri web de mai multe gigaocteți fără probleme de memorie
-- Asamblare Incrementală - Gestionați fișiere HTML uriașe care blochează alte instrumente
-- Logică Inteligentă de Reîncercare - Recuperare automată din întreruperi de rețea
-- Gestionare Coadă - Descărcați eficient mai multe resurse în paralel
-
-Biblioteca Dvs. Privată
-
-- Arhivele dvs. se sincronizează cu biblioteca dvs. privată PagePocket: căutați în tot ce ați salvat și partajați orice pagină cu un link
-
-Cu Adevărat Global
-Complet localizat în 45 de limbi incluzând:
-Engleză, Spaniolă, Franceză, Germană, Japoneză, Chineză, Arabă, Rusă, Portugheză, Italiană, Coreeană, Hindi și 33+ altele.
+Site-urile se schimbă, ajung offline sau dispar. PagePocket se asigură că pagina pe care ai găsit-o este pagina pe care o păstrezi, permanent. Este creat pentru profesioniștii care au nevoie de înregistrări fiabile ale web-ului: cercetători, jurnaliști, dezvoltatori și arhiviști.
 
 ---
 
-Perfect Pentru...
+Funcții principale
 
-Cercetători și Studenți
+Salvarea paginilor cu fidelitate deplină
+PagePocket captează pagina completă exact așa cum a arătat:
 
-- Arhivați lucrări academice și citări înainte să dispară
-- Salvați materiale de cercetare pentru studiu offline
-- Creați copii de siguranță permanente ale materialelor de referință
+- Conținut HTML - structura paginii și tot textul ei
+- Imagini - fotografii, grafice și imagini de fundal
+- Foi de stil (CSS) - designul vizual exact
+- Fonturi - fonturi web încorporate, pentru ca paginile arhivate să se afișeze corect
 
-Călători și Nomazi Digitali
+Bibliotecă privată în cloud
+Arhivele tale se sincronizează cu biblioteca ta privată PagePocket:
 
-- Descărcați ghiduri de călătorie pentru acces offline
-- Salvați hărți, itinerarii și confirmări de rezervare
-- Citiți articole în zboruri fără WiFi
+- Plan gratuit: 50 de pagini la fiecare 30 de zile consecutive, 500 MB de spațiu de stocare
+- Pro: 2 USD/lună (facturat anual, 24 USD/an), practic pagini nelimitate, 10 GB de spațiu de stocare
+- Biblioteca ta este privată - nimic nu este public decât dacă partajezi
 
-Dezvoltatori Web și Designeri
+Căutare în tot textul
+Caută în tot ce ai salvat vreodată. Regăsește o pagină după orice cuvânt pe care îl conținea, nu doar după titlu.
 
-- Inspectați structuri de site-uri web offline
-- Extrageți active și resurse pentru referință
-- Arhivați site-uri web ale clienților pentru portofoliu sau scopuri legale
+Colecții imbricate
+Organizează paginile salvate în colecții imbricate, cu culori, astfel încât proiectele mari de cercetare să rămână structurate și ușor de parcurs.
 
-Jurnaliști și Creatori de Conținut
+Mod de citire curat
+Deschide orice pagină salvată într-o vizualizare curată și lizibilă. Cititorul afișează o imagine statică a paginii: scripturile nu rulează niciodată în paginile arhivate. Este intenționat - menține fiecare arhivă fidelă cu ceea ce ai captat și sigură de deschis.
 
-- Păstrați dovezi și surse permanent
-- Arhivați articole înainte să fie editate sau eliminate
-- Creați biblioteci de cercetare offline
+Linkuri de partajare
+Partajează orice pagină salvată printr-un link privat:
 
-Arhiviști Digitali
+- Dată de expirare opțională pentru fiecare link
+- Revocă accesul oricând
+- Numărul de vizualizări îți arată când a fost deschis un link
 
-- Păstrați istoria internetului înainte ca site-urile web să devină offline
-- Creați copii de siguranță ale conținutului cultural sau istoric important
-- Construiți depozite de cunoștințe offline
-
----
-
-Caracteristici Bonus
-
-- Export Fișier HTML Unic - Perfect pentru partajare sau trimitere prin email a paginilor complete
-- Mod Doar Text - Extrageți conținut curat, lizibil fără formatare
-- Urmărire Progres - Actualizări de stare în timp real în timpul descărcărilor
-- Detecție Inteligentă a Resurselor - Găsește și salvează automat toate dependențele paginii
-- Filtre Personalizabile - Salvați preferințele pentru utilizare repetată
+Export ZIP local
+Descarcă orice arhivă ca fișier ZIP pentru a-ți păstra propria copie offline - datele tale nu sunt niciodată blocate.
 
 ---
 
-Cum Funcționează
+Perfect pentru...
 
-1. Faceți clic pe pictograma extensiei pe orice pagină web pe care doriți să o salvați
-2. Alegeți opțiunile - Selectați ce să descărcați (HTML, imagini, CSS etc.)
-3. Faceți clic pe "Începe Descărcarea" - Urmăriți progresul în timp real
-4. Accesați arhiva - Găsiți fișierul ZIP sau fișierul HTML unic în folderul Descărcări
+Cercetători și studenți
 
-Asta e tot! Salvați prima pagină în câteva secunde.
+- Arhivează lucrări academice și citări înainte să dispară
+- Salvează materiale de cercetare pentru studiu offline
+- Creează copii de rezervă permanente ale materialelor de referință
+
+Jurnaliști și creatori de conținut
+
+- Păstrează permanent dovezile și sursele
+- Arhivează articolele înainte să fie editate sau eliminate
+- Creează biblioteci de cercetare offline
+
+Dezvoltatori și designeri web
+
+- Inspectează offline structura site-urilor
+- Extrage resurse și fișiere pentru referință
+- Arhivează site-urile clienților pentru portofoliu sau în scopuri juridice
+
+Arhiviști digitali
+
+- Păstrează istoria internetului înainte ca site-urile să ajungă offline
+- Creează copii de rezervă ale conținutului cultural sau istoric important
+- Construiește depozite de cunoștințe offline
+
+Călători și nomazi digitali
+
+- Descarcă ghiduri de călătorie pentru acces offline
+- Salvează hărți, itinerarii și confirmări de rezervare
+- Citește articole în zbor, fără Wi-Fi
 
 ---
 
-NOTĂ! Unele site-uri web depun eforturi mari pentru a împiedica pe oricine să descarce conținutul lor și, prin urmare, pentru unele site-uri web, HTML-ul descărcat poate diferi de HTML-ul original.
+Cum funcționează
+
+1. Dă clic pe pictograma PagePocket pe orice pagină web pe care vrei s-o salvezi
+2. Pagina este salvată cu fidelitate deplină în biblioteca ta privată PagePocket
+3. Organizeaz-o în colecții și regăsește-o mai târziu cu căutarea în tot textul
+4. Deschide-o în modul de citire curat, exportă-o ca ZIP sau partajeaz-o printr-un link
+
+Instalează PagePocket din Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Confidențialitate și date
+Când salvezi o pagină, extensia trimite HTML-ul acelei pagini și resursele ei (imagini, foi de stil, fonturi și fișiere similare) către serverul PagePocket, care le procesează pentru a-ți construi arhiva. Resursele de pe același site sunt preluate cu cookie-urile tale pentru acel site, astfel încât pot fi incluse și conținuturi la care ești autentificat. Nimic nu este captat sau încărcat pentru paginile pe care nu alegi să le salvezi. Arhivele sunt păstrate în biblioteca ta privată până când le ștergi; datele temporare ZIP și de sesiune sunt eliminate de pe server după finalizarea descărcării. Detalii: https://pagepocket.app/privacy
+
+---
+
+Atenție! Unele site-uri depun eforturi mari pentru a împiedica pe oricine să le descarce conținutul și, de aceea, pentru unele site-uri pagina salvată poate diferi de original. Modul de citire afișează întotdeauna o imagine statică - scripturile nu rulează niciodată în paginile arhivate.

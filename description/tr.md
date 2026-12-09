@@ -1,31 +1,96 @@
-PagePocket, önemli web içeriğine erişiminizi asla kaybetmemenizi sağlar. Herhangi bir web sitesinin tam, piksel mükemmel kopyalarını çevrimdışı görüntüleme için kaydedin—internet gerekmez.
+PagePocket, size özel Wayback Machine'dir. Herhangi bir web sayfasını eksiksiz, yüksek doğrulukta bir kopya olarak - HTML, CSS, görseller ve yazı tipleriyle - kaydedin; kendi özel bulut kütüphanenizde saklayın, içinde arama yapın ve paylaşın.
+
+Web siteleri değişir, çevrimdışı kalır ya da tamamen kaybolur. PagePocket, bulduğunuz sayfanın kalıcı olarak sizde kalan sayfa olmasını sağlar. Web'in güvenilir kayıtlarına ihtiyaç duyan profesyoneller için tasarlandı: araştırmacılar, gazeteciler, geliştiriciler ve arşivciler.
 
 ---
 
-Ana Özellikler
+Temel Özellikler
 
-- Tam Web Sitesi Arşivleme - HTML, resimler, CSS, JavaScript ve belgeleri kaydedin
-- Ayrıntılı İndirme Kontrolü - Esnek filtre sistemiyle tam olarak ne kaydetmek istediğinizi seçin
-- Kurumsal Düzey Performans - Akış indirmeleri, artımlı montaj ve akıllı yeniden deneme mantığı
-- Kitaplığınız - Arşivleriniz özel PagePocket kitaplığınıza eşitlenir: kaydettiğiniz her şeyde arama yapın ve bir bağlantıyla paylaşın
-- Gerçekten Küresel - 45 dilde tam yerelleştirme
-  Mükemmel Kullanım Alanları
+Tam Doğrulukla Sayfa Kaydetme
+PagePocket, sayfayı göründüğü haliyle eksiksiz olarak yakalar:
 
-- Araştırmacılar ve Öğrenciler
-- Gezginler ve Dijital Göçebeler
-- Web Geliştiricileri ve Tasarımcılar
-- Gazeteciler ve İçerik Oluşturucular
-- Dijital Arşivciler
-  Nasıl Çalışır
+- HTML içeriği - sayfa yapısı ve tüm metni
+- Görseller - fotoğraflar, grafikler ve arka plan görselleri
+- Stil sayfaları (CSS) - birebir görsel tasarım
+- Yazı tipleri - arşivlenen sayfaların doğru görüntülenmesi için gömülü web yazı tipleri
 
-1. Kaydetmek istediğiniz herhangi bir web sayfasında uzantı simgesine tıklayın
-2. Seçeneklerinizi seçin - Ne indireceğinizi seçin
-3. "İndirmeyi Başlat"a tıklayın - İlerlemeyi gerçek zamanlı izleyin
-4. Arşivinize erişin - ZIP dosyasını veya tek HTML dosyasını İndirilenler klasörünüzde bulun
+Özel Bulut Kütüphanesi
+Arşivleriniz özel PagePocket kütüphanenizle senkronize edilir:
 
-NOT! Bazı web siteleri, içeriklerinin indirilmesini önlemek için büyük çaba gösterir ve bu nedenle bazı web siteleri için indirilen HTML, orijinal HTML'den farklı olabilir.
+- Ücretsiz plan: kayan 30 günde 50 sayfa, 500 MB depolama
+- Pro: aylık 2 $ (yıllık 24 $ olarak faturalandırılır), fiilen sınırsız sayfa, 10 GB depolama
+- Kütüphaneniz özeldir - siz paylaşmadıkça hiçbir şey herkese açık olmaz
+
+Tam Metin Arama
+Şimdiye kadar kaydettiğiniz her şeyin içinde arayın. Bir sayfayı yalnızca başlığıyla değil, içerdiği herhangi bir kelimeyle yeniden bulun.
+
+İç İçe Koleksiyonlar
+Kaydedilen sayfaları renkli, iç içe koleksiyonlar halinde düzenleyin; böylece büyük araştırma projeleri düzenli ve göz atması kolay kalır.
+
+Temiz Okuyucu Görünümü
+Kaydedilen herhangi bir sayfayı temiz ve okunaklı bir görünümde açın. Okuyucu, sayfanın statik bir anlık görüntüsünü gösterir: arşivlenmiş sayfalarda komut dosyaları asla çalışmaz. Bu bilinçli bir tercihtir - her arşivin yakaladığınıza sadık kalmasını ve güvenle açılabilmesini sağlar.
+
+Paylaşım Bağlantıları
+Kaydedilen herhangi bir sayfayı özel bir bağlantıyla paylaşın:
+
+- Her bağlantı için isteğe bağlı son kullanma tarihi
+- Erişimi istediğiniz zaman iptal edin
+- Görüntülenme sayıları, bir bağlantının ne zaman açıldığını gösterir
+
+Yerel ZIP Dışa Aktarma
+Herhangi bir arşivi kendi çevrimdışı kopyanız olarak ZIP dosyası halinde indirin - verileriniz asla kilitli kalmaz.
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Şunlar İçin Mükemmel...
+
+Araştırmacılar ve Öğrenciler
+
+- Akademik makaleleri ve kaynakçaları kaybolmadan önce arşivleyin
+- Araştırma materyallerini çevrimdışı çalışmak için kaydedin
+- Referans materyallerinin kalıcı yedeklerini oluşturun
+
+Gazeteciler ve İçerik Üreticileri
+
+- Kanıtları ve kaynakları kalıcı olarak koruyun
+- Makaleleri düzenlenmeden veya kaldırılmadan önce arşivleyin
+- Çevrimdışı araştırma kütüphaneleri oluşturun
+
+Web Geliştiricileri ve Tasarımcılar
+
+- Web sitesi yapılarını çevrimdışı inceleyin
+- Referans için varlıkları ve kaynakları ayıklayın
+- Portföy veya hukuki amaçlarla müşteri web sitelerini arşivleyin
+
+Dijital Arşivciler
+
+- İnternet tarihini web siteleri kapanmadan önce koruyun
+- Önemli kültürel veya tarihi içeriğin yedeklerini oluşturun
+- Çevrimdışı bilgi depoları kurun
+
+Gezginler ve Dijital Göçebeler
+
+- Seyahat rehberlerini çevrimdışı erişim için indirin
+- Haritaları, seyahat programlarını ve rezervasyon onaylarını kaydedin
+- Uçuşlarda WiFi olmadan makale okuyun
+
+---
+
+Nasıl Çalışır
+
+1. Kaydetmek istediğiniz web sayfasında PagePocket simgesine tıklayın
+2. Sayfa, özel PagePocket kütüphanenize tam doğrulukla kaydedilir
+3. Koleksiyonlara düzenleyin ve daha sonra tam metin aramayla yeniden bulun
+4. Temiz okuyucu görünümünde açın, ZIP olarak dışa aktarın veya bağlantıyla paylaşın
+
+PagePocket'ı Chrome Web Mağazası'ndan yükleyin:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
+
+---
+
+Gizlilik ve veriler
+Bir sayfayı kaydettiğinizde eklenti, o sayfanın HTML'ini ve varlıklarını (görseller, stil sayfaları, yazı tipleri ve benzeri dosyalar) arşivinizi oluşturmak üzere işleyen PagePocket sunucusuna gönderir. Aynı siteden gelen varlıklar o siteye ait çerezlerinizle alınır; bu nedenle oturum açtığınız içerik de dahil edilebilir. Kaydetmeyi seçmediğiniz sayfalar için hiçbir şey yakalanmaz veya yüklenmez. Arşivler, siz silene kadar özel kütüphanenizde tutulur; geçici ZIP ve oturum verileri indirmeniz tamamlandıktan sonra sunucudan kaldırılır. Ayrıntılar: https://pagepocket.app/privacy
+
+---
+
+Not: Bazı web siteleri içeriklerinin indirilmesini engellemek için büyük çaba harcar; bu nedenle bazı sitelerde kaydedilen sayfa orijinalinden farklı olabilir. Okuyucu görünümü her zaman statik bir anlık görüntü gösterir - arşivlenmiş sayfalarda komut dosyaları asla çalışmaz.

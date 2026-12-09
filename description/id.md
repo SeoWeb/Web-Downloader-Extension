@@ -1,42 +1,44 @@
-Jangan pernah kehilangan akses ke konten web penting lagi. PagePocket memungkinkan Anda menyimpan salinan lengkap dan sempurna dari situs web mana pun untuk dilihat secara offline—tidak perlu internet.
+PagePocket adalah Wayback Machine pribadi Anda. Simpan halaman web mana pun sebagai salinan lengkap berkualitas tinggi - HTML, CSS, gambar, dan font - lalu simpan di perpustakaan cloud pribadi Anda, yang dapat dicari dan dibagikan.
 
-Baik situs web down, berubah, atau Anda hanya memerlukan akses offline, ekstensi ini memastikan Anda selalu memiliki arsip permanen di ujung jari Anda.
+Situs web berubah, offline, atau menghilang. PagePocket memastikan halaman yang Anda temukan adalah halaman yang Anda simpan, secara permanen. Dibuat untuk para profesional yang membutuhkan catatan web yang andal: peneliti, jurnalis, pengembang, dan arsiparis.
 
 ---
 
 Fitur Utama
-Pengarsipan Situs Web Lengkap
-Simpan semua yang membuat halaman web berfungsi:
 
-- Konten HTML - Struktur dan teks halaman
-- Gambar - Semua foto, grafik, dan gambar latar belakang
-- Stylesheet (CSS) - Pertahankan desain visual yang tepat
-- Skrip (JavaScript) - Jaga elemen interaktif tetap fungsional
-- Dokumen - Tangkap otomatis PDF, DOC, dan file tertanam lainnya
+Penyimpanan Halaman dengan Fidelitas Penuh
+PagePocket menangkap seluruh halaman persis seperti tampilannya:
 
-Kontrol Unduhan Terperinci
-Pilih persis apa yang ingin Anda simpan dengan sistem filter fleksibel kami:
+- Konten HTML - struktur halaman dan seluruh teksnya
+- Gambar - foto, grafik, dan gambar latar
+- Stylesheet (CSS) - desain visual yang persis sama
+- Font - webfont tertanam agar halaman arsip tampil dengan benar
 
-- Unduh hanya gambar untuk galeri foto
-- Simpan hanya konten teks tanpa kekacauan
-- Dapatkan aset CSS/JS untuk referensi pengembangan
-- Buat arsip ringan dengan mengecualikan sumber daya berat
+Perpustakaan Cloud Pribadi
+Arsip Anda disinkronkan ke perpustakaan PagePocket pribadi Anda:
 
-Performa Tingkat Perusahaan
-Dibangun untuk menangani tugas pengarsipan yang paling menuntut:
+- Paket Gratis: 50 halaman per 30 hari bergulir, penyimpanan 500 MB
+- Pro: $2/bulan (ditagih tahunan sebesar $24/tahun), halaman praktis tanpa batas, penyimpanan 10 GB
+- Perpustakaan Anda bersifat pribadi - tidak ada yang publik kecuali Anda membagikannya
 
-- Unduhan Streaming - Proses situs web multi-gigabyte tanpa masalah memori
-- Perakitan Inkremental - Tangani file HTML besar yang membuat alat lain crash
-- Logika Coba Ulang Cerdas - Pemulihan otomatis dari gangguan jaringan
-- Manajemen Antrian - Unduh beberapa sumber daya secara efisien secara paralel
+Pencarian Teks Lengkap
+Cari di semua yang pernah Anda simpan. Temukan kembali halaman dari kata apa pun yang ada di dalamnya, bukan hanya dari judulnya.
 
-Perpustakaan Pribadi Anda
+Koleksi Bertingkat
+Atur halaman tersimpan ke dalam koleksi bertingkat dengan warna, agar proyek riset besar tetap terstruktur dan mudah dijelajahi.
 
-- Arsip Anda tersinkronisasi ke perpustakaan pribadi PagePocket Anda: telusuri semua yang telah Anda simpan dan bagikan halaman mana pun dengan tautan
+Tampilan Pembaca yang Bersih
+Buka halaman tersimpan mana pun dalam tampilan yang bersih dan mudah dibaca. Pembaca menampilkan cuplikan statis dari halaman: skrip tidak pernah berjalan di dalam halaman arsip. Ini disengaja - agar setiap arsip tetap setia pada yang Anda tangkap dan aman dibuka.
 
-Benar-Benar Global
-Sepenuhnya dilokalkan dalam 45 bahasa termasuk:
-Inggris, Spanyol, Prancis, Jerman, Jepang, Cina, Arab, Rusia, Portugis, Italia, Korea, Hindi, dan 33+ lainnya.
+Tautan Berbagi
+Bagikan halaman tersimpan mana pun dengan tautan pribadi:
+
+- Tanggal kedaluwarsa opsional untuk setiap tautan
+- Cabut akses kapan saja
+- Jumlah tayangan menunjukkan kapan tautan dibuka
+
+Ekspor ZIP Lokal
+Unduh arsip mana pun sebagai file ZIP untuk menyimpan salinan offline Anda sendiri - data Anda tidak pernah terkunci.
 
 ---
 
@@ -44,60 +46,51 @@ Sempurna Untuk...
 
 Peneliti & Mahasiswa
 
-- Arsipkan makalah akademis dan kutipan sebelum hilang
-- Simpan materi penelitian untuk studi offline
+- Arsipkan makalah akademik dan kutipan sebelum menghilang
+- Simpan materi riset untuk belajar secara offline
 - Buat cadangan permanen materi referensi
 
-Pelancong & Nomad Digital
+Jurnalis & Kreator Konten
 
-- Unduh panduan perjalanan untuk akses offline
-- Simpan peta, rencana perjalanan, dan konfirmasi pemesanan
-- Baca artikel di penerbangan tanpa WiFi
+- Lestarikan bukti dan sumber secara permanen
+- Arsipkan artikel sebelum diedit atau dihapus
+- Buat perpustakaan riset offline
 
 Pengembang Web & Desainer
 
 - Periksa struktur situs web secara offline
-- Ekstrak aset dan sumber daya untuk referensi
-- Arsipkan situs web klien untuk portofolio atau tujuan hukum
-
-Jurnalis & Pembuat Konten
-
-- Simpan bukti dan sumber secara permanen
-- Arsipkan artikel sebelum diedit atau dihapus
-- Buat perpustakaan penelitian offline
+- Ekstrak aset dan sumber daya sebagai referensi
+- Arsipkan situs web klien untuk portofolio atau keperluan hukum
 
 Arsiparis Digital
 
-- Simpan sejarah internet sebelum situs web offline
-- Buat cadangan konten budaya atau sejarah penting
+- Lestarikan sejarah internet sebelum situs web offline
+- Buat cadangan konten budaya atau sejarah yang penting
 - Bangun repositori pengetahuan offline
 
----
+Pelancong & Nomaden Digital
 
-Fitur Bonus
-
-- Ekspor File HTML Tunggal - Sempurna untuk berbagi atau mengirim email halaman lengkap
-- Mode Teks Saja - Ekstrak konten bersih dan mudah dibaca tanpa pemformatan
-- Pelacakan Kemajuan - Pembaruan status real-time selama unduhan
-- Deteksi Sumber Daya Cerdas - Secara otomatis menemukan dan menyimpan semua dependensi halaman
-- Filter yang Dapat Disesuaikan - Simpan preferensi Anda untuk penggunaan berulang
+- Unduh panduan wisata untuk akses offline
+- Simpan peta, itinerari, dan konfirmasi pemesanan
+- Baca artikel di pesawat tanpa WiFi
 
 ---
 
 Cara Kerjanya
 
-1. Klik ikon ekstensi di halaman web mana pun yang ingin Anda simpan
-2. Pilih opsi Anda - Pilih apa yang akan diunduh (HTML, gambar, CSS, dll.)
-3. Klik "Mulai Unduh" - Tonton kemajuan secara real-time
-4. Akses arsip Anda - Temukan file ZIP atau file HTML tunggal di folder Unduhan Anda
+1. Klik ikon PagePocket di halaman web mana pun yang ingin Anda simpan
+2. Halaman disimpan dengan fidelitas penuh ke perpustakaan PagePocket pribadi Anda
+3. Atur ke dalam koleksi dan temukan kembali nanti dengan pencarian teks lengkap
+4. Buka di tampilan pembaca yang bersih, ekspor sebagai ZIP, atau bagikan dengan tautan
 
-Itu saja! Simpan halaman pertama Anda dalam hitungan detik.
-
----
-
-CATATAN! Beberapa situs web berusaha keras untuk mencegah siapa pun mengunduh konten mereka, dan oleh karena itu untuk beberapa situs web, HTML yang diunduh mungkin berbeda dari HTML asli.
+Instal PagePocket dari Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Privasi dan data
+Saat Anda menyimpan halaman, ekstensi mengirim HTML halaman tersebut beserta asetnya (gambar, stylesheet, font, dan file serupa) ke server PagePocket, yang memprosesnya untuk menyusun arsip Anda. Aset dari situs yang sama diambil dengan cookie Anda untuk situs tersebut, sehingga konten yang Anda akses setelah masuk dapat disertakan. Tidak ada yang ditangkap atau diunggah untuk halaman yang tidak Anda pilih untuk disimpan. Arsip disimpan di perpustakaan pribadi Anda sampai Anda menghapusnya; data ZIP dan sesi sementara dihapus dari server setelah unduhan Anda selesai. Detail: https://pagepocket.app/privacy
+
+---
+
+NB! Beberapa situs web berusaha keras mencegah siapa pun mengunduh kontennya, sehingga pada beberapa situs halaman yang disimpan bisa berbeda dari aslinya. Tampilan pembaca selalu menampilkan cuplikan statis - skrip tidak pernah berjalan di dalam halaman arsip.

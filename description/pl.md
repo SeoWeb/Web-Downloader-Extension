@@ -1,103 +1,96 @@
-Nigdy więcej nie trać dostępu do ważnych treści internetowych. PagePocket pozwala zapisywać kompletne, idealne kopie dowolnej strony internetowej do przeglądania offline—bez potrzeby internetu.
+PagePocket to Twoja prywatna Wayback Machine. Zapisz dowolną stronę internetową jako kompletną kopię o wysokiej wierności - HTML, CSS, obrazy i czcionki - i przechowuj ją w prywatnej bibliotece w chmurze, z możliwością wyszukiwania i udostępniania.
 
-Niezależnie od tego, czy strona internetowa przestanie działać, zmieni się, czy po prostu potrzebujesz dostępu offline, to rozszerzenie gwarantuje, że zawsze będziesz mieć stałe archiwum pod ręką.
-
----
-
-Kluczowe Funkcje
-Kompletne Archiwizowanie Stron Internetowych
-Zapisz wszystko, co sprawia, że strona internetowa działa:
-
-- Zawartość HTML - Struktura i tekst strony
-- Obrazy - Wszystkie zdjęcia, grafiki i obrazy tła
-- Arkusze stylów (CSS) - Zachowaj dokładny wygląd wizualny
-- Skrypty (JavaScript) - Utrzymuj elementy interaktywne w działaniu
-- Dokumenty - Automatycznie przechwytuj pliki PDF, DOC i inne osadzone pliki
-
-Szczegółowa Kontrola Pobierania
-Wybierz dokładnie to, co chcesz zapisać dzięki naszemu elastycznemu systemowi filtrów:
-
-- Pobieraj tylko obrazy do galerii zdjęć
-- Zapisuj tylko treść tekstową bez bałaganu
-- Pobieraj zasoby CSS/JS do celów deweloperskich
-- Twórz lekkie archiwa, wykluczając ciężkie zasoby
-
-Wydajność Klasy Korporacyjnej
-Zbudowane do obsługi najbardziej wymagających zadań archiwizacji:
-
-- Pobieranie Strumieniowe - Przetwarzaj strony internetowe o rozmiarze wielu gigabajtów bez problemów z pamięcią
-- Montaż Przyrostowy - Obsługuj ogromne pliki HTML, które powodują awarię innych narzędzi
-- Inteligentna Logika Ponownych Prób - Automatyczne odzyskiwanie po przerwach w sieci
-- Zarządzanie Kolejką - Efektywnie pobieraj wiele zasobów równolegle
-
-Twoja Prywatna Biblioteka
-
-- Twoje archiwa synchronizują się z Twoją prywatną biblioteką PagePocket: przeszukujesz całą zapisaną treść i udostępniasz każdą stronę linkiem
-
-Naprawdę Globalny
-Całkowicie zlokalizowany w 45 językach w tym:
-Angielski, Hiszpański, Francuski, Niemiecki, Japoński, Chiński, Arabski, Rosyjski, Portugalski, Włoski, Koreański, Hindi i 33+ więcej.
+Strony internetowe zmieniają się, przestają działać lub znikają. PagePocket sprawia, że strona, którą znalazłeś, jest tą, którą zachowujesz - na stałe. Narzędzie powstało dla profesjonalistów potrzebujących wiarygodnych zapisów internetu: badaczy, dziennikarzy, programistów i archiwistów.
 
 ---
 
-Idealny Dla...
+Najważniejsze funkcje
 
-Badaczy i Studentów
+Zapis stron z pełną wiernością
+PagePocket przechwytuje całą stronę dokładnie tak, jak wyglądała:
 
-- Archiwizuj artykuły naukowe i cytaty zanim znikną
+- Treść HTML - struktura strony i cały jej tekst
+- Obrazy - zdjęcia, grafiki i obrazy tła
+- Arkusze stylów (CSS) - dokładny wygląd wizualny
+- Czcionki - osadzone czcionki internetowe, dzięki którym zarchiwizowane strony wyświetlają się poprawnie
+
+Prywatna biblioteka w chmurze
+Twoje archiwa synchronizują się z prywatną biblioteką PagePocket:
+
+- Plan bezpłatny: 50 stron na kroczące 30 dni, 500 MB miejsca
+- Pro: 2 USD/miesiąc (rozliczane rocznie, 24 USD/rok), praktycznie nieograniczona liczba stron, 10 GB miejsca
+- Twoja biblioteka jest prywatna - nic nie jest publiczne, dopóki tego nie udostępnisz
+
+Wyszukiwanie pełnotekstowe
+Przeszukuj wszystko, co kiedykolwiek zapisałeś. Odnajdź stronę po dowolnym słowie, które zawierała, nie tylko po tytule.
+
+Zagnieżdżone kolekcje
+Porządkuj zapisane strony w zagnieżdżonych kolekcjach z kolorami, aby duże projekty badawcze pozostawały uporządkowane i łatwe do przeglądania.
+
+Czytelny widok czytnika
+Otwórz dowolną zapisaną stronę w czystym, czytelnym widoku. Czytnik pokazuje statyczną migawkę strony: skrypty nigdy nie są uruchamiane wewnątrz zarchiwizowanych stron. To celowe - dzięki temu każde archiwum pozostaje wierne temu, co przechwyciłeś, i bezpieczne do otwarcia.
+
+Linki do udostępniania
+Udostępnij dowolną zapisaną stronę prywatnym linkiem:
+
+- Opcjonalna data wygaśnięcia każdego linku
+- Odwołaj dostęp w dowolnym momencie
+- Liczniki wyświetleń pokazują, kiedy link został otwarty
+
+Lokalny eksport do ZIP
+Pobierz dowolne archiwum jako plik ZIP, aby mieć własną kopię offline - Twoje dane nigdy nie są uwięzione.
+
+---
+
+Idealne dla...
+
+Badaczy i studentów
+
+- Archiwizuj prace naukowe i cytowania, zanim znikną
 - Zapisuj materiały badawcze do nauki offline
-- Twórz stałe kopie zapasowe materiałów referencyjnych
+- Twórz trwałe kopie zapasowe materiałów źródłowych
 
-Podróżników i Cyfrowych Nomadów
+Dziennikarzy i twórców treści
 
-- Pobieraj przewodniki turystyczne do dostępu offline
-- Zapisuj mapy, plany podróży i potwierdzenia rezerwacji
-- Czytaj artykuły w samolotach bez WiFi
-
-Programistów i Projektantów Stron Internetowych
-
-- Sprawdzaj struktury stron internetowych offline
-- Wyodrębniaj zasoby i aktywa do celów referencyjnych
-- Archiwizuj strony klientów do portfolio lub celów prawnych
-
-Dziennikarzy i Twórców Treści
-
-- Zachowuj dowody i źródła na stałe
-- Archiwizuj artykuły zanim zostaną edytowane lub usunięte
+- Zachowaj dowody i źródła na stałe
+- Archiwizuj artykuły, zanim zostaną edytowane lub usunięte
 - Twórz biblioteki badawcze offline
 
-Cyfrowych Archiwistów
+Programistów i projektantów
 
-- Zachowuj historię internetu zanim strony internetowe zejdą offline
+- Analizuj struktury stron offline
+- Wyodrębniaj zasoby i materiały jako punkt odniesienia
+- Archiwizuj strony klientów do portfolio lub celów prawnych
+
+Archiwistów cyfrowych
+
+- Zachowaj historię internetu, zanim strony znikną z sieci
 - Twórz kopie zapasowe ważnych treści kulturowych lub historycznych
-- Buduj repozytoria wiedzy offline
+- Buduj offline'owe repozytoria wiedzy
+
+Podróżników i cyfrowych nomadów
+
+- Pobieraj przewodniki turystyczne do użycia offline
+- Zapisuj mapy, plany podróży i potwierdzenia rezerwacji
+- Czytaj artykuły w samolocie bez WiFi
 
 ---
 
-Dodatkowe Funkcje
+Jak to działa
 
-- Eksport Pojedynczego Pliku HTML - Idealny do udostępniania lub wysyłania kompletnych stron e-mailem
-- Tryb Tylko Tekst - Wyodrębnij czystą, czytelną treść bez formatowania
-- Śledzenie Postępu - Aktualizacje statusu w czasie rzeczywistym podczas pobierania
-- Inteligentne Wykrywanie Zasobów - Automatycznie znajduje i zapisuje wszystkie zależności strony
-- Konfigurowalne Filtry - Zapisuj swoje preferencje do wielokrotnego użytku
+1. Kliknij ikonę PagePocket na stronie, którą chcesz zapisać
+2. Strona zostaje zapisana z pełną wiernością w Twojej prywatnej bibliotece PagePocket
+3. Uporządkuj ją w kolekcjach i odnajdź później dzięki wyszukiwaniu pełnotekstowemu
+4. Otwórz ją w czytelnym widoku czytnika, wyeksportuj jako ZIP lub udostępnij linkiem
 
----
-
-Jak To Działa
-
-1. Kliknij ikonę rozszerzenia na dowolnej stronie internetowej, którą chcesz zapisać
-2. Wybierz swoje opcje - Wybierz co pobrać (HTML, obrazy, CSS itp.)
-3. Kliknij "Rozpocznij Pobieranie" - Obserwuj postęp w czasie rzeczywistym
-4. Uzyskaj dostęp do swojego archiwum - Znajdź plik ZIP lub pojedynczy plik HTML w folderze Pobrane
-
-To wszystko! Zapisz pierwszą stronę w kilka sekund.
+Zainstaluj PagePocket ze sklepu Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-UWAGA! Niektóre strony internetowe dokładają wszelkich starań, aby uniemożliwić komukolwiek pobieranie ich treści, dlatego dla niektórych stron internetowych pobrany HTML może różnić się od oryginalnego HTML.
+Prywatność i dane
+Gdy zapisujesz stronę, rozszerzenie wysyła kod HTML tej strony oraz jej zasoby (obrazy, arkusze stylów, czcionki i podobne pliki) na serwer PagePocket, który przetwarza je, aby złożyć Twoje archiwum. Zasoby z tej samej witryny są pobierane z użyciem Twoich plików cookie dla tej witryny, więc można uwzględnić treści, do których jesteś zalogowany. Nic nie jest przechwytywane ani przesyłane dla stron, których nie zdecydujesz się zapisać. Archiwa są przechowywane w Twojej prywatnej bibliotece, dopóki ich nie usuniesz; tymczasowe dane ZIP i sesji są usuwane z serwera po zakończeniu pobierania. Szczegóły: https://pagepocket.app/privacy
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Uwaga! Niektóre strony internetowe robią wiele, by uniemożliwić pobieranie ich treści, dlatego w przypadku niektórych witryn zapisana strona może różnić się od oryginału. Widok czytnika zawsze pokazuje statyczną migawkę - skrypty nigdy nie są uruchamiane wewnątrz zarchiwizowanych stron.

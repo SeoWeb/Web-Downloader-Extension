@@ -1,103 +1,96 @@
-Verlieren Sie nie wieder den Zugriff auf wichtige Webinhalte. PagePocket ermöglicht es Ihnen, vollständige, pixelgenaue Kopien jeder Website für die Offline-Ansicht zu speichern – kein Internet erforderlich.
+PagePocket ist Ihre private Wayback Machine. Speichern Sie jede Webseite als vollständige, originalgetreue Kopie - HTML, CSS, Bilder und Schriftarten - und bewahren Sie sie in Ihrer eigenen privaten Cloud-Bibliothek auf, durchsuchbar und teilbar.
 
-Ob eine Website ausfällt, sich ändert oder Sie einfach Offline-Zugriff benötigen, diese Erweiterung stellt sicher, dass Sie immer ein permanentes Archiv zur Hand haben.
-
----
-
-Hauptmerkmale
-Vollständige Website-Archivierung
-Speichern Sie alles, was eine Webseite funktionieren lässt:
-
-- HTML-Inhalt - Die Seitenstruktur und der Text
-- Bilder - Alle Fotos, Grafiken und Hintergrundbilder
-- Stylesheets (CSS) - Bewahren Sie das exakte visuelle Design
-- Skripte (JavaScript) - Halten Sie interaktive Elemente funktionsfähig
-- Dokumente - Erfassen Sie automatisch PDFs, DOCs und andere eingebettete Dateien
-
-Granulare Download-Kontrolle
-Wählen Sie genau aus, was Sie speichern möchten, mit unserem flexiblen Filtersystem:
-
-- Laden Sie nur Bilder für eine Fotogalerie herunter
-- Speichern Sie nur den Textinhalt ohne Unordnung
-- Holen Sie sich CSS/JS-Assets als Entwicklungsreferenz
-- Erstellen Sie leichte Archive durch Ausschluss schwerer Ressourcen
-
-Unternehmensklasse-Leistung
-Entwickelt, um die anspruchsvollsten Archivierungsaufgaben zu bewältigen:
-
-- Streaming-Downloads - Verarbeiten Sie mehrgigabyte-große Websites ohne Speicherprobleme
-- Inkrementelle Montage - Handhaben Sie riesige HTML-Dateien, die andere Tools zum Absturz bringen
-- Intelligente Wiederholungslogik - Automatische Wiederherstellung nach Netzwerkunterbrechungen
-- Warteschlangenverwaltung - Laden Sie mehrere Ressourcen effizient parallel herunter
-
-Ihre Private Bibliothek
-
-- Ihre Archive werden mit Ihrer privaten PagePocket-Bibliothek synchronisiert – durchsuchbar über alles, was Sie gespeichert haben, und per Link teilbar
-
-Wirklich Global
-Vollständig lokalisiert in 45 Sprachen einschließlich:
-Englisch, Spanisch, Französisch, Deutsch, Japanisch, Chinesisch, Arabisch, Russisch, Portugiesisch, Italienisch, Koreanisch, Hindi und 33+ weitere.
+Webseiten ändern sich, gehen offline oder verschwinden. PagePocket sorgt dafür, dass die Seite, die Sie gefunden haben, genau die Seite ist, die Sie behalten - dauerhaft. Es wurde für Profis entwickelt, die verlässliche Aufzeichnungen des Webs brauchen: Forschende, Journalisten, Entwickler und Archivare.
 
 ---
 
-Perfekt Für...
+Hauptfunktionen
 
-Forscher & Studenten
+Originalgetreues Speichern von Seiten
+PagePocket erfasst die komplette Seite so, wie sie aussah:
 
-- Archivieren Sie akademische Arbeiten und Zitate, bevor sie verschwinden
-- Speichern Sie Forschungsmaterialien für Offline-Studium
-- Erstellen Sie permanente Backups von Referenzmaterialien
+- HTML-Inhalt - die Seitenstruktur und der gesamte Text
+- Bilder - Fotos, Grafiken und Hintergrundbilder
+- Stylesheets (CSS) - das exakte visuelle Design
+- Schriftarten - eingebettete Webfonts, damit archivierte Seiten korrekt dargestellt werden
 
-Reisende & Digitale Nomaden
+Private Cloud-Bibliothek
+Ihre Archive werden mit Ihrer privaten PagePocket-Bibliothek synchronisiert:
 
-- Laden Sie Reiseführer für Offline-Zugriff herunter
-- Speichern Sie Karten, Reisepläne und Buchungsbestätigungen
-- Lesen Sie Artikel auf Flügen ohne WLAN
+- Kostenloser Tarif: 50 Seiten pro gleitenden 30 Tagen, 500 MB Speicherplatz
+- Pro: 2 $/Monat (jährliche Abrechnung mit 24 $/Jahr), praktisch unbegrenzt viele Seiten, 10 GB Speicherplatz
+- Ihre Bibliothek ist privat - nichts ist öffentlich, solange Sie es nicht teilen
 
-Webentwickler & Designer
+Volltextsuche
+Durchsuchen Sie alles, was Sie je gespeichert haben. Finden Sie eine Seite über jedes Wort, das sie enthielt, nicht nur über ihren Titel.
 
-- Untersuchen Sie Website-Strukturen offline
-- Extrahieren Sie Assets und Ressourcen zur Referenz
-- Archivieren Sie Kunden-Websites für Portfolio oder rechtliche Zwecke
+Verschachtelte Sammlungen
+Organisieren Sie gespeicherte Seiten in verschachtelten Sammlungen mit Farben, damit auch große Rechercheprojekte übersichtlich und leicht zu durchstöbern bleiben.
 
-Journalisten & Content-Ersteller
+Übersichtliche Leseansicht
+Öffnen Sie jede gespeicherte Seite in einer übersichtlichen, gut lesbaren Ansicht. Der Reader zeigt eine statische Momentaufnahme der Seite: In archivierten Seiten werden niemals Skripte ausgeführt. Das ist Absicht - so bleibt jedes Archiv originalgetreu zu dem, was Sie erfasst haben, und sicher zu öffnen.
 
-- Bewahren Sie Beweise und Quellen dauerhaft auf
+Freigabelinks
+Teilen Sie jede gespeicherte Seite über einen privaten Link:
+
+- Optionales Ablaufdatum für jeden Link
+- Zugriff jederzeit widerrufen
+- Aufrufzähler zeigen Ihnen, wann ein Link geöffnet wurde
+
+Lokaler ZIP-Export
+Laden Sie jedes Archiv als ZIP-Datei herunter, um Ihre eigene Offline-Kopie zu behalten - Ihre Daten sind nie eingesperrt.
+
+---
+
+Perfekt für...
+
+Forschende und Studierende
+
+- Archivieren Sie wissenschaftliche Arbeiten und Quellenangaben, bevor sie verschwinden
+- Speichern Sie Recherchematerial zum Offline-Lernen
+- Erstellen Sie dauerhafte Sicherungen von Referenzmaterial
+
+Journalisten und Content-Ersteller
+
+- Bewahren Sie Belege und Quellen dauerhaft auf
 - Archivieren Sie Artikel, bevor sie bearbeitet oder entfernt werden
-- Erstellen Sie Offline-Forschungsbibliotheken
+- Erstellen Sie Offline-Recherchebibliotheken
+
+Webentwickler und Designer
+
+- Untersuchen Sie Webseitenstrukturen offline
+- Extrahieren Sie Assets und Ressourcen als Referenz
+- Archivieren Sie Kundenwebseiten für Portfolio- oder Rechtszwecke
 
 Digitale Archivare
 
-- Bewahren Sie Internetgeschichte, bevor Websites offline gehen
-- Erstellen Sie Backups wichtiger kultureller oder historischer Inhalte
-- Bauen Sie Offline-Wissensrepositorien auf
+- Bewahren Sie die Internetgeschichte, bevor Webseiten offline gehen
+- Erstellen Sie Sicherungen wichtiger kultureller oder historischer Inhalte
+- Bauen Sie Offline-Wissensspeicher auf
+
+Reisende und digitale Nomaden
+
+- Laden Sie Reiseführer für den Offline-Zugriff herunter
+- Speichern Sie Karten, Reisepläne und Buchungsbestätigungen
+- Lesen Sie Artikel im Flugzeug ohne WLAN
 
 ---
 
-Bonus-Funktionen
+So funktioniert es
 
-- Einzelne HTML-Datei-Export - Perfekt zum Teilen oder E-Mailen vollständiger Seiten
-- Nur-Text-Modus - Extrahieren Sie sauberen, lesbaren Inhalt ohne Formatierung
-- Fortschrittsverfolgung - Echtzeit-Statusaktualisierungen während Downloads
-- Intelligente Ressourcenerkennung - Findet und speichert automatisch alle Seitenabhängigkeiten
-- Anpassbare Filter - Speichern Sie Ihre Präferenzen für wiederholte Verwendung
+1. Klicken Sie auf das PagePocket-Symbol auf der Webseite, die Sie speichern möchten
+2. Die Seite wird originalgetreu in Ihrer privaten PagePocket-Bibliothek gespeichert
+3. Ordnen Sie sie in Sammlungen ein und finden Sie sie später mit der Volltextsuche wieder
+4. Öffnen Sie sie in der übersichtlichen Leseansicht, exportieren Sie sie als ZIP oder teilen Sie sie per Link
 
----
-
-Wie Es Funktioniert
-
-1. Klicken Sie auf das Erweiterungssymbol auf jeder Webseite, die Sie speichern möchten
-2. Wählen Sie Ihre Optionen - Wählen Sie aus, was heruntergeladen werden soll (HTML, Bilder, CSS usw.)
-3. Klicken Sie auf "Download starten" - Beobachten Sie den Fortschritt in Echtzeit
-4. Greifen Sie auf Ihr Archiv zu - Finden Sie die ZIP-Datei oder einzelne HTML-Datei in Ihrem Downloads-Ordner
-
-Das ist alles! Speichern Sie Ihre erste Seite in Sekunden.
+Installieren Sie PagePocket aus dem Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-NB! Einige Websites unternehmen große Anstrengungen, um zu verhindern, dass jemand ihre Inhalte herunterlädt, und daher kann das heruntergeladene HTML bei einigen Websites vom ursprünglichen HTML abweichen.
+Datenschutz und Daten
+Wenn Sie eine Seite speichern, sendet die Erweiterung das HTML der Seite und ihre Assets (Bilder, Stylesheets, Schriftarten und ähnliche Dateien) an den PagePocket-Server, der sie verarbeitet, um Ihr Archiv zusammenzustellen. Assets derselben Website werden mit Ihren Cookies für diese Website abgerufen, sodass auch Inhalte erfasst werden können, bei denen Sie angemeldet sind. Für Seiten, die Sie nicht zum Speichern auswählen, wird nichts erfasst oder hochgeladen. Archive bleiben in Ihrer privaten Bibliothek, bis Sie sie löschen; temporäre ZIP- und Sitzungsdaten werden nach Abschluss Ihres Downloads vom Server entfernt. Details: https://pagepocket.app/privacy
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Hinweis! Manche Webseiten tun viel, um zu verhindern, dass jemand ihre Inhalte herunterlädt, weshalb die gespeicherte Seite bei manchen Webseiten vom Original abweichen kann. Die Leseansicht zeigt immer eine statische Momentaufnahme - in archivierten Seiten werden niemals Skripte ausgeführt.

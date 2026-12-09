@@ -1,103 +1,96 @@
-Ne perdez plus jamais l'accès à un contenu web important. PagePocket vous permet de sauvegarder des copies complètes et parfaites de n'importe quel site web pour une consultation hors ligne, sans connexion internet requise.
+PagePocket est votre Wayback Machine privée. Enregistrez n'importe quelle page web sous forme de copie complète et haute fidélité - HTML, CSS, images et polices - et conservez-la dans votre bibliothèque cloud privée, consultable et partageable.
 
-Qu'un site web tombe en panne, change ou que vous ayez simplement besoin d'un accès hors ligne, cette extension garantit que vous avez toujours une archive permanente à portée de main.
-
----
-
-Fonctionnalités Principales
-Archivage Complet de Sites Web
-Sauvegardez tout ce qui fait fonctionner une page web :
-
-- Contenu HTML - La structure et le texte de la page
-- Images - Toutes les photos, graphiques et images d'arrière-plan
-- Feuilles de style (CSS) - Préservez le design visuel exact
-- Scripts (JavaScript) - Gardez les éléments interactifs fonctionnels
-- Documents - Capturez automatiquement les PDF, DOC et autres fichiers intégrés
-
-Contrôle Granulaire des Téléchargements
-Choisissez exactement ce que vous voulez sauvegarder avec notre système de filtres flexible :
-
-- Téléchargez uniquement les images pour une galerie photo
-- Sauvegardez uniquement le contenu texte sans encombrement
-- Récupérez les ressources CSS/JS pour référence de développement
-- Créez des archives légères en excluant les ressources lourdes
-
-Performance de Niveau Entreprise
-Conçu pour gérer les tâches d'archivage les plus exigeantes :
-
-- Téléchargements en Streaming - Traitez des sites web de plusieurs gigaoctets sans problèmes de mémoire
-- Assemblage Incrémental - Gérez d'énormes fichiers HTML qui plantent d'autres outils
-- Logique de Réessai Intelligente - Récupération automatique des interruptions réseau
-- Gestion de File d'Attente - Téléchargez plusieurs ressources efficacement en parallèle
-
-Votre Bibliothèque Privée
-
-- Vos archives sont synchronisées avec votre bibliothèque PagePocket privée : recherchez dans tout ce que vous avez enregistré et partagez chaque page avec un lien
-
-Vraiment Global
-Entièrement localisé en 45 langues incluant :
-Anglais, Espagnol, Français, Allemand, Japonais, Chinois, Arabe, Russe, Portugais, Italien, Coréen, Hindi et 33+ autres.
+Les sites changent, passent hors ligne ou disparaissent. PagePocket garantit que la page que vous avez trouvée est celle que vous conservez, de façon permanente. Il est conçu pour les professionnels qui ont besoin de traces fiables du web : chercheurs, journalistes, développeurs et archivistes.
 
 ---
 
-Parfait Pour...
+Fonctionnalités principales
 
-Chercheurs et Étudiants
+Sauvegarde de pages en pleine fidélité
+PagePocket capture la page complète telle qu'elle apparaissait :
+
+- Contenu HTML - la structure de la page et tout son texte
+- Images - photos, graphiques et images d'arrière-plan
+- Feuilles de style (CSS) - le design visuel exact
+- Polices - polices web intégrées pour que les pages archivées s'affichent correctement
+
+Bibliothèque cloud privée
+Vos archives se synchronisent avec votre bibliothèque PagePocket privée :
+
+- Offre gratuite : 50 pages par période glissante de 30 jours, 500 Mo de stockage
+- Pro : 2 $/mois (facturé annuellement, 24 $/an), pages pratiquement illimitées, 10 Go de stockage
+- Votre bibliothèque est privée - rien n'est public tant que vous ne le partagez pas
+
+Recherche en texte intégral
+Recherchez dans tout ce que vous avez déjà enregistré. Retrouvez une page grâce à n'importe quel mot qu'elle contenait, pas seulement son titre.
+
+Collections imbriquées
+Organisez les pages enregistrées en collections imbriquées avec des couleurs, pour que les grands projets de recherche restent structurés et faciles à parcourir.
+
+Vue lecteur épurée
+Ouvrez n'importe quelle page enregistrée dans une vue épurée et lisible. Le lecteur affiche un instantané statique de la page : les scripts ne s'exécutent jamais dans les pages archivées. C'est voulu - cela garantit que chaque archive reste fidèle à ce que vous avez capturé et sûre à ouvrir.
+
+Liens de partage
+Partagez n'importe quelle page enregistrée avec un lien privé :
+
+- Date d'expiration facultative pour chaque lien
+- Révoquez l'accès à tout moment
+- Le nombre de vues vous indique quand un lien a été ouvert
+
+Export ZIP local
+Téléchargez n'importe quelle archive au format ZIP pour conserver votre propre copie hors ligne - vos données ne sont jamais enfermées.
+
+---
+
+Idéal pour...
+
+Chercheurs et étudiants
 
 - Archivez des articles académiques et des citations avant qu'ils ne disparaissent
-- Sauvegardez des matériaux de recherche pour une étude hors ligne
-- Créez des sauvegardes permanentes de matériaux de référence
+- Enregistrez des documents de recherche pour étudier hors ligne
+- Créez des sauvegardes permanentes de vos documents de référence
 
-Voyageurs et Nomades Numériques
+Journalistes et créateurs de contenu
 
-- Téléchargez des guides de voyage pour un accès hors ligne
-- Sauvegardez des cartes, des itinéraires et des confirmations de réservation
-- Lisez des articles en vol sans WiFi
-
-Développeurs Web et Designers
-
-- Inspectez les structures de sites web hors ligne
-- Extrayez des ressources et des actifs pour référence
-- Archivez des sites web de clients pour portfolio ou à des fins légales
-
-Journalistes et Créateurs de Contenu
-
-- Préservez les preuves et les sources de manière permanente
+- Préservez durablement preuves et sources
 - Archivez des articles avant qu'ils ne soient modifiés ou supprimés
 - Créez des bibliothèques de recherche hors ligne
 
-Archivistes Numériques
+Développeurs web et designers
 
-- Préservez l'histoire d'internet avant que les sites web ne se déconnectent
-- Créez des sauvegardes de contenu culturel ou historique important
-- Construisez des référentiels de connaissances hors ligne
+- Inspectez la structure de sites web hors ligne
+- Extrayez des ressources et des éléments pour référence
+- Archivez des sites clients pour un portfolio ou à des fins juridiques
 
----
+Archivistes numériques
 
-Fonctionnalités Bonus
+- Préservez l'histoire d'internet avant que les sites ne disparaissent
+- Créez des sauvegardes de contenus culturels ou historiques importants
+- Constituez des dépôts de connaissances hors ligne
 
-- Export en Fichier HTML Unique - Parfait pour partager ou envoyer des pages complètes par e-mail
-- Mode Texte Seul - Extrayez un contenu propre et lisible sans formatage
-- Suivi de Progression - Mises à jour de statut en temps réel pendant les téléchargements
-- Détection Intelligente des Ressources - Trouve et sauvegarde automatiquement toutes les dépendances de la page
-- Filtres Personnalisables - Sauvegardez vos préférences pour une utilisation répétée
+Voyageurs et nomades numériques
 
----
-
-Comment Ça Marche
-
-1. Cliquez sur l'icône de l'extension sur n'importe quelle page web que vous souhaitez sauvegarder
-2. Choisissez vos options - Sélectionnez ce qu'il faut télécharger (HTML, images, CSS, etc.)
-3. Cliquez sur "Démarrer le Téléchargement" - Regardez la progression en temps réel
-4. Accédez à votre archive - Trouvez le fichier ZIP ou le fichier HTML unique dans votre dossier Téléchargements
-
-C'est tout ! Enregistrez votre première page en quelques secondes.
+- Téléchargez des guides de voyage pour y accéder hors ligne
+- Enregistrez cartes, itinéraires et confirmations de réservation
+- Lisez des articles en vol sans WiFi
 
 ---
 
-NB ! Certains sites web font de grands efforts pour empêcher quiconque de télécharger leur contenu, et par conséquent, pour certains sites web, le HTML téléchargé peut différer du HTML original.
+Comment ça marche
+
+1. Cliquez sur l'icône PagePocket sur n'importe quelle page web que vous souhaitez enregistrer
+2. La page est enregistrée en pleine fidélité dans votre bibliothèque PagePocket privée
+3. Organisez-la en collections et retrouvez-la plus tard grâce à la recherche en texte intégral
+4. Ouvrez-la dans la vue lecteur épurée, exportez-la en ZIP ou partagez-la avec un lien
+
+Installez PagePocket depuis le Chrome Web Store :
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Confidentialité et données
+Lorsque vous enregistrez une page, l'extension envoie le HTML de cette page et ses ressources (images, feuilles de style, polices et fichiers similaires) au serveur PagePocket, qui les traite pour assembler votre archive. Les ressources du même site sont récupérées avec vos cookies pour ce site, de sorte que le contenu auquel vous êtes connecté peut être inclus. Rien n'est capturé ni envoyé pour les pages que vous ne choisissez pas d'enregistrer. Les archives sont conservées dans votre bibliothèque privée jusqu'à ce que vous les supprimiez ; les données temporaires de ZIP et de session sont supprimées du serveur une fois votre téléchargement terminé. Détails : https://pagepocket.app/privacy
+
+---
+
+NB ! Certains sites web font tout leur possible pour empêcher quiconque de télécharger leur contenu ; pour certains sites, la page enregistrée peut donc différer de l'original. La vue lecteur affiche toujours un instantané statique - les scripts ne s'exécutent jamais dans les pages archivées.

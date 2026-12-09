@@ -1,103 +1,96 @@
-Đừng bao giờ mất quyền truy cập vào nội dung web quan trọng nữa. PagePocket cho phép bạn lưu các bản sao hoàn chỉnh, hoàn hảo từng pixel của bất kỳ trang web nào để xem ngoại tuyến—không cần internet.
+PagePocket là Wayback Machine riêng của bạn. Lưu bất kỳ trang web nào thành một bản sao đầy đủ, độ trung thực cao - HTML, CSS, hình ảnh và phông chữ - rồi giữ trong thư viện đám mây riêng tư của bạn, có thể tìm kiếm và chia sẻ.
 
-Cho dù trang web bị sập, thay đổi hay bạn chỉ cần truy cập ngoại tuyến, tiện ích mở rộng này đảm bảo bạn luôn có một kho lưu trữ vĩnh viễn trong tầm tay.
-
----
-
-Tính Năng Chính
-Lưu Trữ Trang Web Hoàn Chỉnh
-Lưu mọi thứ làm cho trang web hoạt động:
-
-- Nội dung HTML - Cấu trúc và văn bản trang
-- Hình ảnh - Tất cả ảnh, đồ họa và hình nền
-- Bảng kiểu (CSS) - Bảo toàn thiết kế trực quan chính xác
-- Tập lệnh (JavaScript) - Giữ các yếu tố tương tác hoạt động
-- Tài liệu - Tự động chụp PDF, DOC và các tệp nhúng khác
-
-Kiểm Soát Tải Xuống Chi Tiết
-Chọn chính xác những gì bạn muốn lưu với hệ thống bộ lọc linh hoạt của chúng tôi:
-
-- Chỉ tải xuống hình ảnh cho thư viện ảnh
-- Chỉ lưu nội dung văn bản không có lộn xộn
-- Lấy tài sản CSS/JS để tham khảo phát triển
-- Tạo kho lưu trữ nhẹ bằng cách loại trừ tài nguyên nặng
-
-Hiệu Suất Cấp Doanh Nghiệp
-Được xây dựng để xử lý các tác vụ lưu trữ đòi hỏi khắt khe nhất:
-
-- Tải Xuống Luồng - Xử lý các trang web nhiều gigabyte mà không có vấn đề về bộ nhớ
-- Lắp Ráp Tăng Dần - Xử lý các tệp HTML khổng lồ làm sập các công cụ khác
-- Logíc Thử Lại Thông Minh - Tự động khôi phục từ gián đoạn mạng
-- Quản Lý Hàng Đợi - Tải xuống nhiều tài nguyên hiệu quả song song
-
-Thư Viện Riêng Tư Của Bạn
-
-- Kho lưu trữ của bạn được đồng bộ hóa với thư viện PagePocket riêng tư của bạn: tìm kiếm trong mọi thứ bạn đã lưu và chia sẻ bất kỳ trang nào bằng liên kết
-
-Thực Sự Toàn Cầu
-Được bản địa hóa hoàn toàn trong 45 ngôn ngữ bao gồm:
-Tiếng Anh, Tây Ban Nha, Pháp, Đức, Nhật, Trung, Ả Rập, Nga, Bồ Đào Nha, Ý, Hàn, Hindi và 33+ ngôn ngữ khác.
+Trang web thay đổi, ngừng hoạt động hoặc biến mất. PagePocket đảm bảo trang bạn tìm thấy chính là trang bạn giữ lại, vĩnh viễn. Công cụ được xây dựng cho những người làm chuyên môn cần bản ghi web đáng tin cậy: nhà nghiên cứu, nhà báo, nhà phát triển và người lưu trữ.
 
 ---
 
-Hoàn Hảo Cho...
+Tính năng chính
 
-Nhà Nghiên Cứu & Sinh Viên
+Lưu trang với độ trung thực đầy đủ
+PagePocket ghi lại toàn bộ trang đúng như lúc nó hiển thị:
 
-- Lưu trữ các bài báo học thuật và trích dẫn trước khi chúng biến mất
+- Nội dung HTML - cấu trúc trang và toàn bộ văn bản
+- Hình ảnh - ảnh chụp, đồ họa và ảnh nền
+- Biểu định kiểu (CSS) - thiết kế hình ảnh chính xác
+- Phông chữ - phông chữ web được nhúng để các trang lưu trữ hiển thị đúng
+
+Thư viện đám mây riêng tư
+Các bản lưu trữ của bạn được đồng bộ với thư viện PagePocket riêng tư:
+
+- Gói miễn phí: 50 trang mỗi 30 ngày liên tục, dung lượng 500 MB
+- Pro: 2 USD/tháng (thanh toán hằng năm 24 USD/năm), số trang gần như không giới hạn, dung lượng 10 GB
+- Thư viện của bạn là riêng tư - không có gì công khai trừ khi bạn chia sẻ
+
+Tìm kiếm toàn văn
+Tìm trong mọi thứ bạn từng lưu. Tìm lại một trang bằng bất kỳ từ nào có trong đó, không chỉ bằng tiêu đề.
+
+Bộ sưu tập lồng nhau
+Sắp xếp các trang đã lưu vào các bộ sưu tập lồng nhau có màu sắc, để các dự án nghiên cứu lớn luôn có cấu trúc và dễ duyệt.
+
+Chế độ đọc gọn gàng
+Mở bất kỳ trang đã lưu nào trong chế độ xem gọn gàng, dễ đọc. Trình đọc hiển thị bản chụp tĩnh của trang: tập lệnh không bao giờ chạy bên trong các trang đã lưu trữ. Đây là chủ ý - giúp mỗi bản lưu trữ trung thực với những gì bạn đã ghi lại và an toàn khi mở.
+
+Liên kết chia sẻ
+Chia sẻ bất kỳ trang đã lưu nào bằng một liên kết riêng tư:
+
+- Ngày hết hạn tùy chọn cho mỗi liên kết
+- Thu hồi quyền truy cập bất cứ lúc nào
+- Số lượt xem cho bạn biết khi nào liên kết được mở
+
+Xuất ZIP cục bộ
+Tải bất kỳ bản lưu trữ nào xuống dưới dạng tệp ZIP để giữ bản sao ngoại tuyến của riêng bạn - dữ liệu của bạn không bao giờ bị khóa chặt.
+
+---
+
+Hoàn hảo cho...
+
+Nhà nghiên cứu và sinh viên
+
+- Lưu trữ các bài báo khoa học và trích dẫn trước khi chúng biến mất
 - Lưu tài liệu nghiên cứu để học ngoại tuyến
-- Tạo bản sao lưu vĩnh viễn của tài liệu tham khảo
+- Tạo bản sao lưu vĩnh viễn cho tài liệu tham khảo
 
-Du Khách & Dân Du Mục Kỹ Thuật Số
+Nhà báo và người sáng tạo nội dung
 
-- Tải xuống hướng dẫn du lịch để truy cập ngoại tuyến
-- Lưu bản đồ, lịch trình và xác nhận đặt chỗ
-- Đọc bài viết trên các chuyến bay không có WiFi
-
-Nhà Phát Triển Web & Nhà Thiết Kế
-
-- Kiểm tra cấu trúc trang web ngoại tuyến
-- Trích xuất tài sản và tài nguyên để tham khảo
-- Lưu trữ trang web khách hàng cho mục đích danh mục đầu tư hoặc pháp lý
-
-Nhà Báo & Người Tạo Nội Dung
-
-- Bảo tồn bằng chứng và nguồn vĩnh viễn
-- Lưu trữ bài viết trước khi chúng được chỉnh sửa hoặc xóa
+- Bảo tồn bằng chứng và nguồn tin vĩnh viễn
+- Lưu trữ bài viết trước khi bị chỉnh sửa hoặc gỡ bỏ
 - Tạo thư viện nghiên cứu ngoại tuyến
 
-Nhà Lưu Trữ Kỹ Thuật Số
+Nhà phát triển web và nhà thiết kế
 
-- Bảo tồn lịch sử internet trước khi các trang web ngoại tuyến
-- Tạo bản sao lưu nội dung văn hóa hoặc lịch sử quan trọng
-- Xây dựng kho lưu trữ kiến thức ngoại tuyến
+- Kiểm tra cấu trúc trang web ngoại tuyến
+- Trích xuất tài nguyên và tài sản để tham khảo
+- Lưu trữ trang web của khách hàng cho hồ sơ năng lực hoặc mục đích pháp lý
 
----
+Người lưu trữ số
 
-Tính Năng Bổ Sung
+- Bảo tồn lịch sử internet trước khi các trang web ngừng hoạt động
+- Tạo bản sao lưu cho nội dung văn hóa hoặc lịch sử quan trọng
+- Xây dựng kho tri thức ngoại tuyến
 
-- Xuất Tệp HTML Đơn - Hoàn hảo để chia sẻ hoặc gửi email các trang hoàn chỉnh
-- Chế Độ Chỉ Văn Bản - Trích xuất nội dung sạch, dễ đọc không có định dạng
-- Theo Dõi Tiến Trình - Cập nhật trạng thái thời gian thực trong quá trình tải xuống
-- Phát Hiện Tài Nguyên Thông Minh - Tự động tìm và lưu tất cả các phụ thuộc trang
-- Bộ Lọc Có Thể Tùy Chỉnh - Lưu tùy chọn của bạn để sử dụng lặp lại
+Du khách và dân du mục kỹ thuật số
 
----
-
-Cách Hoạt Động
-
-1. Nhấp vào biểu tượng tiện ích mở rộng trên bất kỳ trang web nào bạn muốn lưu
-2. Chọn tùy chọn của bạn - Chọn những gì cần tải xuống (HTML, hình ảnh, CSS, v.v.)
-3. Nhấp vào "Bắt Đầu Tải Xuống" - Xem tiến trình theo thời gian thực
-4. Truy cập kho lưu trữ của bạn - Tìm tệp ZIP hoặc tệp HTML đơn trong thư mục Tải xuống của bạn
-
-Đó là tất cả! Lưu trang đầu tiên chỉ trong vài giây.
+- Tải xuống cẩm nang du lịch để truy cập ngoại tuyến
+- Lưu bản đồ, lịch trình và xác nhận đặt chỗ
+- Đọc bài viết trên chuyến bay khi không có WiFi
 
 ---
 
-LƯU Ý! Một số trang web nỗ lực rất nhiều để ngăn chặn bất kỳ ai tải xuống nội dung của họ, và do đó đối với một số trang web, HTML đã tải xuống có thể khác với HTML gốc.
+Cách hoạt động
+
+1. Nhấp vào biểu tượng PagePocket trên bất kỳ trang web nào bạn muốn lưu
+2. Trang được lưu với độ trung thực đầy đủ vào thư viện PagePocket riêng tư của bạn
+3. Sắp xếp vào các bộ sưu tập và tìm lại sau bằng tìm kiếm toàn văn
+4. Mở trong chế độ đọc gọn gàng, xuất thành ZIP hoặc chia sẻ bằng liên kết
+
+Cài đặt PagePocket từ Chrome Web Store:
+https://chromewebstore.google.com/detail/web-page-downloader/aeojmgngnebhbjpncamiplkimkbnmpmk
 
 ---
 
-Privacy and data
-When you save a page, the extension sends that page's HTML and its assets (images, stylesheets, fonts and similar files) to the PagePocket server, which processes them to assemble your archive. Assets from the same site are fetched with your cookies for that site, so content you are signed in to can be included. Nothing is captured or uploaded for pages you do not choose to save. Archives are kept in your private library until you delete them; temporary ZIP and session data are removed from the server after your download completes. Details: https://pagepocket.app/privacy
+Quyền riêng tư và dữ liệu
+Khi bạn lưu một trang, tiện ích gửi HTML của trang đó cùng các tài nguyên của nó (hình ảnh, biểu định kiểu, phông chữ và các tệp tương tự) đến máy chủ PagePocket, nơi xử lý chúng để tạo bản lưu trữ của bạn. Tài nguyên từ cùng một trang web được tải kèm cookie của bạn cho trang đó, nên nội dung bạn đã đăng nhập có thể được đưa vào. Không có gì được ghi lại hoặc tải lên đối với những trang bạn không chọn lưu. Bản lưu trữ được giữ trong thư viện riêng tư của bạn cho đến khi bạn xóa; ZIP tạm thời và dữ liệu phiên sẽ bị xóa khỏi máy chủ sau khi bạn tải xuống xong. Chi tiết: https://pagepocket.app/privacy
+
+---
+
+Lưu ý! Một số trang web nỗ lực rất nhiều để ngăn mọi người tải nội dung của họ, vì vậy với một số trang web, trang đã lưu có thể khác với bản gốc. Chế độ đọc luôn hiển thị bản chụp tĩnh - tập lệnh không bao giờ chạy bên trong các trang đã lưu trữ.
