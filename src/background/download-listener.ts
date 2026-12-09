@@ -1,3 +1,4 @@
+import { classifyDownloadInterrupt } from "../common/error-codes";
 import { activeDownloads, disconnectKeepalivePort } from "./download-state";
 
 import { sendMessageToPanel } from "./message";
@@ -112,6 +113,7 @@ export function initializeDownloadListener() {
                   downloadFailed: {
                     downloadId: delta.id,
                     error: errorMessage,
+                    errorCode: classifyDownloadInterrupt(error),
                     tabId: downloadInfo.tabId,
                     timestamp: Date.now(),
                   },
@@ -128,6 +130,7 @@ export function initializeDownloadListener() {
               {
                 downloadId: delta.id,
                 error: errorMessage,
+                errorCode: classifyDownloadInterrupt(error),
               },
               false,
               downloadInfo.tabId,

@@ -81,6 +81,7 @@ import {
 import { ensureCloudBinding, getCloudBinding } from "./cloud-binding";
 import { clearCloudBypass, isCloudBypassed } from "./cloud-bypass";
 import { cloudFailurePush, cloudFallbackPush } from "../common/cloud-failure";
+import { classifyError } from "../common/error-codes";
 
 const EMPTY_MAP: Map<string, string> = new Map();
 
@@ -420,7 +421,7 @@ const ASSEMBLY_HEARTBEAT_MS = 15_000;
  * clearInterval it when the assembly poll settles (finally block).
  */
 function startAssemblyHeartbeat(
-  sendMessage: (message: string | { key: string; options?: any }) => unknown,
+  sendMessage: (message: { key: string; options?: any }) => unknown,
   sessionId: string,
   downloadHtml: boolean,
   getLastPhase: () => string | null,
@@ -461,7 +462,7 @@ function startAssemblyHeartbeat(
  * why the page went to their computer instead of PagePocket.
  */
 function pushCloudFallbackNotice(
-  sendMessage: (message: string | { key: string; options?: any }) => unknown,
+  sendMessage: (message: { key: string; options?: any }) => unknown,
   downloadResult: { cloudFallback?: { code: any; error: string } } | null,
 ): void {
   const fb = downloadResult?.cloudFallback;
@@ -469,8 +470,8 @@ function pushCloudFallbackNotice(
 }
 
 function pushToPanelSafely(
-  sendMessage: (message: string | { key: string; options?: any }) => unknown,
-  message: string | { key: string; options?: any },
+  sendMessage: (message: { key: string; options?: any }) => unknown,
+  message: { key: string; options?: any },
 ): void {
   try {
     Promise.resolve(sendMessage(message)).catch((err) => {
@@ -501,7 +502,7 @@ function pushToPanelSafely(
  */
 async function reportCancelledSession(
   sessionId: string,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   options: { failedCount?: number } = {},
 ): Promise<void> {
   const salvage = await lookupSessionArtifact(sessionId);
@@ -532,7 +533,7 @@ export async function downloadResources(
   html: string,
   tabUrl: string,
   downloadOptions: FilterOptions,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   _assemblyJobId?: string,
   tabId?: number,
 ) {
@@ -658,9 +659,9 @@ export async function downloadResources(
       setSessionLastError(serverSessionId, errorMessage);
     }
 
-    let userFriendlyMessage: string | { key: string; options?: any } = {
+    let userFriendlyMessage: { key: string; options?: any } = {
       key: "status.failedWithError",
-      options: { error: errorMessage },
+      options: { error: errorMessage, errorCode: classifyError(error) },
     };
     let isMemoryError = false;
 
@@ -689,6 +690,14 @@ export async function downloadResources(
       userFriendlyMessage = { key: "status.cloudNotLinked" };
     } else if (
       error instanceof HttpError &&
+      error.statusCode === 429 &&
+      error.errorCode === "session_limit_exceeded"
+    ) {
+      // The server's concurrent-session cap — NOT a memory problem: own
+      // message, and no memory cleanup (isMemoryError stays false).
+      userFriendlyMessage = { key: "status.sessionLimitExceeded" };
+    } else if (
+      error instanceof HttpError &&
       error.statusCode === 403 &&
       error.errorCode === "cloud_identity_mismatch"
     ) {
@@ -703,14 +712,18 @@ export async function downloadResources(
         key: "status.serverError",
         options: {
           error: error.message.split("\n")[0],
+          errorCode: classifyError(error),
           reason: "server_unavailable",
         },
       };
     } else if (
-      errorMessage.includes("memory") ||
-      errorMessage.includes("size") ||
-      errorMessage.includes("limit") ||
-      errorMessage.includes("quota")
+      // Server HTTP errors (429 rate/session limits, 413 session full, ...)
+      // carry "limit"/"size" wording but are not memory pressure.
+      !(error instanceof HttpError) &&
+      (errorMessage.includes("memory") ||
+        errorMessage.includes("size") ||
+        errorMessage.includes("limit") ||
+        errorMessage.includes("quota"))
     ) {
       isMemoryError = true;
       userFriendlyMessage = { key: "status.memoryLimitError" };
@@ -794,7 +807,7 @@ async function executeDownloadServerMode(
   html: string,
   tabUrl: string,
   downloadOptions: FilterOptions,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   storage: ServerStorageAdapter,
   sessionId: string,
   tabId: number | undefined,
@@ -1094,10 +1107,9 @@ async function executeDownloadServerMode(
           "[ServerMode] Main page text upload failed (continuing):",
           error instanceof Error ? error.message : error,
         );
-        pushToPanelSafely(
-          sendMessage,
-          "Failed to upload page text (main page)",
-        );
+        pushToPanelSafely(sendMessage, {
+          key: "status.mainPageTextUploadFailed",
+        });
       }
     }
 
@@ -1530,6 +1542,7 @@ async function executeDownloadServerMode(
         key: "status.serverError",
         options: {
           error: errorMessage,
+          errorCode: classifyError(error),
           reason:
             error instanceof ServerUnavailableError
               ? "server_unavailable"
@@ -1544,7 +1557,7 @@ async function executeDownloadServerMode(
       // Generic error — send as regular failure message
       pushToPanelSafely(sendMessage, {
         key: "status.failedWithError",
-        options: { error: errorMessage },
+        options: { error: errorMessage, errorCode: classifyError(error) },
       });
     }
 
@@ -1608,7 +1621,7 @@ async function finalizeAndPollAssembly(
   tabUrl: string,
   tabId: number | undefined,
   saveAs: boolean,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   failedCount = 0,
   signal?: AbortSignal,
   downloadHtml = true,
@@ -1763,7 +1776,7 @@ export async function resumeServerDownload(
       size?: number;
     }>;
   },
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
 ): Promise<void> {
   const { serverSessionId, tabUrl, tabId, resourceUrls } = checkpoint;
 
@@ -2275,7 +2288,7 @@ export async function resumeServerDownload(
  */
 export async function resumeFromParkedScrape(
   snapshot: LinkedScraperSnapshot,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
 ): Promise<void> {
   const serverSessionId = snapshot.serverSessionId;
   if (!serverSessionId) {
@@ -2477,7 +2490,7 @@ export async function finalizeParkedDownload(
     tabId?: number;
     tabUrl?: string;
   },
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
 ): Promise<void> {
   const { serverSessionId, tabId, tabUrl } = params;
 

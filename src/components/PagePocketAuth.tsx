@@ -1,3 +1,4 @@
+import { classifyError, localizeError } from "../common/error-codes";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Cloud, Mail, Lock, User, Loader2, AlertCircle } from "lucide-react";
@@ -32,6 +33,17 @@ function GoogleIcon() {
       />
     </svg>
   );
+}
+
+/** Mapped (translated) auth error; unknown classes use the generic key. */
+function authErrorText(
+  t: (key: string) => string,
+  err: unknown,
+  fallbackKey: string,
+): string {
+  return classifyError(err) === "unknown"
+    ? t(fallbackKey)
+    : localizeError(t, err);
 }
 
 export function PagePocketAuth() {
@@ -70,7 +82,7 @@ export function PagePocketAuth() {
       }
     } catch (err) {
       if (err instanceof PagePocketAuthError) {
-        setError(err.message || t("filter.cloudAuthError"));
+        setError(authErrorText(t, err, "filter.cloudAuthError"));
       } else {
         setError(t("filter.cloudAuthError"));
       }
@@ -100,7 +112,7 @@ export function PagePocketAuth() {
             : t("filter.cloudGoogleFailed"),
         );
       } else if (err instanceof PagePocketAuthError) {
-        setError(err.message || t("filter.cloudGoogleFailed"));
+        setError(authErrorText(t, err, "filter.cloudGoogleFailed"));
       } else {
         setError(t("filter.cloudGoogleFailed"));
       }

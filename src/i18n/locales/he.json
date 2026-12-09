@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "המשך עם Google",
       "cloudGoogleCancelled": "ההתחברות עם Google בוטלה.",
       "cloudGoogleFailed": "ההתחברות עם Google נכשלה. נסה שוב.",
+      "textOnlyNotApplicable": "לא רלוונטי להורדות של טקסט בלבד",
       "downloadContentAsMarkdown": "הורד תוכן כ-Markdown"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "ההעלאה ל-PagePocket נכשלה — נשמר במקום זאת במחשב שלכם",
       "pagepocketManageStorage": "ניהול אחסון",
       "pagepocketDownloadZipInstead": "הורדה כקובץ ZIP במקום",
-      "pagepocketCannotSaveTitle": "לא ניתן לשמור ב-PagePocket כרגע"
+      "pagepocketCannotSaveTitle": "לא ניתן לשמור ב-PagePocket כרגע",
+      "assemblyPhasePushing_cloud": "מעלה אל PagePocket cloud…",
+      "scrapingStoppedByUser": "הסריקה הופסקה על ידי המשתמש",
+      "linkedPageScrapeFailed": "הסריקה נכשלה: {{url}}",
+      "linkedPageTextUploadFailed": "העלאת טקסט הדף נכשלה: {{url}}",
+      "mainPageTextUploadFailed": "העלאת טקסט הדף (הדף הראשי) נכשלה",
+      "backgroundImageFailed": "תמונת הרקע נכשלה: {{url}}",
+      "backgroundImageCorsBlocked": "תמונת הרקע נחסמה על ידי CORS (תגובה אטומה): {{url}}",
+      "imageCorsBlocked": "התמונה נחסמה על ידי CORS (תגובה אטומה): {{url}}",
+      "documentCorsBlocked": "המסמך נחסם על ידי CORS (תגובה אטומה): {{url}}",
+      "scriptCorsBlocked": "הסקריפט נחסם על ידי CORS (תגובה אטומה): {{url}}",
+      "sessionLimitExceeded": "יותר מדי הפעלות פעילות בשרת. מחק הפעלות שהסתיימו או המתן זמן מה, ואז נסה שוב."
+    },
+    "errors": {
+      "unknown": "אירעה שגיאה לא צפויה. אנא נסה שוב.",
+      "invalidCredentials": "כתובת האימייל או הסיסמה שגויות.",
+      "emailTaken": "כבר קיים חשבון עם כתובת האימייל הזו.",
+      "rateLimited": "יותר מדי בקשות. אנא המתן רגע ונסה שוב.",
+      "sessionFull": "ההפעלה הזו הגיעה למגבלת הגודל שלה.",
+      "urlNotAllowed": "לא ניתן לארכב את כתובת הדף הזו (כתובת פרטית או לא נתמכת).",
+      "noActiveSession": "אין הפעלת שרת פעילה. אנא התחל את ההורדה מחדש.",
+      "timeout": "הפעולה חרגה ממגבלת הזמן. אנא נסה שוב.",
+      "cloudSizeLimit": "הדף הזה גדול מדי לאחסון ב-PagePocket cloud (מגבלה של 256 MB).",
+      "cloudAssetLimit": "בדף הזה יש יותר מדי קבצים לאחסון ב-PagePocket cloud.",
+      "cloudUploadFailed": "ההעלאה אל PagePocket cloud נכשלה. אנא נסה שוב.",
+      "cloudNotConfigured": "אחסון PagePocket cloud אינו מוגדר בשרת.",
+      "cloudPushInFlight": "כבר מתבצעת העלאה עבור ההפעלה הזו.",
+      "htmlChunkUploadFailed": "העלאת תוכן הדף לשרת נכשלה.",
+      "downloadNetworkFailed": "ההורדה נכשלה עקב בעיית רשת.",
+      "downloadNoSpace": "אין מספיק מקום פנוי בדיסק לשמירת ההורדה.",
+      "downloadFileFailed": "לא ניתן היה לשמור את הקובץ.",
+      "downloadBlocked": "ההורדה נחסמה על ידי הדפדפן או על ידי תוכנת אבטחה.",
+      "downloadTooLarge": "הקובץ גדול מדי לשמירה.",
+      "downloadServerFailed": "ההורדה נכשלה עקב בעיית שרת.",
+      "downloadInterrupted": "ההורדה הופסקה."
     },
     "permissions": {
       "storage": {
@@ -332,6 +367,7 @@
       "rate": "דרג הרחבה",
       "prompt": "נהנה מהתוסף?",
       "ariaLabel_one": "דרג {{count}} כוכב",
+      "ariaLabel_two": "דרג {{count}} כוכבים",
       "ariaLabel_other": "דרג {{count}} כוכבים"
     },
     "featureRequest": {

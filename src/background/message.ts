@@ -33,6 +33,7 @@ import { launchGoogleSignIn, GoogleSignInError } from "./google-auth";
 import { pagepocketClient, isTransientAuthError } from "./pagepocket-client";
 import { clearCloudBypass, setCloudBypass } from "./cloud-bypass";
 import { decideCloudPreflight } from "../common/cloud-failure";
+import { classifyError, errorOptions } from "../common/error-codes";
 import { isHttpUrl } from "./urlUtils";
 import { getFetchPolicyViolation } from "../utils/policyFetch";
 
@@ -80,7 +81,12 @@ async function createServerSession(
     | undefined,
   tabId: number,
   setActive: boolean = true,
-): Promise<{ success: boolean; sessionId?: string; error?: string }> {
+): Promise<{
+  success: boolean;
+  sessionId?: string;
+  error?: string;
+  errorCode?: string;
+}> {
   try {
     // A pre-created session is REUSED by download-core, so it must carry the
     // same cloud identity download-core would have sent (the panel cannot
@@ -101,6 +107,7 @@ async function createServerSession(
     return {
       success: false,
       error: error instanceof Error ? error.message : "Unknown error",
+      errorCode: classifyError(error),
     };
   }
 }
@@ -290,7 +297,7 @@ export async function messageWorker(
         data.html,
         data.tabUrl,
         data.downloadOptions,
-        (message: string | { key: string; options?: any }) =>
+        (message: { key: string; options?: any }) =>
           addMessage({
             action: messageActions.PANEL_MESSAGE,
             data: { message },
@@ -331,6 +338,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -378,6 +386,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -531,6 +540,7 @@ export async function messageWorker(
             success: false,
             fallback: true,
             error: err instanceof Error ? err.message : "Resume failed",
+            errorCode: classifyError(err),
           };
         }
       }
@@ -635,6 +645,7 @@ export async function messageWorker(
           success: false,
           fallback: true,
           error: err instanceof Error ? err.message : "Park resume failed",
+          errorCode: classifyError(err),
         };
       } finally {
         parkResumesInFlight.delete(snapshotSessionId);
@@ -701,15 +712,14 @@ export async function messageWorker(
               data: {
                 message: {
                   key: "status.failedWithError",
-                  options: {
-                    error: err instanceof Error ? err.message : "Unknown error",
-                  },
+                  options: errorOptions(err),
                 },
               },
             });
             return {
               success: false,
               error: err instanceof Error ? err.message : "Park stop failed",
+              errorCode: classifyError(err),
             };
           }
         }
@@ -761,6 +771,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         const hasExplicitIndex = typeof data.scrollIndex === "number";
@@ -795,6 +806,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -808,6 +820,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         const result = await serverClient.scrapeComplete(
@@ -820,6 +833,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -834,6 +848,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         const result = await serverClient.uploadResource(
@@ -848,6 +863,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -860,6 +876,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         const result = await serverClient.uploadContent(ucSessionId, data.text);
@@ -868,6 +885,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -881,6 +899,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         const result = await serverClient.finalizeSession(fsSessionId);
@@ -889,6 +908,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -902,6 +922,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         const result = await serverClient.getSessionStatus(ssSessionId);
@@ -910,6 +931,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -925,6 +947,7 @@ export async function messageWorker(
           return {
             success: false,
             error: "No active server session",
+            errorCode: "noActiveSession",
           };
         }
         await serverClient.deleteSession(dsSessionId, {
@@ -939,6 +962,7 @@ export async function messageWorker(
         return {
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 
@@ -961,6 +985,7 @@ export async function messageWorker(
           success: false,
           configured: true,
           error: error instanceof Error ? error.message : "Unknown error",
+          errorCode: classifyError(error),
         };
       }
 

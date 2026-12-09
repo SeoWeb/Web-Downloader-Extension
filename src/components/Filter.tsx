@@ -28,12 +28,6 @@ import { IS_PAGEPOCKET_AVAILABLE } from "../common/pagepocket-mode";
 import { PagePocketToggle } from "./PagePocketToggle";
 import { usePagePocket } from "../hooks/usePagePocket";
 
-/**
- * Hardcoded English on purpose (text-native-downloads D7): a short visible
- * hint on the toggles that do not apply to text-only downloads.
- */
-const TEXT_ONLY_HINT = "Not applicable to text-only downloads";
-
 export default function Filter({
   download,
 }: {
@@ -278,7 +272,7 @@ export default function Filter({
                     </div>
                     {isTextOnly && (
                       <div className="text-xs text-slate-400 mt-1">
-                        {TEXT_ONLY_HINT}
+                        {t("filter.textOnlyNotApplicable")}
                       </div>
                     )}
                   </label>
@@ -318,7 +312,7 @@ export default function Filter({
                   label={t("filter.downloadImages")}
                   icon={<ImageIcon className="w-4 h-4" />}
                   disabled={isTextOnly}
-                  hint={TEXT_ONLY_HINT}
+                  hint={t("filter.textOnlyNotApplicable")}
                 />
 
                 <OptionItem
@@ -328,7 +322,7 @@ export default function Filter({
                   label={t("filter.downloadAssets")}
                   icon={<FileCode className="w-4 h-4" />}
                   disabled={isTextOnly}
-                  hint={TEXT_ONLY_HINT}
+                  hint={t("filter.textOnlyNotApplicable")}
                 />
 
                 <OptionItem
@@ -338,7 +332,7 @@ export default function Filter({
                   label={t("filter.downloadDocuments")}
                   icon={<File className="w-4 h-4" />}
                   disabled={isTextOnly}
-                  hint={TEXT_ONLY_HINT}
+                  hint={t("filter.textOnlyNotApplicable")}
                 />
 
                 <OptionItem

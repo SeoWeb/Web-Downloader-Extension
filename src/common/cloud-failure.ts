@@ -5,6 +5,7 @@
  */
 
 import { PAGEPOCKET_URL } from "./pagepocket-mode";
+import { classifyError, type ErrorCode } from "./error-codes";
 
 /** Server `cloud_error_code` contract. */
 export type CloudErrorCode = "storage_full" | "page_quota" | "upload_failed";
@@ -95,15 +96,27 @@ export function normalizeCloudErrorCode(value: unknown): CloudErrorCode {
 export function cloudFailurePush(
   code: CloudErrorCode,
   error: string,
-): { key: string; options: { error: string; code: CloudErrorCode } } {
-  return { key: FAILURE_KEY_BY_CODE[code], options: { error, code } };
+): {
+  key: string;
+  options: { error: string; errorCode: ErrorCode; code: CloudErrorCode };
+} {
+  return {
+    key: FAILURE_KEY_BY_CODE[code],
+    options: { error, errorCode: classifyError(error), code },
+  };
 }
 
 export function cloudFallbackPush(
   code: CloudErrorCode,
   error: string,
-): { key: string; options: { error: string; code: CloudErrorCode } } {
-  return { key: FALLBACK_KEY_BY_CODE[code], options: { error, code } };
+): {
+  key: string;
+  options: { error: string; errorCode: ErrorCode; code: CloudErrorCode };
+} {
+  return {
+    key: FALLBACK_KEY_BY_CODE[code],
+    options: { error, errorCode: classifyError(error), code },
+  };
 }
 
 /** Reducer helper: classify a cloud-failure push key. */

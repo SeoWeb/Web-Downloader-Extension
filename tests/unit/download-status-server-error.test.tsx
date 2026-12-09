@@ -509,6 +509,7 @@ describe("download-core server-error pushes carry no fallback fields (D2)", () =
     for (const msg of serverErrors) {
       expect(msg.options).toEqual({
         error: "Connection refused",
+        errorCode: "network",
         reason: "server_unavailable",
       });
       expect(msg.options).not.toHaveProperty("canFallback");
@@ -535,6 +536,7 @@ describe("download-core server-error pushes carry no fallback fields (D2)", () =
     expect(typed).toBeDefined();
     expect(typed.options).toEqual({
       error: "Assembly took too long",
+      errorCode: "timeout",
       reason: "assembly_timeout",
     });
     // …and NO push anywhere reintroduces the removed fallback fields.
@@ -548,5 +550,30 @@ describe("download-core server-error pushes carry no fallback fields (D2)", () =
         (c: any[]) => c[0]?.key === "status.serverFallbackOffer",
       ),
     ).toBe(false);
+  });
+
+  it("429 session_limit_exceeded gets its own message and does NOT trigger memory cleanup", async () => {
+    const { HttpError } = await import("../../src/background/server-client");
+    const { memoryManager } = await import("../../src/utils/MemoryManager");
+    const cleanup = vi
+      .spyOn(memoryManager, "forceCleanup")
+      .mockResolvedValue(undefined as any);
+    sc("createSession").mockRejectedValue(
+      new (HttpError as any)(
+        "createSession: 429 — session_limit_exceeded",
+        429,
+        "session_limit_exceeded",
+      ),
+    );
+
+    const { flow, sendMessage } = runDownload(43);
+    await flow;
+
+    const keys = sendMessage.mock.calls.map((c) => c[0]?.key);
+    expect(keys).toContain("status.sessionLimitExceeded");
+    expect(keys).not.toContain("status.memoryLimitError");
+    expect(keys).not.toContain("status.memoryCleanupPerformed");
+    expect(cleanup).not.toHaveBeenCalled();
+    cleanup.mockRestore();
   });
 });

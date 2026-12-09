@@ -447,7 +447,13 @@ export function DownloadComplete({
                   data: { tabId, sessionId: serverSessionId, deleteCloud },
                 });
                 if (result && result.success === false) {
-                  throw new Error(result.error || "Delete failed");
+                  // Carry the machine code; SessionDelete localizes it.
+                  throw Object.assign(
+                    new Error(result.error || "Delete failed"),
+                    {
+                      errorCode: result.errorCode,
+                    },
+                  );
                 }
               }}
             />

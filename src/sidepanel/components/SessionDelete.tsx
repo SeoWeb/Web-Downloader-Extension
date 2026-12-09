@@ -1,3 +1,4 @@
+import { localizeError } from "../../common/error-codes";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckedState } from "@radix-ui/react-checkbox";
@@ -51,7 +52,7 @@ export function SessionDelete({ cloudStatus, onDelete }: SessionDeleteProps) {
       await onDelete({ deleteCloud });
       setPhase("deleted");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(localizeError(t, err));
       setPhase("confirm");
     }
   };

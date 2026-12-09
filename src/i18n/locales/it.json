@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Continua con Google",
       "cloudGoogleCancelled": "Accesso con Google annullato.",
       "cloudGoogleFailed": "Accesso con Google non riuscito. Riprova.",
+      "textOnlyNotApplicable": "Non applicabile ai download di solo testo",
       "downloadContentAsMarkdown": "Scarica contenuto come Markdown"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "Caricamento su PagePocket non riuscito — salvato invece sul tuo computer",
       "pagepocketManageStorage": "Gestisci archiviazione",
       "pagepocketDownloadZipInstead": "Scarica invece come ZIP",
-      "pagepocketCannotSaveTitle": "Impossibile salvare su PagePocket al momento"
+      "pagepocketCannotSaveTitle": "Impossibile salvare su PagePocket al momento",
+      "assemblyPhasePushing_cloud": "Caricamento su PagePocket cloud…",
+      "scrapingStoppedByUser": "Scraping interrotto dall'utente",
+      "linkedPageScrapeFailed": "Scraping non riuscito: {{url}}",
+      "linkedPageTextUploadFailed": "Caricamento del testo della pagina non riuscito: {{url}}",
+      "mainPageTextUploadFailed": "Caricamento del testo della pagina (pagina principale) non riuscito",
+      "backgroundImageFailed": "Immagine di sfondo non riuscita: {{url}}",
+      "backgroundImageCorsBlocked": "Immagine di sfondo bloccata da CORS (risposta opaca): {{url}}",
+      "imageCorsBlocked": "Immagine bloccata da CORS (risposta opaca): {{url}}",
+      "documentCorsBlocked": "Documento bloccato da CORS (risposta opaca): {{url}}",
+      "scriptCorsBlocked": "Script bloccato da CORS (risposta opaca): {{url}}",
+      "sessionLimitExceeded": "Troppe sessioni attive sul server. Elimina le sessioni terminate o attendi un po', poi riprova."
+    },
+    "errors": {
+      "unknown": "Si è verificato un errore imprevisto. Riprova.",
+      "invalidCredentials": "Email o password non corretta.",
+      "emailTaken": "Esiste già un account con questa email.",
+      "rateLimited": "Troppe richieste. Attendi un momento e riprova.",
+      "sessionFull": "Questa sessione ha raggiunto il limite di dimensione.",
+      "urlNotAllowed": "L'indirizzo di questa pagina non può essere archiviato (URL privato o non supportato).",
+      "noActiveSession": "Nessuna sessione server attiva. Riavvia il download.",
+      "timeout": "L'operazione è scaduta. Riprova.",
+      "cloudSizeLimit": "Questa pagina è troppo grande per lo spazio di archiviazione PagePocket cloud (limite di 256 MB).",
+      "cloudAssetLimit": "Questa pagina contiene troppi file per lo spazio di archiviazione PagePocket cloud.",
+      "cloudUploadFailed": "Caricamento su PagePocket cloud non riuscito. Riprova.",
+      "cloudNotConfigured": "Lo spazio di archiviazione PagePocket cloud non è configurato sul server.",
+      "cloudPushInFlight": "Un caricamento per questa sessione è già in corso.",
+      "htmlChunkUploadFailed": "Caricamento del contenuto della pagina sul server non riuscito.",
+      "downloadNetworkFailed": "Download non riuscito a causa di un problema di rete.",
+      "downloadNoSpace": "Spazio libero su disco insufficiente per salvare il download.",
+      "downloadFileFailed": "Impossibile salvare il file.",
+      "downloadBlocked": "Il download è stato bloccato dal browser o da un software di sicurezza.",
+      "downloadTooLarge": "Il file è troppo grande per essere salvato.",
+      "downloadServerFailed": "Download non riuscito a causa di un problema del server.",
+      "downloadInterrupted": "Il download è stato interrotto."
     },
     "permissions": {
       "storage": {

@@ -123,13 +123,18 @@ describe("terminal storage fallback — writer side (task 5.3)", () => {
       downloadFailed: {
         downloadId: 6,
         error: "NETWORK_FAILED",
+        errorCode: "downloadNetworkFailed",
         tabId: 8,
         timestamp: expect.any(Number),
       },
     });
     expect(sendMessageToPanel).toHaveBeenCalledWith(
       "DOWNLOAD_FAILED",
-      { downloadId: 6, error: "NETWORK_FAILED" },
+      {
+        downloadId: 6,
+        error: "NETWORK_FAILED",
+        errorCode: "downloadNetworkFailed",
+      },
       false,
       8,
     );

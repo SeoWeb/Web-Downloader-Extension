@@ -1,3 +1,5 @@
+import i18n from "i18next";
+import { localizeError } from "../../common/error-codes";
 import { sendMessageToBackground } from "../../client/message";
 import { messageActions } from "../../common/message";
 import { DownloadOptions } from "../hooks/useScrapingDownloader";
@@ -67,7 +69,13 @@ export async function handleStartDownload(
       if (response.error) {
         setMessages({
           key: "status.failedWithError",
-          options: { error: response.error },
+          options: {
+            error: localizeError(
+              i18n.t.bind(i18n),
+              response.error,
+              response.errorCode,
+            ),
+          },
         });
       } else {
         setMessages({ key: "status.failed" });

@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Continuer avec Google",
       "cloudGoogleCancelled": "La connexion avec Google a été annulée.",
       "cloudGoogleFailed": "Échec de la connexion avec Google. Veuillez réessayer.",
+      "textOnlyNotApplicable": "Non applicable aux téléchargements en texte seul",
       "downloadContentAsMarkdown": "Télécharger le contenu en Markdown"
     },
     "actions": {
@@ -280,7 +281,41 @@
       "pagepocketFallbackUploadFailed": "Échec de l'envoi vers PagePocket — enregistré à la place sur votre ordinateur",
       "pagepocketManageStorage": "Gérer le stockage",
       "pagepocketDownloadZipInstead": "Télécharger en ZIP à la place",
-      "pagepocketCannotSaveTitle": "Impossible d'enregistrer dans PagePocket pour le moment"
+      "pagepocketCannotSaveTitle": "Impossible d'enregistrer dans PagePocket pour le moment",
+      "assemblyPhasePushing_cloud": "Envoi vers PagePocket cloud…",
+      "scrapingStoppedByUser": "Extraction arrêtée par l'utilisateur",
+      "linkedPageScrapeFailed": "Échec de l'extraction : {{url}}",
+      "linkedPageTextUploadFailed": "Échec de l'envoi du texte de la page : {{url}}",
+      "mainPageTextUploadFailed": "Échec de l'envoi du texte de la page (page principale)",
+      "backgroundImageFailed": "Échec de l'image d'arrière-plan : {{url}}",
+      "backgroundImageCorsBlocked": "Image d'arrière-plan bloquée par CORS (réponse opaque) : {{url}}",
+      "imageCorsBlocked": "Image bloquée par CORS (réponse opaque) : {{url}}",
+      "documentCorsBlocked": "Document bloqué par CORS (réponse opaque) : {{url}}",
+      "scriptCorsBlocked": "Script bloqué par CORS (réponse opaque) : {{url}}",
+      "sessionLimitExceeded": "Trop de sessions actives sur le serveur. Supprimez les sessions terminées ou patientez un moment, puis réessayez."
+    },
+    "errors": {
+      "unknown": "Une erreur inattendue s'est produite. Veuillez réessayer.",
+      "invalidCredentials": "E-mail ou mot de passe incorrect.",
+      "emailTaken": "Un compte avec cet e-mail existe déjà.",
+      "rateLimited": "Trop de requêtes. Veuillez patienter un instant et réessayer.",
+      "sessionFull": "Cette session a atteint sa limite de taille.",
+      "urlNotAllowed": "L'adresse de cette page ne peut pas être archivée (URL privée ou non prise en charge).",
+      "noActiveSession": "Aucune session serveur active. Veuillez relancer le téléchargement.",
+      "timeout": "L'opération a expiré. Veuillez réessayer.",
+      "cloudSizeLimit": "Cette page est trop volumineuse pour le stockage PagePocket cloud (limite de 256 Mo).",
+      "cloudAssetLimit": "Cette page contient trop de fichiers pour le stockage PagePocket cloud.",
+      "cloudUploadFailed": "L'envoi vers PagePocket cloud a échoué. Veuillez réessayer.",
+      "cloudNotConfigured": "Le stockage PagePocket cloud n'est pas configuré sur le serveur.",
+      "cloudPushInFlight": "Un envoi est déjà en cours pour cette session.",
+      "htmlChunkUploadFailed": "L'envoi du contenu de la page vers le serveur a échoué.",
+      "downloadNetworkFailed": "Le téléchargement a échoué en raison d'un problème de réseau.",
+      "downloadNoSpace": "Espace disque libre insuffisant pour enregistrer le téléchargement.",
+      "downloadFileFailed": "Le fichier n'a pas pu être enregistré.",
+      "downloadBlocked": "Le téléchargement a été bloqué par le navigateur ou un logiciel de sécurité.",
+      "downloadTooLarge": "Le fichier est trop volumineux pour être enregistré.",
+      "downloadServerFailed": "Le téléchargement a échoué en raison d'un problème de serveur.",
+      "downloadInterrupted": "Le téléchargement a été interrompu."
     },
     "permissions": {
       "storage": {

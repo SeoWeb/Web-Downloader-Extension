@@ -405,7 +405,9 @@ export function DownloadStatus({
           ? t("status.assemblyFailed")
           : serverError?.reason === "auth_failed"
             ? t("status.authFailed")
-            : t("status.serverError", { error: serverError?.error ?? "" });
+            : t("status.serverError", {
+                error: serverError?.error || t("errors.unknown"),
+              });
 
     // (extension-upgrade-cloud-mode-ux D2) Retry-only error state: the
     // reason-specific message, one Retry action, and a one-line explanation

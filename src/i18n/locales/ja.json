@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Google で続行",
       "cloudGoogleCancelled": "Google ログインがキャンセルされました。",
       "cloudGoogleFailed": "Google ログインに失敗しました。もう一度お試しください。",
+      "textOnlyNotApplicable": "テキストのみのダウンロードには適用されません",
       "downloadContentAsMarkdown": "コンテンツを Markdown としてダウンロード"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "PagePocket へのアップロードに失敗したため、代わりにお使いのコンピューターに保存しました",
       "pagepocketManageStorage": "ストレージを管理",
       "pagepocketDownloadZipInstead": "代わりに ZIP でダウンロード",
-      "pagepocketCannotSaveTitle": "現在 PagePocket に保存できません"
+      "pagepocketCannotSaveTitle": "現在 PagePocket に保存できません",
+      "assemblyPhasePushing_cloud": "PagePocket cloud にアップロード中…",
+      "scrapingStoppedByUser": "ユーザーがスクレイピングを停止しました",
+      "linkedPageScrapeFailed": "スクレイピングに失敗しました: {{url}}",
+      "linkedPageTextUploadFailed": "ページテキストのアップロードに失敗しました: {{url}}",
+      "mainPageTextUploadFailed": "ページテキスト（メインページ）のアップロードに失敗しました",
+      "backgroundImageFailed": "背景画像に失敗しました: {{url}}",
+      "backgroundImageCorsBlocked": "背景画像が CORS によってブロックされました（不透明なレスポンス）: {{url}}",
+      "imageCorsBlocked": "画像が CORS によってブロックされました（不透明なレスポンス）: {{url}}",
+      "documentCorsBlocked": "ドキュメントが CORS によってブロックされました（不透明なレスポンス）: {{url}}",
+      "scriptCorsBlocked": "スクリプトが CORS によってブロックされました（不透明なレスポンス）: {{url}}",
+      "sessionLimitExceeded": "サーバー上のアクティブなセッションが多すぎます。完了したセッションを削除するか、しばらく待ってからもう一度お試しください。"
+    },
+    "errors": {
+      "unknown": "予期しないエラーが発生しました。もう一度お試しください。",
+      "invalidCredentials": "メールアドレスまたはパスワードが正しくありません。",
+      "emailTaken": "このメールアドレスのアカウントはすでに存在します。",
+      "rateLimited": "リクエストが多すぎます。しばらく待ってからもう一度お試しください。",
+      "sessionFull": "このセッションはサイズ上限に達しました。",
+      "urlNotAllowed": "このページのアドレスはアーカイブできません（非公開または未対応の URL）。",
+      "noActiveSession": "アクティブなサーバーセッションがありません。ダウンロードをやり直してください。",
+      "timeout": "操作がタイムアウトしました。もう一度お試しください。",
+      "cloudSizeLimit": "このページは PagePocket cloud ストレージには大きすぎます（上限 256 MB）。",
+      "cloudAssetLimit": "このページは PagePocket cloud ストレージに保存するにはファイル数が多すぎます。",
+      "cloudUploadFailed": "PagePocket cloud へのアップロードに失敗しました。もう一度お試しください。",
+      "cloudNotConfigured": "PagePocket cloud ストレージがサーバーで設定されていません。",
+      "cloudPushInFlight": "このセッションのアップロードはすでに進行中です。",
+      "htmlChunkUploadFailed": "ページコンテンツのサーバーへのアップロードに失敗しました。",
+      "downloadNetworkFailed": "ネットワークの問題によりダウンロードに失敗しました。",
+      "downloadNoSpace": "ダウンロードを保存するための空きディスク容量が足りません。",
+      "downloadFileFailed": "ファイルを保存できませんでした。",
+      "downloadBlocked": "ダウンロードはブラウザまたはセキュリティソフトによってブロックされました。",
+      "downloadTooLarge": "ファイルが大きすぎて保存できません。",
+      "downloadServerFailed": "サーバーの問題によりダウンロードに失敗しました。",
+      "downloadInterrupted": "ダウンロードが中断されました。"
     },
     "permissions": {
       "storage": {

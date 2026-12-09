@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Lanjutkan dengan Google",
       "cloudGoogleCancelled": "Masuk dengan Google dibatalkan.",
       "cloudGoogleFailed": "Masuk dengan Google gagal. Silakan coba lagi.",
+      "textOnlyNotApplicable": "Tidak berlaku untuk unduhan teks saja",
       "downloadContentAsMarkdown": "Unduh konten sebagai Markdown"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "Gagal mengunggah ke PagePocket — disimpan ke komputer Anda",
       "pagepocketManageStorage": "Kelola penyimpanan",
       "pagepocketDownloadZipInstead": "Unduh sebagai ZIP saja",
-      "pagepocketCannotSaveTitle": "Tidak dapat menyimpan ke PagePocket saat ini"
+      "pagepocketCannotSaveTitle": "Tidak dapat menyimpan ke PagePocket saat ini",
+      "assemblyPhasePushing_cloud": "Mengunggah ke PagePocket cloud…",
+      "scrapingStoppedByUser": "Pengambilan data dihentikan oleh pengguna",
+      "linkedPageScrapeFailed": "Gagal mengambil data: {{url}}",
+      "linkedPageTextUploadFailed": "Gagal mengunggah teks halaman: {{url}}",
+      "mainPageTextUploadFailed": "Gagal mengunggah teks halaman (halaman utama)",
+      "backgroundImageFailed": "Gambar latar gagal: {{url}}",
+      "backgroundImageCorsBlocked": "Gambar latar diblokir oleh CORS (respons opaque): {{url}}",
+      "imageCorsBlocked": "Gambar diblokir oleh CORS (respons opaque): {{url}}",
+      "documentCorsBlocked": "Dokumen diblokir oleh CORS (respons opaque): {{url}}",
+      "scriptCorsBlocked": "Skrip diblokir oleh CORS (respons opaque): {{url}}",
+      "sessionLimitExceeded": "Terlalu banyak sesi aktif di server. Hapus sesi yang sudah selesai atau tunggu beberapa saat, lalu coba lagi."
+    },
+    "errors": {
+      "unknown": "Terjadi kesalahan yang tidak terduga. Silakan coba lagi.",
+      "invalidCredentials": "Email atau kata sandi salah.",
+      "emailTaken": "Akun dengan email ini sudah ada.",
+      "rateLimited": "Terlalu banyak permintaan. Harap tunggu sebentar dan coba lagi.",
+      "sessionFull": "Sesi ini telah mencapai batas ukurannya.",
+      "urlNotAllowed": "Alamat halaman ini tidak dapat diarsipkan (URL pribadi atau tidak didukung).",
+      "noActiveSession": "Tidak ada sesi server yang aktif. Silakan mulai unduhan lagi.",
+      "timeout": "Operasi habis waktu. Silakan coba lagi.",
+      "cloudSizeLimit": "Halaman ini terlalu besar untuk penyimpanan PagePocket cloud (batas 256 MB).",
+      "cloudAssetLimit": "Halaman ini memiliki terlalu banyak file untuk penyimpanan PagePocket cloud.",
+      "cloudUploadFailed": "Pengunggahan ke PagePocket cloud gagal. Silakan coba lagi.",
+      "cloudNotConfigured": "Penyimpanan PagePocket cloud belum dikonfigurasi di server.",
+      "cloudPushInFlight": "Pengunggahan untuk sesi ini sedang berlangsung.",
+      "htmlChunkUploadFailed": "Pengunggahan konten halaman ke server gagal.",
+      "downloadNetworkFailed": "Unduhan gagal karena masalah jaringan.",
+      "downloadNoSpace": "Ruang disk kosong tidak cukup untuk menyimpan unduhan.",
+      "downloadFileFailed": "File tidak dapat disimpan.",
+      "downloadBlocked": "Unduhan diblokir oleh browser atau perangkat lunak keamanan.",
+      "downloadTooLarge": "File terlalu besar untuk disimpan.",
+      "downloadServerFailed": "Unduhan gagal karena masalah server.",
+      "downloadInterrupted": "Unduhan terputus."
     },
     "permissions": {
       "storage": {

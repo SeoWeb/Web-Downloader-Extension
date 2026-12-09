@@ -21,7 +21,7 @@ import { RequestPriority, ResourceType } from "../../types/queue";
 /** Maximum @import recursion depth (page-level CSS counts as depth 0). */
 export const CSS_IMPORT_DEPTH_LIMIT = 3;
 
-type SendMessage = (message: string | { key: string; options?: any }) => void;
+type SendMessage = (message: { key: string; options?: any }) => void;
 
 /** One schedulable stylesheet: resolved absolute URL + as-authored reference. */
 interface CssItem {
@@ -78,7 +78,7 @@ function recordFailure(
  */
 function pushToPanelSafely(
   sendMessage: SendMessage,
-  message: string | { key: string; options?: any },
+  message: { key: string; options?: any },
 ): void {
   try {
     Promise.resolve(sendMessage(message)).catch((err) => {
@@ -414,10 +414,10 @@ async function downloadBackgroundImages(
 
     if (!outcome.ok) {
       failCount++;
-      pushToPanelSafely(
-        sendMessage,
-        `Background image failed (${toFailureCategory(outcome.error)}): ${imageUrl}`,
-      );
+      pushToPanelSafely(sendMessage, {
+        key: "status.backgroundImageFailed",
+        options: { url: imageUrl },
+      });
       return;
     }
 
@@ -426,10 +426,10 @@ async function downloadBackgroundImages(
     // Opaque (no-cors) bodies are unreadable — skip with a cors failure.
     if (result.type === "opaque" || result.snapshot.type === "opaque") {
       failCount++;
-      pushToPanelSafely(
-        sendMessage,
-        `Background image CORS-blocked (opaque response): ${imageUrl}`,
-      );
+      pushToPanelSafely(sendMessage, {
+        key: "status.backgroundImageCorsBlocked",
+        options: { url: imageUrl },
+      });
       return;
     }
 

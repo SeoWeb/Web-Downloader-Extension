@@ -186,7 +186,7 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({ success: false, error: "Network error" });
+      expect(result).toMatchObject({ success: false, error: "Network error" });
     });
 
     it("defaults setActive to true when not specified", async () => {
@@ -241,7 +241,7 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         success: false,
         error: "No active server session",
       });
@@ -352,7 +352,10 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({ success: false, error: "chunk too large" });
+      expect(result).toMatchObject({
+        success: false,
+        error: "chunk too large",
+      });
       // A failed chunk never reached the server — hasStreamedHtmlChunks
       // must not claim coverage, or download-core would skip the
       // skeleton-initializing chunk-0 upload.
@@ -534,7 +537,7 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({ success: false, error: "409 Conflict" });
+      expect(result).toMatchObject({ success: false, error: "409 Conflict" });
     });
   });
 
@@ -642,7 +645,7 @@ describe("messageWorker — server-mode message actions", () => {
       );
 
       expect(mock("deleteSession")).not.toHaveBeenCalled();
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         success: false,
         error: "No active server session",
       });
@@ -657,7 +660,7 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({ success: false, error: "Network error" });
+      expect(result).toMatchObject({ success: false, error: "Network error" });
     });
   });
 
@@ -691,7 +694,7 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         success: false,
         configured: true,
         error: "Connection refused",
@@ -840,7 +843,7 @@ describe("messageWorker — server-mode message actions", () => {
 
       for (const [action, data] of actions) {
         const result = await messageWorker(action as any, data, addMessage);
-        expect(result).toEqual({ success: false, error: errorMsg });
+        expect(result).toMatchObject({ success: false, error: errorMsg });
       }
 
       // (D3) SERVER_HEALTH_CHECK adds the `configured` flag to the reply.
@@ -849,7 +852,7 @@ describe("messageWorker — server-mode message actions", () => {
         {},
         addMessage,
       );
-      expect(health).toEqual({
+      expect(health).toMatchObject({
         success: false,
         configured: true,
         error: errorMsg,
@@ -936,7 +939,7 @@ describe("messageWorker — server-mode message actions", () => {
         addMessage,
       );
 
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         success: false,
         error: "upload failed: retries exhausted",
       });

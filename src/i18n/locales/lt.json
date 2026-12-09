@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Tęsti su Google",
       "cloudGoogleCancelled": "Prisijungimas su Google atšauktas.",
       "cloudGoogleFailed": "Prisijungti su Google nepavyko. Bandykite dar kartą.",
+      "textOnlyNotApplicable": "Netaikoma tik teksto atsisiuntimams",
       "downloadContentAsMarkdown": "Atsisiųsti turinį kaip Markdown"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "Įkelti į „PagePocket“ nepavyko — vietoj to išsaugota jūsų kompiuteryje",
       "pagepocketManageStorage": "Tvarkyti saugyklą",
       "pagepocketDownloadZipInstead": "Vietoj to atsisiųsti kaip ZIP",
-      "pagepocketCannotSaveTitle": "Šiuo metu negalima išsaugoti „PagePocket“"
+      "pagepocketCannotSaveTitle": "Šiuo metu negalima išsaugoti „PagePocket“",
+      "assemblyPhasePushing_cloud": "Įkeliama į „PagePocket cloud“…",
+      "scrapingStoppedByUser": "Vartotojas sustabdė duomenų rinkimą",
+      "linkedPageScrapeFailed": "Nepavyko surinkti duomenų: {{url}}",
+      "linkedPageTextUploadFailed": "Nepavyko įkelti puslapio teksto: {{url}}",
+      "mainPageTextUploadFailed": "Nepavyko įkelti puslapio teksto (pagrindinis puslapis)",
+      "backgroundImageFailed": "Nepavyko gauti fono vaizdo: {{url}}",
+      "backgroundImageCorsBlocked": "Fono vaizdą užblokavo CORS (nepermatomas atsakas): {{url}}",
+      "imageCorsBlocked": "Vaizdą užblokavo CORS (nepermatomas atsakas): {{url}}",
+      "documentCorsBlocked": "Dokumentą užblokavo CORS (nepermatomas atsakas): {{url}}",
+      "scriptCorsBlocked": "Scenarijų užblokavo CORS (nepermatomas atsakas): {{url}}",
+      "sessionLimitExceeded": "Serveryje per daug aktyvių sesijų. Ištrinkite baigtas sesijas arba šiek tiek palaukite ir bandykite dar kartą."
+    },
+    "errors": {
+      "unknown": "Įvyko netikėta klaida. Bandykite dar kartą.",
+      "invalidCredentials": "Neteisingas el. paštas arba slaptažodis.",
+      "emailTaken": "Paskyra su šiuo el. paštu jau egzistuoja.",
+      "rateLimited": "Per daug užklausų. Šiek tiek palaukite ir bandykite dar kartą.",
+      "sessionFull": "Ši sesija pasiekė dydžio limitą.",
+      "urlNotAllowed": "Šio puslapio adreso negalima archyvuoti (privatus arba nepalaikomas URL).",
+      "noActiveSession": "Nėra aktyvios serverio sesijos. Pradėkite atsisiuntimą iš naujo.",
+      "timeout": "Operacijos laikas baigėsi. Bandykite dar kartą.",
+      "cloudSizeLimit": "Šis puslapis per didelis „PagePocket cloud“ saugyklai (256 MB riba).",
+      "cloudAssetLimit": "Šiame puslapyje per daug failų „PagePocket cloud“ saugyklai.",
+      "cloudUploadFailed": "Įkelti į „PagePocket cloud“ nepavyko. Bandykite dar kartą.",
+      "cloudNotConfigured": "„PagePocket cloud“ saugykla serveryje nesukonfigūruota.",
+      "cloudPushInFlight": "Šios sesijos įkėlimas jau vykdomas.",
+      "htmlChunkUploadFailed": "Nepavyko įkelti puslapio turinio į serverį.",
+      "downloadNetworkFailed": "Atsisiuntimas nepavyko dėl tinklo problemos.",
+      "downloadNoSpace": "Nepakanka laisvos disko vietos atsisiuntimui išsaugoti.",
+      "downloadFileFailed": "Nepavyko išsaugoti failo.",
+      "downloadBlocked": "Atsisiuntimą užblokavo naršyklė arba saugos programinė įranga.",
+      "downloadTooLarge": "Failas per didelis, kad būtų išsaugotas.",
+      "downloadServerFailed": "Atsisiuntimas nepavyko dėl serverio problemos.",
+      "downloadInterrupted": "Atsisiuntimas buvo nutrauktas."
     },
     "permissions": {
       "storage": {
@@ -332,7 +367,9 @@
       "rate": "Įvertinti plėtinį",
       "prompt": "Ar patinka plėtinys?",
       "ariaLabel_one": "Įvertinti {{count}} žvaigždute",
-      "ariaLabel_other": "Įvertinti {{count}} žvaigždutėmis"
+      "ariaLabel_few": "Įvertinti {{count}} žvaigždutėmis",
+      "ariaLabel_many": "Įvertinti {{count}} žvaigždutės",
+      "ariaLabel_other": "Įvertinti {{count}} žvaigždučių"
     },
     "featureRequest": {
       "title": "Pateikti užklausą dėl funkcijos",

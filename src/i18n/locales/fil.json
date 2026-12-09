@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Magpatuloy gamit ang Google",
       "cloudGoogleCancelled": "Kinansela ang pag-sign in gamit ang Google.",
       "cloudGoogleFailed": "Nabigo ang pag-sign in gamit ang Google. Pakisubukang muli.",
+      "textOnlyNotApplicable": "Hindi naaangkop sa mga text-only na download",
       "downloadContentAsMarkdown": "I-download ang content bilang Markdown"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "Nabigo ang pag-upload sa PagePocket — na-save na lang sa iyong computer",
       "pagepocketManageStorage": "Pamahalaan ang storage",
       "pagepocketDownloadZipInstead": "I-download na lang bilang ZIP",
-      "pagepocketCannotSaveTitle": "Hindi makapag-save sa PagePocket ngayon"
+      "pagepocketCannotSaveTitle": "Hindi makapag-save sa PagePocket ngayon",
+      "assemblyPhasePushing_cloud": "Ina-upload sa PagePocket cloud…",
+      "scrapingStoppedByUser": "Itinigil ng user ang pag-scrape",
+      "linkedPageScrapeFailed": "Nabigo ang pag-scrape: {{url}}",
+      "linkedPageTextUploadFailed": "Nabigo ang pag-upload ng text ng page: {{url}}",
+      "mainPageTextUploadFailed": "Nabigo ang pag-upload ng text ng page (pangunahing page)",
+      "backgroundImageFailed": "Nabigo ang background image: {{url}}",
+      "backgroundImageCorsBlocked": "Na-block ng CORS ang background image (opaque na response): {{url}}",
+      "imageCorsBlocked": "Na-block ng CORS ang larawan (opaque na response): {{url}}",
+      "documentCorsBlocked": "Na-block ng CORS ang dokumento (opaque na response): {{url}}",
+      "scriptCorsBlocked": "Na-block ng CORS ang script (opaque na response): {{url}}",
+      "sessionLimitExceeded": "Masyadong maraming aktibong session sa server. Magtanggal ng mga natapos na session o maghintay sandali, pagkatapos ay subukang muli."
+    },
+    "errors": {
+      "unknown": "Nagkaroon ng hindi inaasahang error. Pakisubukang muli.",
+      "invalidCredentials": "Maling email o password.",
+      "emailTaken": "May account na gamit ang email na ito.",
+      "rateLimited": "Masyadong maraming request. Maghintay sandali at subukang muli.",
+      "sessionFull": "Naabot na ng session na ito ang limitasyon sa laki.",
+      "urlNotAllowed": "Hindi maaaring i-archive ang address ng page na ito (pribado o hindi sinusuportahang URL).",
+      "noActiveSession": "Walang aktibong session sa server. Pakisimulan muli ang download.",
+      "timeout": "Nag-time out ang operasyon. Pakisubukang muli.",
+      "cloudSizeLimit": "Masyadong malaki ang page na ito para sa PagePocket cloud storage (limitasyong 256 MB).",
+      "cloudAssetLimit": "Masyadong maraming file ang page na ito para sa PagePocket cloud storage.",
+      "cloudUploadFailed": "Nabigo ang pag-upload sa PagePocket cloud. Pakisubukang muli.",
+      "cloudNotConfigured": "Hindi naka-configure ang PagePocket cloud storage sa server.",
+      "cloudPushInFlight": "May kasalukuyang upload na para sa session na ito.",
+      "htmlChunkUploadFailed": "Nabigo ang pag-upload ng nilalaman ng page sa server.",
+      "downloadNetworkFailed": "Nabigo ang download dahil sa problema sa network.",
+      "downloadNoSpace": "Walang sapat na libreng espasyo sa disk para i-save ang download.",
+      "downloadFileFailed": "Hindi ma-save ang file.",
+      "downloadBlocked": "Na-block ang download ng browser o ng security software.",
+      "downloadTooLarge": "Masyadong malaki ang file para ma-save.",
+      "downloadServerFailed": "Nabigo ang download dahil sa problema sa server.",
+      "downloadInterrupted": "Naantala ang download."
     },
     "permissions": {
       "storage": {

@@ -698,7 +698,10 @@ describe("navigation completion matching (tasks 4.1, 4.2)", () => {
     await done;
 
     expect(mockChromeScriptingExecuteScript).not.toHaveBeenCalled();
-    expect(messages).toContain("Failed to scrape: https://example.com/about");
+    expect(messages).toContainEqual({
+      key: "status.linkedPageScrapeFailed",
+      options: { url: "https://example.com/about" },
+    });
   });
 });
 

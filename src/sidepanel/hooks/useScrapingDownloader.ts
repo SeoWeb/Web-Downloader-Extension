@@ -1,3 +1,4 @@
+import { ERROR_CODE_KEYS, localizeError } from "../../common/error-codes";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -436,7 +437,9 @@ export function useScrapingDownloader({
             ...prev,
             {
               key: "status.serverSessionFailed",
-              options: { error: result.error },
+              options: {
+                error: localizeError(t, result.error, result.errorCode),
+              },
             },
           ]);
         }
@@ -476,8 +479,9 @@ export function useScrapingDownloader({
               {
                 key: "status.failedWithError",
                 options: {
-                  error:
-                    result.error || "HTML chunk upload failed after retries",
+                  error: result.error
+                    ? localizeError(t, result.error, result.errorCode)
+                    : t(ERROR_CODE_KEYS.htmlChunkUploadFailed),
                 },
               },
             ]);
@@ -491,8 +495,8 @@ export function useScrapingDownloader({
               options: {
                 error:
                   err instanceof Error
-                    ? err.message
-                    : "HTML chunk upload failed",
+                    ? localizeError(t, err)
+                    : t(ERROR_CODE_KEYS.htmlChunkUploadFailed),
               },
             },
           ]);

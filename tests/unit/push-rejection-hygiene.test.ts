@@ -777,7 +777,10 @@ describe("push rejection hygiene — linked page scraper", () => {
         key: "status.linkedPageProgress",
         options: { current: 1, total: 1, isPaused: false, phase: "internal" },
       },
-      "Failed to scrape: https://fixture.test/linked.html",
+      {
+        key: "status.linkedPageScrapeFailed",
+        options: { url: "https://fixture.test/linked.html" },
+      },
       {
         key: "status.linkedPagesComplete",
         options: { succeeded: 0, failed: 1 },
@@ -802,7 +805,10 @@ describe("push rejection hygiene — linked page scraper", () => {
         key: "status.linkedPageProgress",
         options: { current: 1, total: 1, isPaused: false, phase: "internal" },
       },
-      "Failed to scrape: https://fixture.test/linked.html",
+      {
+        key: "status.linkedPageScrapeFailed",
+        options: { url: "https://fixture.test/linked.html" },
+      },
       {
         key: "status.linkedPagesComplete",
         options: { succeeded: 0, failed: 1 },
@@ -827,7 +833,7 @@ describe("push rejection hygiene — linked page scraper", () => {
     expect(unhandled.reasons).toEqual([]);
     expect(unhandled.messages).toEqual([]);
     expect(rejectedPushes).toEqual([
-      "Scraping stopped by user",
+      { key: "status.scrapingStoppedByUser" },
       {
         key: "status.linkedPagesComplete",
         options: { succeeded: 0, failed: 0 },
@@ -895,7 +901,10 @@ describe("push rejection hygiene — linked page scraper", () => {
         key: "status.linkedPageProgress",
         options: { current: 1, total: 1, isPaused: false, phase: "external" },
       },
-      "Failed to scrape: https://other.org/page",
+      {
+        key: "status.linkedPageScrapeFailed",
+        options: { url: "https://other.org/page" },
+      },
       {
         key: "status.linkedPagesComplete",
         options: { succeeded: 0, failed: 1 },
@@ -1036,7 +1045,10 @@ describe("push rejection hygiene — file handlers", () => {
   const MIXED_IMAGE_PUSHES = [
     { key: "status.imagesProgress", options: { completed: 1, total: 3 } },
     { key: "status.imagesProgress", options: { completed: 2, total: 3 } },
-    "Image CORS-blocked (opaque response): https://fixture.test/opaque.png",
+    {
+      key: "status.imageCorsBlocked",
+      options: { url: "https://fixture.test/opaque.png" },
+    },
     { key: "status.imagesProgress", options: { completed: 3, total: 3 } },
     {
       key: "status.imagesSummary",
@@ -1143,9 +1155,15 @@ describe("push rejection hygiene — file handlers", () => {
     expect(rejectedPushes).toEqual([
       { key: "status.cssProgress", options: { completed: 1, total: 1 } },
       { key: "status.bgImagesProgress", options: { completed: 1, total: 2 } },
-      "Background image CORS-blocked (opaque response): https://fixture.test/bg-opaque.png",
+      {
+        key: "status.backgroundImageCorsBlocked",
+        options: { url: "https://fixture.test/bg-opaque.png" },
+      },
       { key: "status.bgImagesProgress", options: { completed: 2, total: 2 } },
-      "Background image failed (network): https://fixture.test/bg-offline.png",
+      {
+        key: "status.backgroundImageFailed",
+        options: { url: "https://fixture.test/bg-offline.png" },
+      },
       {
         key: "status.bgImagesSummary",
         options: { succeeded: 0, failed: 2, skipped: 0 },
@@ -1201,9 +1219,15 @@ describe("push rejection hygiene — file handlers", () => {
     expect(send.mock.calls.map((call) => call[0])).toEqual([
       { key: "status.cssProgress", options: { completed: 1, total: 1 } },
       { key: "status.bgImagesProgress", options: { completed: 1, total: 3 } },
-      "Background image CORS-blocked (opaque response): https://fixture.test/bg-opaque.png",
+      {
+        key: "status.backgroundImageCorsBlocked",
+        options: { url: "https://fixture.test/bg-opaque.png" },
+      },
       { key: "status.bgImagesProgress", options: { completed: 2, total: 3 } },
-      "Background image failed (network): https://fixture.test/bg-offline.png",
+      {
+        key: "status.backgroundImageFailed",
+        options: { url: "https://fixture.test/bg-offline.png" },
+      },
       { key: "status.bgImagesProgress", options: { completed: 3, total: 3 } },
       {
         key: "status.bgImagesSummary",

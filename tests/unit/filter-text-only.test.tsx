@@ -106,7 +106,8 @@ const { isTextOnlyDownload, normalizeTextOnlyOptions } =
 // React 19 requires this flag for act() outside its own test renderer.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const TEXT_ONLY_HINT = "Not applicable to text-only downloads";
+// `t` is mocked as identity, so the hint renders as its i18n key.
+const TEXT_ONLY_HINT = "filter.textOnlyNotApplicable";
 
 /** The four toggles that are inapplicable to text-only downloads. */
 const TEXT_ONLY_DISABLED_IDS = [
@@ -227,7 +228,7 @@ describe("Filter — text-only mode disables inapplicable toggles (D7)", () => {
       ).toBe(false);
     }
 
-    // Short visible hint (hardcoded English per D7)
+    // Short visible hint (i18n key, since t is identity-mocked)
     expect(ui.container.textContent).toContain(TEXT_ONLY_HINT);
 
     ui.unmount();

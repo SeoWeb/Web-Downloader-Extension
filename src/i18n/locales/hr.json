@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Nastavi s Googleom",
       "cloudGoogleCancelled": "Prijava putem Googlea je otkazana.",
       "cloudGoogleFailed": "Prijava putem Googlea nije uspjela. Pokušajte ponovno.",
+      "textOnlyNotApplicable": "Nije primjenjivo na preuzimanja samo teksta",
       "downloadContentAsMarkdown": "Preuzmi sadržaj kao Markdown"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "Prijenos na PagePocket nije uspio — umjesto toga spremljeno na vaše računalo",
       "pagepocketManageStorage": "Upravljanje pohranom",
       "pagepocketDownloadZipInstead": "Umjesto toga preuzmi kao ZIP",
-      "pagepocketCannotSaveTitle": "Trenutno nije moguće spremiti u PagePocket"
+      "pagepocketCannotSaveTitle": "Trenutno nije moguće spremiti u PagePocket",
+      "assemblyPhasePushing_cloud": "Prijenos na PagePocket cloud…",
+      "scrapingStoppedByUser": "Korisnik je zaustavio prikupljanje",
+      "linkedPageScrapeFailed": "Prikupljanje nije uspjelo: {{url}}",
+      "linkedPageTextUploadFailed": "Prijenos teksta stranice nije uspio: {{url}}",
+      "mainPageTextUploadFailed": "Prijenos teksta stranice (glavna stranica) nije uspio",
+      "backgroundImageFailed": "Slika pozadine nije uspjela: {{url}}",
+      "backgroundImageCorsBlocked": "Sliku pozadine blokirao je CORS (neprozirni odgovor): {{url}}",
+      "imageCorsBlocked": "Sliku je blokirao CORS (neprozirni odgovor): {{url}}",
+      "documentCorsBlocked": "Dokument je blokirao CORS (neprozirni odgovor): {{url}}",
+      "scriptCorsBlocked": "Skriptu je blokirao CORS (neprozirni odgovor): {{url}}",
+      "sessionLimitExceeded": "Na poslužitelju ima previše aktivnih sesija. Izbrišite završene sesije ili pričekajte neko vrijeme, pa pokušajte ponovno."
+    },
+    "errors": {
+      "unknown": "Došlo je do neočekivane pogreške. Pokušajte ponovno.",
+      "invalidCredentials": "Neispravna e-adresa ili lozinka.",
+      "emailTaken": "Račun s ovom e-adresom već postoji.",
+      "rateLimited": "Previše zahtjeva. Pričekajte trenutak i pokušajte ponovno.",
+      "sessionFull": "Ova je sesija dosegnula ograničenje veličine.",
+      "urlNotAllowed": "Adresa ove stranice ne može se arhivirati (privatni ili nepodržani URL).",
+      "noActiveSession": "Nema aktivne sesije poslužitelja. Ponovno pokrenite preuzimanje.",
+      "timeout": "Operacija je istekla. Pokušajte ponovno.",
+      "cloudSizeLimit": "Ova je stranica prevelika za pohranu u PagePocket cloudu (ograničenje od 256 MB).",
+      "cloudAssetLimit": "Ova stranica ima previše datoteka za pohranu u PagePocket cloudu.",
+      "cloudUploadFailed": "Prijenos na PagePocket cloud nije uspio. Pokušajte ponovno.",
+      "cloudNotConfigured": "Pohrana PagePocket cloud nije konfigurirana na poslužitelju.",
+      "cloudPushInFlight": "Prijenos za ovu sesiju već je u tijeku.",
+      "htmlChunkUploadFailed": "Prijenos sadržaja stranice na poslužitelj nije uspio.",
+      "downloadNetworkFailed": "Preuzimanje nije uspjelo zbog problema s mrežom.",
+      "downloadNoSpace": "Nema dovoljno slobodnog prostora na disku za spremanje preuzimanja.",
+      "downloadFileFailed": "Datoteku nije bilo moguće spremiti.",
+      "downloadBlocked": "Preuzimanje je blokirao preglednik ili sigurnosni softver.",
+      "downloadTooLarge": "Datoteka je prevelika za spremanje.",
+      "downloadServerFailed": "Preuzimanje nije uspjelo zbog problema s poslužiteljem.",
+      "downloadInterrupted": "Preuzimanje je prekinuto."
     },
     "permissions": {
       "storage": {
@@ -332,7 +367,8 @@
       "rate": "Ocijeni proširenje",
       "prompt": "Uživate li u proširenju?",
       "ariaLabel_one": "Ocijeni sa {{count}} zvjezdicom",
-      "ariaLabel_other": "Ocijeni sa {{count}} zvjezdice"
+      "ariaLabel_few": "Ocijeni sa {{count}} zvjezdice",
+      "ariaLabel_other": "Ocijeni sa {{count}} zvjezdica"
     },
     "featureRequest": {
       "title": "Zatraži značajku",

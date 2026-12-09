@@ -74,6 +74,7 @@
       "cloudContinueWithGoogle": "Folytatás Google-lel",
       "cloudGoogleCancelled": "A Google-bejelentkezés megszakadt.",
       "cloudGoogleFailed": "A Google-bejelentkezés sikertelen. Kérjük, próbálja újra.",
+      "textOnlyNotApplicable": "Nem alkalmazható csak szöveges letöltéseknél",
       "downloadContentAsMarkdown": "Tartalom letöltése Markdown formátumban"
     },
     "actions": {
@@ -275,7 +276,41 @@
       "pagepocketFallbackUploadFailed": "A PagePocketre való feltöltés sikertelen — helyette a számítógépére mentve",
       "pagepocketManageStorage": "Tárhely kezelése",
       "pagepocketDownloadZipInstead": "Letöltés inkább ZIP-ként",
-      "pagepocketCannotSaveTitle": "Jelenleg nem lehet menteni a PagePocketbe"
+      "pagepocketCannotSaveTitle": "Jelenleg nem lehet menteni a PagePocketbe",
+      "assemblyPhasePushing_cloud": "Feltöltés a PagePocket felhőbe…",
+      "scrapingStoppedByUser": "A felhasználó leállította a lekérést",
+      "linkedPageScrapeFailed": "A lekérés sikertelen: {{url}}",
+      "linkedPageTextUploadFailed": "Az oldal szövegének feltöltése sikertelen: {{url}}",
+      "mainPageTextUploadFailed": "Az oldal szövegének feltöltése sikertelen (főoldal)",
+      "backgroundImageFailed": "A háttérkép sikertelen: {{url}}",
+      "backgroundImageCorsBlocked": "A háttérképet a CORS blokkolta (átlátszatlan válasz): {{url}}",
+      "imageCorsBlocked": "A képet a CORS blokkolta (átlátszatlan válasz): {{url}}",
+      "documentCorsBlocked": "A dokumentumot a CORS blokkolta (átlátszatlan válasz): {{url}}",
+      "scriptCorsBlocked": "A szkriptet a CORS blokkolta (átlátszatlan válasz): {{url}}",
+      "sessionLimitExceeded": "Túl sok aktív munkamenet van a szerveren. Törölje a befejezett munkameneteket, vagy várjon egy kicsit, majd próbálja újra."
+    },
+    "errors": {
+      "unknown": "Váratlan hiba történt. Kérjük, próbálja újra.",
+      "invalidCredentials": "Helytelen e-mail-cím vagy jelszó.",
+      "emailTaken": "Ezzel az e-mail-címmel már létezik fiók.",
+      "rateLimited": "Túl sok kérés. Kérjük, várjon egy pillanatot, és próbálja újra.",
+      "sessionFull": "Ez a munkamenet elérte a méretkorlátot.",
+      "urlNotAllowed": "Ez az oldalcím nem archiválható (privát vagy nem támogatott URL).",
+      "noActiveSession": "Nincs aktív szervermunkamenet. Kérjük, indítsa újra a letöltést.",
+      "timeout": "A művelet időtúllépés miatt megszakadt. Kérjük, próbálja újra.",
+      "cloudSizeLimit": "Ez az oldal túl nagy a PagePocket felhőtárhelyhez (256 MB-os korlát).",
+      "cloudAssetLimit": "Ez az oldal túl sok fájlt tartalmaz a PagePocket felhőtárhelyhez.",
+      "cloudUploadFailed": "A PagePocket felhőbe való feltöltés sikertelen. Kérjük, próbálja újra.",
+      "cloudNotConfigured": "A PagePocket felhőtárhely nincs beállítva a szerveren.",
+      "cloudPushInFlight": "Ehhez a munkamenethez már folyamatban van egy feltöltés.",
+      "htmlChunkUploadFailed": "Az oldaltartalom szerverre való feltöltése sikertelen.",
+      "downloadNetworkFailed": "A letöltés hálózati probléma miatt sikertelen.",
+      "downloadNoSpace": "Nincs elég szabad lemezterület a letöltés mentéséhez.",
+      "downloadFileFailed": "A fájlt nem sikerült menteni.",
+      "downloadBlocked": "A letöltést a böngésző vagy a biztonsági szoftver blokkolta.",
+      "downloadTooLarge": "A fájl túl nagy a mentéshez.",
+      "downloadServerFailed": "A letöltés szerverprobléma miatt sikertelen.",
+      "downloadInterrupted": "A letöltés megszakadt."
     },
     "permissions": {
       "storage": {

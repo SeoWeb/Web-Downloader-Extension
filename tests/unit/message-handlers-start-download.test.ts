@@ -8,7 +8,7 @@
  *
  * Under test (handleStartDownload):
  * - a { success: false, error } response surfaces status.failedWithError
- *   with the error text and invokes the onFailure reset hook;
+ *   with the mapped (translated) error and invokes the onFailure reset hook;
  * - a failure WITHOUT error text falls back to status.failed;
  * - a successful response is returned untouched and stays silent.
  */
@@ -17,6 +17,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/client/message", () => ({
   sendMessageToBackground: vi.fn(),
+}));
+
+// Identity translator: the panel resolves raw error text to an i18n KEY via
+// the error-code layer, never to the raw English.
+vi.mock("i18next", () => ({
+  default: { t: (key: string) => key },
 }));
 
 import { handleStartDownload } from "../../src/sidepanel/utils/messageHandlers";
@@ -48,7 +54,7 @@ describe("handleStartDownload — response-carried failure (Round 9 Fix 4)", () 
     expect(result).toBeUndefined();
     expect(setMessages).toHaveBeenCalledWith({
       key: "status.failedWithError",
-      options: { error: "Server session expired" },
+      options: { error: "errors.unknown" },
     });
     expect(onFailure).toHaveBeenCalledWith("Server session expired");
   });
@@ -123,7 +129,7 @@ describe("handleStartDownload — response-carried failure (Round 9 Fix 4)", () 
     expect(result).toBeUndefined();
     expect(setMessages).toHaveBeenCalledWith({
       key: "status.failedWithError",
-      options: { error: "boom" },
+      options: { error: "errors.unknown" },
     });
   });
 });

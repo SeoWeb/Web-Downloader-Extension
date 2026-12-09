@@ -4,6 +4,7 @@ import "./popup.css";
 import "./styles/rtl.css"; // RTL support styles
 import "./i18n/config"; // Initialize i18n
 import { useTranslation } from "react-i18next";
+import { localizeError, localizeMessage } from "./common/error-codes";
 import { MessageAction, messageActions } from "./common/message";
 import { Message } from "./components/Actions";
 import { MainContent } from "./sidepanel/components/MainContent";
@@ -363,7 +364,7 @@ export default function SidePanel() {
   );
 
   const applyDownloadFailedState = useCallback(
-    (data: { error?: string }) => {
+    (data: { error?: string; errorCode?: string }) => {
       resolvedTerminalRef.current = "failed";
       // Download failed or was interrupted
       // Reset messages to connected status with error message
@@ -371,7 +372,11 @@ export default function SidePanel() {
         { key: "status.connected" },
         {
           key: "status.failedWithError",
-          options: { error: data.error || t("app.unknownError") },
+          options: {
+            error: data.error
+              ? localizeError(t, data.error, data.errorCode)
+              : t("app.unknownError"),
+          },
         },
       ]);
       setIsScraping(false);
@@ -602,6 +607,9 @@ export default function SidePanel() {
           return "PONG";
 
         case messageActions.PANEL_MESSAGE:
+          // Resolve `options.error` (+ `errorCode`) to translated text ONCE,
+          // at intake, so no raw English reaches a translated template.
+          data = { ...data, message: localizeMessage(t, data?.message) };
           // (Fix 1 — D1) Route by download identity, not the live focused
           // tab. Progress-class keys apply only on identity match;
           // terminal-class keys are always evaluated and resolve the UI
@@ -833,6 +841,7 @@ export default function SidePanel() {
       applyDownloadCancelledState,
       applyDownloadInterruptedState,
       resetWatchdog,
+      t,
     ],
   ); // Add setDownloadResponse + terminal appliers + watchdog reset to dependencies
 
@@ -956,7 +965,11 @@ export default function SidePanel() {
         { key: "status.connected" },
         {
           key: "status.failedWithError",
-          options: { error: lastError || t("app.unknownError") },
+          options: {
+            error: lastError
+              ? localizeError(t, lastError)
+              : t("app.unknownError"),
+          },
         },
       ]);
       setIsScraping(false);

@@ -15,17 +15,17 @@ export default function Actions({ messages }: { messages: Message[] }) {
   const steps = [
     {
       id: "connect",
-      label: t("status.connected", "Connected"),
+      label: t("status.connected"),
       keyMatch: ["status.connected", "status.waiting"],
     },
     {
       id: "scrape",
-      label: t("status.scraping", "Scraping Content"),
+      label: t("status.scraping"),
       keyMatch: ["status.scraping", "status.scraped"],
     },
     {
       id: "upload",
-      label: t("status.uploadingResources", "Uploading Resources"),
+      label: t("status.uploadingResources"),
       keyMatch: [
         "status.uploadProgress",
         "status.waitingForUploads",
@@ -35,7 +35,7 @@ export default function Actions({ messages }: { messages: Message[] }) {
     },
     {
       id: "assemble",
-      label: t("status.assemblingServer", "Assembling on Server"),
+      label: t("status.assemblingServer"),
       keyMatch: [
         "status.assemblingServer",
         "status.assemblyProgress",
@@ -44,7 +44,7 @@ export default function Actions({ messages }: { messages: Message[] }) {
     },
     {
       id: "complete",
-      label: t("status.complete", "Complete"),
+      label: t("status.complete"),
       keyMatch: ["status.complete"],
     },
   ];
@@ -80,11 +80,11 @@ export default function Actions({ messages }: { messages: Message[] }) {
       // (multipage-download-fixes 5.7) Honest merge wording for text-only
       // runs — the downloadHtml flag rides on the assemblyProgress payload.
       if (raw === "merging_html" && options.downloadHtml === false) {
-        options.phase = t("status.assemblyPhaseMerging_html_text", raw);
+        options.phase = t("status.assemblyPhaseMerging_html_text");
       } else {
         options.phase = t(
           `status.assemblyPhase${raw.charAt(0).toUpperCase()}${raw.slice(1)}`,
-          raw,
+          { defaultValue: t("status.packing") },
         );
       }
     }

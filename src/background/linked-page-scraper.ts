@@ -150,8 +150,8 @@ export function normalizeNavigationUrl(raw: string): string {
  * pipeline. A successful push behaves exactly as the bare call did.
  */
 function pushToPanelSafely(
-  sendMessage: (message: string | { key: string; options?: any }) => unknown,
-  message: string | { key: string; options?: any },
+  sendMessage: (message: { key: string; options?: any }) => unknown,
+  message: { key: string; options?: any },
 ): void {
   try {
     Promise.resolve(sendMessage(message)).catch((err) => {
@@ -476,7 +476,7 @@ export class LinkedPageScraper {
   async processQueue(
     tabId: number,
     storage: IStorageAdapter,
-    sendMessage: (message: string | { key: string; options?: any }) => void,
+    sendMessage: (message: { key: string; options?: any }) => void,
     context?: DownloadContext,
   ): Promise<void> {
     const totalInternal = this.internalQueue.length;
@@ -500,7 +500,7 @@ export class LinkedPageScraper {
     for (let i = 0; i < this.internalQueue.length; i++) {
       // Check stop flag
       if (this.isStopped) {
-        pushToPanelSafely(sendMessage, "Scraping stopped by user");
+        pushToPanelSafely(sendMessage, { key: "status.scrapingStoppedByUser" });
         break;
       }
 
@@ -589,10 +589,10 @@ export class LinkedPageScraper {
               `[LinkedPageScraper] Text upload failed for ${job.url}:`,
               textError instanceof Error ? textError.message : textError,
             );
-            pushToPanelSafely(
-              sendMessage,
-              `Failed to upload page text: ${job.url}`,
-            );
+            pushToPanelSafely(sendMessage, {
+              key: "status.linkedPageTextUploadFailed",
+              options: { url: job.url },
+            });
           }
         }
       } catch (error) {
@@ -618,7 +618,10 @@ export class LinkedPageScraper {
         }
         job.status = "failed";
         this.failCount++;
-        pushToPanelSafely(sendMessage, `Failed to scrape: ${job.url}`);
+        pushToPanelSafely(sendMessage, {
+          key: "status.linkedPageScrapeFailed",
+          options: { url: job.url },
+        });
       }
 
       // Add delay between pages to avoid rate limiting
@@ -635,7 +638,9 @@ export class LinkedPageScraper {
       for (let i = 0; i < this.externalQueue.length; i++) {
         // Check stop flag
         if (this.isStopped) {
-          pushToPanelSafely(sendMessage, "Scraping stopped by user");
+          pushToPanelSafely(sendMessage, {
+            key: "status.scrapingStoppedByUser",
+          });
           break;
         }
 
@@ -714,10 +719,10 @@ export class LinkedPageScraper {
                 `[LinkedPageScraper] Text upload failed for ${job.url}:`,
                 textError instanceof Error ? textError.message : textError,
               );
-              pushToPanelSafely(
-                sendMessage,
-                `Failed to upload page text: ${job.url}`,
-              );
+              pushToPanelSafely(sendMessage, {
+                key: "status.linkedPageTextUploadFailed",
+                options: { url: job.url },
+              });
             }
           }
         } catch (error) {
@@ -740,7 +745,10 @@ export class LinkedPageScraper {
           }
           job.status = "failed";
           this.failCount++;
-          pushToPanelSafely(sendMessage, `Failed to scrape: ${job.url}`);
+          pushToPanelSafely(sendMessage, {
+            key: "status.linkedPageScrapeFailed",
+            options: { url: job.url },
+          });
         }
 
         if (
@@ -967,7 +975,7 @@ export class LinkedPageScraper {
     tabId: number,
     url: string,
     storage: IStorageAdapter,
-    sendMessage: (message: string | { key: string; options?: any }) => void,
+    sendMessage: (message: { key: string; options?: any }) => void,
     context?: DownloadContext,
   ): Promise<ScrapedPageData> {
     // Navigate to the page and wait for it to load
@@ -1338,7 +1346,7 @@ export class LinkedPageScraper {
     },
     storage: IStorageAdapter,
     pageUrl: string,
-    sendMessage: (message: string | { key: string; options?: any }) => void,
+    sendMessage: (message: { key: string; options?: any }) => void,
     context?: DownloadContext,
   ): Promise<Map<string, string>> {
     const localFilenameMap = new Map<string, string>();

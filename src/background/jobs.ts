@@ -27,7 +27,7 @@ export async function startDownload(
   html: string,
   tabUrl: string,
   downloadOptions: any,
-  addMessage: (message: string | { key: string; options?: any }) => void,
+  addMessage: (message: { key: string; options?: any }) => void,
   tabId?: number,
 ) {
   return await downloadResources(

@@ -21,8 +21,8 @@ import type { ResourceFailureTally } from "./urlUtils";
  * pipeline. A successful push behaves exactly as the bare call did.
  */
 function pushToPanelSafely(
-  sendMessage: (message: string | { key: string; options?: any }) => unknown,
-  message: string | { key: string; options?: any },
+  sendMessage: (message: { key: string; options?: any }) => unknown,
+  message: { key: string; options?: any },
 ): void {
   try {
     Promise.resolve(sendMessage(message)).catch((err) => {
@@ -120,7 +120,7 @@ export async function processAssets(
   data: { css: string[]; js: string[] },
   storage: IStorageAdapter,
   tabUrl: string,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   context?: DownloadContext,
   options?: HandlerOptions,
 ): Promise<Map<string, string>> {
@@ -173,7 +173,7 @@ export async function processDocuments(
   documents: string[],
   storage: IStorageAdapter,
   tabUrl: string,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   context?: DownloadContext,
   options?: HandlerOptions,
 ): Promise<Map<string, string>> {
@@ -201,7 +201,7 @@ export async function processImages(
   images: string[],
   storage: IStorageAdapter,
   tabUrl: string,
-  sendMessage: (message: string | { key: string; options?: any }) => void,
+  sendMessage: (message: { key: string; options?: any }) => void,
   context?: DownloadContext,
   options?: HandlerOptions,
 ): Promise<Map<string, string>> {

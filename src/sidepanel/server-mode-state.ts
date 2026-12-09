@@ -231,7 +231,7 @@ export function applyServerModeMessage(
         ...prev,
         phase: reason === "assembly_timeout" ? "timeout" : "failed",
         serverError: {
-          error: options?.error ?? "Unknown error",
+          error: options?.error ?? "",
           reason,
         },
       };

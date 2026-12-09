@@ -78,7 +78,8 @@
       "cloudOr": "or",
       "cloudContinueWithGoogle": "Continue with Google",
       "cloudGoogleCancelled": "Google sign-in was cancelled.",
-      "cloudGoogleFailed": "Google sign-in failed. Please try again."
+      "cloudGoogleFailed": "Google sign-in failed. Please try again.",
+      "textOnlyNotApplicable": "Not applicable to text-only downloads"
     },
     "actions": {
       "title": "Actions:",
@@ -289,7 +290,41 @@
       "pagepocketFallbackUploadFailed": "Upload to PagePocket failed — saved to your computer instead",
       "pagepocketManageStorage": "Manage storage",
       "pagepocketDownloadZipInstead": "Download as ZIP instead",
-      "pagepocketCannotSaveTitle": "Can't save to PagePocket right now"
+      "pagepocketCannotSaveTitle": "Can't save to PagePocket right now",
+      "assemblyPhasePushing_cloud": "Uploading to PagePocket cloud…",
+      "scrapingStoppedByUser": "Scraping stopped by user",
+      "linkedPageScrapeFailed": "Failed to scrape: {{url}}",
+      "linkedPageTextUploadFailed": "Failed to upload page text: {{url}}",
+      "mainPageTextUploadFailed": "Failed to upload page text (main page)",
+      "backgroundImageFailed": "Background image failed: {{url}}",
+      "backgroundImageCorsBlocked": "Background image blocked by CORS (opaque response): {{url}}",
+      "imageCorsBlocked": "Image blocked by CORS (opaque response): {{url}}",
+      "documentCorsBlocked": "Document blocked by CORS (opaque response): {{url}}",
+      "scriptCorsBlocked": "Script blocked by CORS (opaque response): {{url}}",
+      "sessionLimitExceeded": "Too many active sessions on the server. Delete finished sessions or wait a while, then try again."
+    },
+    "errors": {
+      "unknown": "An unexpected error occurred. Please try again.",
+      "invalidCredentials": "Incorrect email or password.",
+      "emailTaken": "An account with this email already exists.",
+      "rateLimited": "Too many requests. Please wait a moment and try again.",
+      "sessionFull": "This session reached its size limit.",
+      "urlNotAllowed": "This page address cannot be archived (private or unsupported URL).",
+      "noActiveSession": "No active server session. Please start the download again.",
+      "timeout": "The operation timed out. Please try again.",
+      "cloudSizeLimit": "This page is too large for PagePocket cloud storage (256 MB limit).",
+      "cloudAssetLimit": "This page has too many files for PagePocket cloud storage.",
+      "cloudUploadFailed": "Uploading to PagePocket cloud failed. Please try again.",
+      "cloudNotConfigured": "PagePocket cloud storage is not configured on the server.",
+      "cloudPushInFlight": "An upload for this session is already in progress.",
+      "htmlChunkUploadFailed": "Uploading page content to the server failed.",
+      "downloadNetworkFailed": "The download failed because of a network problem.",
+      "downloadNoSpace": "Not enough free disk space to save the download.",
+      "downloadFileFailed": "The file could not be saved.",
+      "downloadBlocked": "The download was blocked by the browser or security software.",
+      "downloadTooLarge": "The file is too large to be saved.",
+      "downloadServerFailed": "The download failed because of a server problem.",
+      "downloadInterrupted": "The download was interrupted."
     },
     "permissions": {
       "storage": {

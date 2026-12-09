@@ -14,7 +14,7 @@ import {
 } from "./enqueue";
 import { RequestPriority, ResourceType } from "../../types/queue";
 
-type SendMessage = (message: string | { key: string; options?: any }) => void;
+type SendMessage = (message: { key: string; options?: any }) => void;
 
 /**
  * Fire-and-forget a panel push. The send callback resolves/rejects
@@ -26,7 +26,7 @@ type SendMessage = (message: string | { key: string; options?: any }) => void;
  */
 function pushToPanelSafely(
   sendMessage: SendMessage,
-  message: string | { key: string; options?: any },
+  message: { key: string; options?: any },
 ): void {
   try {
     Promise.resolve(sendMessage(message)).catch((err) => {
@@ -142,10 +142,10 @@ export async function addImageFiles(
     if (result.type === "opaque" || result.snapshot.type === "opaque") {
       failureCategories.cors = (failureCategories.cors ?? 0) + 1;
       failCount++;
-      pushToPanelSafely(
-        sendMessage,
-        `Image CORS-blocked (opaque response): ${image}`,
-      );
+      pushToPanelSafely(sendMessage, {
+        key: "status.imageCorsBlocked",
+        options: { url: image },
+      });
       return;
     }
 
