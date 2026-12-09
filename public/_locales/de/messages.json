@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Der Webseiten-Downloader ermöglicht es Ihnen, ganze Webseiten einschließlich verknüpfter Ressourcen für die Offline-Ansicht herunterzuladen und zu speichern.",
+    "message": "Der Webseiten-Downloader lädt ganze Webseiten samt verknüpfter Ressourcen herunter und speichert sie für die Offline-Ansicht.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

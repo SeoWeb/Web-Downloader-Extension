@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Web Sayfası İndirici, bağlantılı kaynaklar da dahil olmak üzere tüm web sayfalarını çevrimdışı görüntüleme için indirip kaydetmenize olanak tanır.",
+    "message": "Bağlantılı kaynaklarla birlikte web sayfalarının tamamını indirin ve çevrimdışı görüntülemek için kaydedin.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

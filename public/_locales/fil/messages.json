@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Pinapayagan ka ng Tagapag-download ng Web Page na mag-download at mag-save ng buong mga web page, kasama ang mga naka-link na mapagkukunan, para sa panonood nang offline.",
+    "message": "Mag-download at mag-save ng buong web page kasama ang mga naka-link na resource para sa offline na panonood.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Webside Downloader giver dig mulighed for at downloade og gemme hele websider, inklusive tilknyttede ressourcer, til offline visning.",
+    "message": "Webside Downloader lader dig downloade og gemme hele websider med tilknyttede ressourcer til offline visning.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

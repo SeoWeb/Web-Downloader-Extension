@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "A Weboldal letöltő lehetővé teszi teljes weboldalak letöltését és mentését, beleértve a kapcsolódó erőforrásokat is, offline megtekintéshez.",
+    "message": "Teljes weboldalak letöltése és mentése a kapcsolódó erőforrásokkal együtt, offline megtekintéshez.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

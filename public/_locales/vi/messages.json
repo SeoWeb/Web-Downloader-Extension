@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Trình tải xuống trang web cho phép bạn tải xuống và lưu toàn bộ trang web, bao gồm cả các tài nguyên được liên kết, để xem ngoại tuyến.",
+    "message": "Tải xuống và lưu toàn bộ trang web cùng các tài nguyên được liên kết để xem ngoại tuyến.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

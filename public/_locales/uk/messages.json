@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Завантажувач веб-сторінок дозволяє завантажувати та зберігати цілі веб-сторінки, включаючи пов'язані ресурси, для перегляду в режимі офлайн.",
+    "message": "Завантажуйте та зберігайте цілі веб-сторінки разом із пов’язаними ресурсами для перегляду офлайн.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

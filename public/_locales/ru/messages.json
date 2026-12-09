@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Загрузчик веб-страниц позволяет скачивать и сохранять целые веб-страницы, включая связанные ресурсы, для просмотра в автономном режиме.",
+    "message": "Скачивайте и сохраняйте целые веб-страницы вместе со связанными ресурсами для просмотра офлайн.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

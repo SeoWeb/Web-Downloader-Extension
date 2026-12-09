@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Tīmekļa lapu lejupielādētājs ļauj lejupielādēt un saglabāt veselas tīmekļa lapas, tostarp saistītos resursus, lai tās varētu skatīt bezsaistē.",
+    "message": "Lejupielādējiet un saglabājiet veselas tīmekļa lapas ar saistītajiem resursiem skatīšanai bezsaistē.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

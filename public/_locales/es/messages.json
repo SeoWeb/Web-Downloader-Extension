@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "El Descargador de Páginas Web le permite descargar y guardar páginas web completas, incluidos los recursos vinculados, para verlas sin conexión.",
+    "message": "Descarga y guarda páginas web completas, con sus recursos vinculados, para verlas sin conexión.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

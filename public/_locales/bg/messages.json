@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Приложението за изтегляне на уеб страници ви позволява да изтегляте и запазвате цели уеб страници, включително свързани ресурси, за преглед офлайн.",
+    "message": "Изтегляйте и запазвайте цели уеб страници със свързаните ресурси за преглед офлайн.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

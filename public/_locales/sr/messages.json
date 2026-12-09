@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Програм за преузимање веб страница вам омогућава да преузмете и сачувате целе веб странице, укључујући повезане ресурсе, за офлајн преглед.",
+    "message": "Преузмите и сачувајте целе веб странице са повезаним ресурсима за офлајн преглед.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

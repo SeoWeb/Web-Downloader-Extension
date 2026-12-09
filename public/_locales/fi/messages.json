@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Verkkosivujen lataaja mahdollistaa kokonaisten verkkosivujen, mukaan lukien linkitetyt resurssit, lataamisen ja tallentamisen offline-katselua varten.",
+    "message": "Lataa ja tallenna kokonaisia verkkosivuja linkitettyine resursseineen offline-katselua varten.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

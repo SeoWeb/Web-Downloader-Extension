@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Pobieracz Stron WWW pozwala na pobieranie i zapisywanie całych stron internetowych, w tym połączonych zasobów, do przeglądania w trybie offline.",
+    "message": "Pobieraj i zapisuj całe strony internetowe wraz z powiązanymi zasobami do przeglądania offline.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

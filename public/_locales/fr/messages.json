@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Le téléchargeur de pages Web vous permet de télécharger et d'enregistrer des pages Web entières, y compris les ressources liées, pour une consultation hors ligne.",
+    "message": "Téléchargez et enregistrez des pages Web entières, avec leurs ressources liées, pour les consulter hors ligne.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

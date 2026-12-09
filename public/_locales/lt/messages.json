@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Tinklalapių atsiuntimo programa leidžia atsisiųsti ir išsaugoti visus tinklalapius, įskaitant susietus išteklius, kad galėtumėte juos peržiūrėti neprisijungę.",
+    "message": "Atsisiųskite ir išsaugokite visus tinklalapius su susietais ištekliais, kad galėtumėte peržiūrėti neprisijungę.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

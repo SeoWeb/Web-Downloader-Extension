@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Pemuat Turun Halaman Web membolehkan anda memuat turun dan menyimpan keseluruhan halaman web, termasuk sumber yang dipautkan, untuk tontonan luar talian.",
+    "message": "Muat turun dan simpan keseluruhan halaman web beserta sumber berpaut untuk tontonan luar talian.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Veebilehe Allalaadija võimaldab teil alla laadida ja salvestada terveid veebilehti, sealhulgas lingitud ressursse, võrguühenduseta vaatamiseks.",
+    "message": "Laadi alla ja salvesta terveid veebilehti koos lingitud ressurssidega võrguühenduseta vaatamiseks.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {
