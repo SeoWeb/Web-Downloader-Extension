@@ -1,11 +1,11 @@
 // RTL (Right-to-Left) utilities
-import { isRTLLanguage } from "../i18n/languages";
+import { isRTLLanguage, resolveLocale } from "../i18n/languages";
 
 /**
  * Get text direction for a language
  */
 export const getTextDirection = (languageCode: string): "rtl" | "ltr" => {
-  return isRTLLanguage(languageCode) ? "rtl" : "ltr";
+  return isRTLLanguage(resolveLocale(languageCode)) ? "rtl" : "ltr";
 };
 
 /**

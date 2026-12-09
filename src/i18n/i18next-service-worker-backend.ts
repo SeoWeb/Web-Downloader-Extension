@@ -4,6 +4,7 @@ import type {
   Services,
   InitOptions,
 } from "i18next";
+import { resolveLocale } from "./languages";
 
 /**
  * Service worker-compatible i18next backend that uses fetch instead of dynamic imports
@@ -45,76 +46,7 @@ class ServiceWorkerBackend implements BackendModule<object> {
 
   private async loadLocale(language: string): Promise<any> {
     try {
-      // Map of supported languages
-      const supportedLanguages = [
-        "en",
-        "ar",
-        "bg",
-        "bn",
-        "cs",
-        "da",
-        "de",
-        "el",
-        "es",
-        "et",
-        "fa",
-        "fi",
-        "fil",
-        "fr",
-        "he",
-        "hi",
-        "hr",
-        "hu",
-        "id",
-        "it",
-        "ja",
-        "ko",
-        "lt",
-        "lv",
-        "ms",
-        "nl",
-        "no",
-        "pl",
-        "pt",
-        "pt-BR",
-        "ro",
-        "ru",
-        "sk",
-        "sl",
-        "sr",
-        "sv",
-        "sw",
-        "ta",
-        "th",
-        "tr",
-        "uk",
-        "ur",
-        "vi",
-        "zh-CN",
-        "zh-TW",
-      ];
-
-      let targetLanguage = language;
-
-      // If exact language not found, try base language (e.g., en-US -> en)
-      if (
-        !supportedLanguages.includes(targetLanguage) &&
-        targetLanguage.includes("-")
-      ) {
-        const baseLanguage = targetLanguage.split("-")[0];
-        if (supportedLanguages.includes(baseLanguage)) {
-          targetLanguage = baseLanguage;
-        }
-      }
-
-      // Special case for 'zh' -> 'zh-CN'
-      if (targetLanguage === "zh") {
-        targetLanguage = "zh-CN";
-      }
-
-      if (!supportedLanguages.includes(targetLanguage)) {
-        throw new Error(`Locale ${language} not found`);
-      }
+      const targetLanguage = resolveLocale(language);
 
       // Fetch the locale file from the extension's own resources
       // In service worker context, we can use chrome.runtime.getURL

@@ -336,3 +336,97 @@ export const isRTLLanguage = (languageCode: string): boolean => {
 export const getLanguageByCode = (code: string): Language | undefined => {
   return languages.find((lang) => lang.code === code);
 };
+
+// Locales that have a file in src/i18n/locales
+export const SUPPORTED_LOCALES = [
+  "en",
+  "ar",
+  "bg",
+  "bn",
+  "cs",
+  "da",
+  "de",
+  "el",
+  "es",
+  "et",
+  "fa",
+  "fi",
+  "fil",
+  "fr",
+  "he",
+  "hi",
+  "hr",
+  "hu",
+  "id",
+  "it",
+  "ja",
+  "ko",
+  "lt",
+  "lv",
+  "ms",
+  "nl",
+  "no",
+  "pl",
+  "pt",
+  "pt-BR",
+  "ro",
+  "ru",
+  "sk",
+  "sl",
+  "sr",
+  "sv",
+  "sw",
+  "ta",
+  "th",
+  "tr",
+  "uk",
+  "ur",
+  "vi",
+  "zh-CN",
+  "zh-TW",
+] as const;
+
+const LOCALE_BY_LOWER = new Map<string, string>(
+  SUPPORTED_LOCALES.map((l) => [l.toLowerCase(), l]),
+);
+
+// Language aliases (lowercase base code -> locale file)
+const BASE_ALIASES: Record<string, string> = {
+  nb: "no",
+  nn: "no",
+  iw: "he",
+  in: "id",
+  tl: "fil",
+  zh: "zh-CN",
+};
+
+/**
+ * Map any BCP-47-ish language tag (navigator.language, stored value, i18next
+ * code) to an existing locale file. Never throws; unknown input -> "en".
+ */
+export const resolveLocale = (tag: string | null | undefined): string => {
+  if (!tag || typeof tag !== "string") return "en";
+  const parts = tag.trim().replace(/_/g, "-").toLowerCase().split("-");
+  const base = parts[0];
+  if (!base) return "en";
+  const rest = parts.slice(1);
+
+  if (base === "zh") {
+    if (
+      rest.includes("hant") ||
+      rest.some((p) => ["tw", "hk", "mo"].includes(p))
+    ) {
+      return "zh-TW";
+    }
+    return "zh-CN"; // zh, zh-Hans*, zh-CN, zh-SG, anything else
+  }
+  if (base === "pt") {
+    return rest.includes("br") ? "pt-BR" : "pt";
+  }
+
+  const exact = LOCALE_BY_LOWER.get(parts.join("-"));
+  if (exact) return exact;
+  const alias = BASE_ALIASES[base];
+  if (alias) return alias;
+  return LOCALE_BY_LOWER.get(base) ?? "en";
+};

@@ -4,6 +4,7 @@ import type {
   Services,
   InitOptions,
 } from "i18next";
+import { resolveLocale } from "./languages";
 
 /**
  * Custom i18next backend that loads locale files dynamically using Vite's import()
@@ -94,17 +95,7 @@ class LazyLocaleBackend implements BackendModule<object> {
         zh: () => import("./locales/zh-CN.json"),
       };
 
-      let loader = localeMap[language];
-
-      // If exact language not found, try base language (e.g., en-US -> en)
-      if (!loader && language.includes("-")) {
-        const baseLanguage = language.split("-")[0];
-        loader = localeMap[baseLanguage];
-      }
-
-      if (!loader) {
-        throw new Error(`Locale ${language} not found`);
-      }
+      const loader = localeMap[resolveLocale(language)] ?? localeMap.en;
 
       const module = await loader();
       const data = module.default || module;

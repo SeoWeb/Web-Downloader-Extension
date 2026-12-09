@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { resolveLocale } from "./languages";
 import ServiceWorkerBackend from "./i18next-service-worker-backend";
 
 // In-memory cache for language (synchronous access)
@@ -39,7 +40,7 @@ i18n
   .use({
     type: "languageDetector",
     init: () => {},
-    detect: () => serviceWorkerDetector.lookup() || "en",
+    detect: () => resolveLocale(serviceWorkerDetector.lookup()),
     cacheUserLanguage: (lng: string) =>
       serviceWorkerDetector.cacheUserLanguage(lng),
   })
