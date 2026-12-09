@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Sťahovač webových stránok vám umožňuje sťahovať a ukladať celé webové stránky, vrátane prepojených zdrojov, na prezeranie offline.",
+    "message": "Ukladajte webové stránky do súkromnej cloudovej knižnice PagePocket, archívu v štýle Wayback. Hľadajte, zdieľajte, sťahujte ako ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

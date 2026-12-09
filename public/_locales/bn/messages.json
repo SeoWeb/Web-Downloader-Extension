@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "ওয়েব পেজ ডাউনলোডার আপনাকে অফলাইনে দেখার জন্য সংযুক্ত বা লিঙ্কযুক্ত রিসোর্স সহ সম্পূর্ণ ওয়েব পেজ ডাউনলোড এবং সংরক্ষণ করতে দেয়।",
+    "message": "ওয়েব পেজ আপনার ব্যক্তিগত PagePocket ক্লাউড লাইব্রেরিতে সেভ করুন, Wayback-ধাঁচের আর্কাইভ। সার্চ, শেয়ার বা ZIP ডাউনলোড করুন।",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

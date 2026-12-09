@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "دانلود کننده صفحات وب به شما اجازه می دهد تا تمام صفحات وب، شامل منابع لینک شده، را برای مشاهده آفلاین دانلود و ذخیره کنید.",
+    "message": "صفحات وب را در کتابخانه ابری خصوصی PagePocket خود ذخیره کنید، آرشیوی به سبک Wayback. جستجو، اشتراک‌گذاری یا دانلود به‌صورت ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

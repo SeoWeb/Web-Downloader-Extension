@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Teljes weboldalak letöltése és mentése a kapcsolódó erőforrásokkal együtt, offline megtekintéshez.",
+    "message": "Mentse a weboldalakat privát PagePocket felhőkönyvtárába, a Wayback stílusú archívumba. Keressen, ossza meg, töltse le ZIP-ben.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

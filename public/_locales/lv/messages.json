@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Lejupielādējiet un saglabājiet veselas tīmekļa lapas ar saistītajiem resursiem skatīšanai bezsaistē.",
+    "message": "Saglabājiet tīmekļa lapas privātajā PagePocket mākoņbibliotēkā, Wayback stila arhīvā. Meklējiet, kopīgojiet vai lejupielādējiet ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

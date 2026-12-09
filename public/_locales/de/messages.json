@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Der Webseiten-Downloader lädt ganze Webseiten samt verknüpfter Ressourcen herunter und speichert sie für die Offline-Ansicht.",
+    "message": "Speichern Sie Webseiten in Ihrer privaten PagePocket-Cloud-Bibliothek, einem Wayback-Archiv. Suchen, teilen oder als ZIP laden.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

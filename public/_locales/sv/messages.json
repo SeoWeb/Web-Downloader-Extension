@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Webbsidehämtare låter dig ladda ner och spara hela webbsidor, inklusive länkade resurser, för offlinevisning.",
+    "message": "Spara webbsidor i ditt privata PagePocket-molnbibliotek, ett arkiv i Wayback-stil. Sök, dela eller ladda ner som ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

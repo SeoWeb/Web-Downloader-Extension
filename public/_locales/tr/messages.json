@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Bağlantılı kaynaklarla birlikte web sayfalarının tamamını indirin ve çevrimdışı görüntülemek için kaydedin.",
+    "message": "Web sayfalarını özel PagePocket bulut kütüphanenize kaydedin, Wayback tarzı bir arşiv. Arayın, paylaşın veya ZIP olarak indirin.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

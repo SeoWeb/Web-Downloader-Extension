@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Изтегляйте и запазвайте цели уеб страници със свързаните ресурси за преглед офлайн.",
+    "message": "Запазвайте уеб страници в личната си облачна библиотека PagePocket, архив в стил Wayback. Търсене, споделяне или ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

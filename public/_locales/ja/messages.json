@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Webページダウンローダーを使用すると、リンクされたリソースを含むWebページ全体をダウンロードして保存し、オフラインで表示できます。",
+    "message": "ウェブページをプライベートなPagePocketクラウドライブラリに保存。Wayback風のアーカイブで、検索や共有、ZIPでのダウンロードも可能です。",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Скачивайте и сохраняйте целые веб-страницы вместе со связанными ресурсами для просмотра офлайн.",
+    "message": "Сохраняйте веб-страницы в личной облачной библиотеке PagePocket, архиве в стиле Wayback. Ищите, делитесь или скачивайте в ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

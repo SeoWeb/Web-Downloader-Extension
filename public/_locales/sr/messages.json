@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Преузмите и сачувајте целе веб странице са повезаним ресурсима за офлајн преглед.",
+    "message": "Чувајте веб странице у приватној PagePocket cloud библиотеци, архиви у стилу Wayback. Претражујте, делите или преузмите као ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

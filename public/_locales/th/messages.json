@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "ตัวดาวน์โหลดหน้าเว็บ ช่วยให้คุณสามารถดาวน์โหลดและบันทึกหน้าเว็บทั้งหมด รวมถึงทรัพยากรที่เชื่อมโยง สำหรับการดูแบบออฟไลน์",
+    "message": "บันทึกเว็บเพจลงคลังคลาวด์ส่วนตัว PagePocket ของคุณ คลังเก็บถาวรแบบ Wayback ค้นหา แชร์ หรือดาวน์โหลดเป็น ZIP ได้",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

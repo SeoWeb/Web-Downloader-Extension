@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Descarcă și salvează pagini web întregi, inclusiv resursele conectate, pentru vizualizare offline.",
+    "message": "Salvează pagini web în biblioteca ta privată din cloud PagePocket, o arhivă în stil Wayback. Caută, distribuie sau descarcă ca ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

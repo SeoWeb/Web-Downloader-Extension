@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Webside Downloader lader dig downloade og gemme hele websider med tilknyttede ressourcer til offline visning.",
+    "message": "Gem websider i dit private PagePocket-skybibliotek, et arkiv i Wayback-stil. Søg, del eller download som ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

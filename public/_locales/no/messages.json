@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Nettside Nedlaster lar deg laste ned og lagre hele nettsider, inkludert tilkoblede ressurser, for offline visning.",
+    "message": "Lagre nettsider i ditt private PagePocket-skybibliotek, et arkiv i Wayback-stil. Søk, del eller last ned som ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Preuzmite i spremite cijele web stranice s povezanim resursima za izvanmrežno pregledavanje.",
+    "message": "Spremajte web stranice u privatnu PagePocket cloud biblioteku, arhivu u stilu Waybacka. Pretražujte, dijelite ili preuzmite kao ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

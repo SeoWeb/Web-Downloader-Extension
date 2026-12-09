@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "网页下载器允许您下载并保存整个网页（包括链接的资源），以便离线查看。",
+    "message": "将网页保存到您私人的 PagePocket 云端资料库,类似 Wayback 的存档。支持搜索、分享,也可下载为 ZIP。",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

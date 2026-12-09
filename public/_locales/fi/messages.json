@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Lataa ja tallenna kokonaisia verkkosivuja linkitettyine resursseineen offline-katselua varten.",
+    "message": "Tallenna verkkosivuja omaan yksityiseen PagePocket-pilvikirjastoosi, Wayback-tyyliseen arkistoon. Hae, jaa tai lataa ZIP-tiedostona.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

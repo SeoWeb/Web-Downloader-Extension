@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Завантажуйте та зберігайте цілі веб-сторінки разом із пов’язаними ресурсами для перегляду офлайн.",
+    "message": "Зберігайте вебсторінки в особистій хмарній бібліотеці PagePocket, архіві в стилі Wayback. Шукайте, діліться або завантажуйте як ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

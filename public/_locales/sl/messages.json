@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Prenesite in shranite celotne spletne strani s povezanimi viri za ogled brez povezave.",
+    "message": "Shranjujte spletne strani v zasebno oblačno knjižnico PagePocket, arhiv v slogu Wayback. Iščite, delite ali prenesite kot ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

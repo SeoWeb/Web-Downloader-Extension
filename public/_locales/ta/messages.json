@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "இணைக்கப்பட்ட வளங்களுடன் முழு வலைப்பக்கங்களையும் பதிவிறக்கி, ஆஃப்லைனில் பார்க்க சேமிக்கவும்.",
+    "message": "வலைப்பக்கங்களை தனிப்பட்ட PagePocket கிளவுட் நூலகத்தில் சேமியுங்கள், Wayback பாணி காப்பகம். தேடுங்கள், பகிருங்கள், ZIP பெறுங்கள்.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

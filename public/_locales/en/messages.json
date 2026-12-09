@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Web Page Downloader allows you to download and save entire web pages, including linked resources, for offline viewing.",
+    "message": "Save web pages to your private PagePocket cloud library, a Wayback-style archive. Search, share, or download as ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

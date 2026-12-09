@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Descarga y guarda páginas web completas, con sus recursos vinculados, para verlas sin conexión.",
+    "message": "Guarda páginas web en tu biblioteca privada en la nube de PagePocket, un archivo estilo Wayback. Busca, comparte o descarga en ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

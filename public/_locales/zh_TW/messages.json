@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "網頁下載器允許您下載並儲存整個網頁（包括連結的資源），以便離線查看。",
+    "message": "將網頁儲存到您私人的 PagePocket 雲端資料庫,類似 Wayback 的存檔。可搜尋、分享,也能下載為 ZIP。",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "يسمح لك \"تنزيل صفحات الويب\" بتنزيل وحفظ صفحات ويب كاملة، بما في ذلك الموارد المرتبطة بها، للعرض دون اتصال بالإنترنت.",
+    "message": "احفظ صفحات الويب في مكتبة PagePocket السحابية الخاصة بك، أرشيف بأسلوب Wayback. ابحث وشارك أو نزّل بصيغة ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

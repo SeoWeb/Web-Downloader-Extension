@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Stahovač webových stránek vám umožňuje stahovat a ukládat celé webové stránky, včetně propojených zdrojů, pro offline prohlížení.",
+    "message": "Ukládejte webové stránky do soukromé cloudové knihovny PagePocket, archivu ve stylu Wayback. Hledejte, sdílejte, stahujte jako ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {

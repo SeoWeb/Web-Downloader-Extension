@@ -4,7 +4,7 @@
     "description": "Name of the extension"
   },
   "extensionDescription": {
-    "message": "Scarica e salva intere pagine web, comprese le risorse collegate, per la visualizzazione offline.",
+    "message": "Salva pagine web nella tua libreria cloud privata PagePocket, un archivio in stile Wayback. Cerca, condividi o scarica come ZIP.",
     "description": "Description of the extension"
   },
   "extensionActionTitle": {
