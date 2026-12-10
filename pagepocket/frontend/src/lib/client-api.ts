@@ -15,7 +15,6 @@ import {
 } from "./api/errors";
 import {
   ListPagesResponseSchema,
-  PageResponseSchema,
   PageImagesResponseSchema,
   ListCollectionsResponseSchema,
   CollectionResponseSchema,
@@ -118,11 +117,15 @@ export const clientApi = {
       schema: ListPagesResponseSchema,
     }),
 
+  // Gateway DELETE /archive/pages/{id} returns {"success": bool} (the service
+  // answers success:false only for "not found" — already-deleted is an
+  // idempotent success), so the parsed body is a bare success flag, not a
+  // page object. Any 2xx resolves the mutation; only transport errors reject.
   deletePage: (pageId: string) =>
     clientFetch({
       route: `/archive/pages/${pageId}`,
       method: "DELETE",
-      schema: PageResponseSchema,
+      schema: SuccessResponseSchema,
     }),
 
   getStorageUsage: () =>
@@ -166,11 +169,13 @@ export const clientApi = {
       schema: CollectionResponseSchema,
     }),
 
+  // Same success-flag contract as deletePage (gateway returns
+  // {"success": bool}; a missing collection surfaces as 404).
   deleteCollection: (id: string) =>
     clientFetch({
       route: `/library/collections/${id}`,
       method: "DELETE",
-      schema: CollectionResponseSchema,
+      schema: SuccessResponseSchema,
     }),
 
   addPageToCollection: (collectionId: string, pageId: string) =>

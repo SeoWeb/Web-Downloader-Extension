@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { PageResponse } from "@/lib/api/schemas";
+import { toast } from "sonner";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -152,7 +152,7 @@ describe("Dashboard without SSR initialData (SSR fetch fallback)", () => {
 // list (storage-usage-display, design D7).
 describe("Dashboard delete invalidates storage usage", () => {
   it("invalidates the storageUsage query alongside the list after delete", async () => {
-    vi.mocked(clientApi.deletePage).mockResolvedValue(page as PageResponse);
+    vi.mocked(clientApi.deletePage).mockResolvedValue({ success: true });
     const { queryClient } = renderDashboard({ initialData });
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
@@ -170,5 +170,27 @@ describe("Dashboard delete invalidates storage usage", () => {
         queryKey: ["archive", "listPages"],
       });
     });
+  });
+
+  // Regression: the gateway's DELETE returns {"success": true}, not a page
+  // object — a contract mismatch used to reject the mutation and fire the
+  // error toast on every successful delete. A successful delete must never
+  // surface the failure toast (optimistic state stands; the settle-cycle
+  // refetch above reconciles the list).
+  it("shows no error toast when the delete succeeds", async () => {
+    vi.mocked(clientApi.deletePage).mockResolvedValue({ success: true });
+    renderDashboard({ initialData });
+    const toastError = vi.spyOn(toast, "error").mockImplementation(() => "");
+
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await userEvent.click(screen.getByRole("button", { name: "Page actions" }));
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete" }),
+    );
+
+    await waitFor(() => {
+      expect(clientApi.deletePage).toHaveBeenCalledWith("test-page-id");
+    });
+    expect(toastError).not.toHaveBeenCalled();
   });
 });
