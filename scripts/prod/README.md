@@ -1869,3 +1869,58 @@ Per-change host notes:
 - Verified read-only: host at `52fa383`, `pagepocket-api-gateway-1` healthy,
   `user_archive_asset` present in container `rate_limit.py`, gateway health
   `status=ok rate_limiter=ok trusted_proxies=ok`, no errors in 10 min of logs.
+
+### Deploy record — 2026-12-10 (monolith restart-policy fix, `341c2de`)
+
+- Change: `server/docker-compose.yml` only — `deploy.restart_policy.condition`
+  `on-failure` (delay 5s, max_attempts 3) → `always` (no delay/max_attempts).
+  Fixes the 2026-12-09 clean-reboot failure mode (app exited 0 after kernel
+  unattended-upgrades, on-failure never fired, download server down ~14h).
+  No `server/` code changes, **no migrations** (`bfacd89..341c2de` touches no
+  `server/**` outside the compose file). Extension/i18n commits in the range
+  ship with the operator's local extension rebuild (not part of this release).
+  User-ordered manual release, executed per §Monolith release + §3 step 3b.
+- SHAs: PREV_SHA `bfacd897933e` → released `341c2dee48de` (host checkout reset
+  AFTER `prepare`, per the script's own ordering — prepare must see the old
+  HEAD to tag the rollback image correctly). CI green on `341c2de` (monolith
+  pytest + alembic-check + compose render) before the release.
+- Rollback image: `server-app:rollback-bfacd897933e`
+  (sha256:74dc1fe2e518…, the image the old container ran). Rollback path:
+  `monolith-release.sh rollback bfacd897933e` (§10).
+- Pre-migration backup: `website_downloader_pre-deploy-341c2dee48de_20261210_114233.sql.gz`
+  (`/home/siim/backups/mysql/pre-deploy/`, 3944 bytes, gzip-verified, schema +
+  both non-empty tables). Small because the DB is nearly empty now
+  (sessions/resources/html_chunks all 0 — cleaned up since the 2026-12-08
+  release, whose 726 KB dump still held 232 html_chunks). Local-only (no
+  `BACKUP_RCLONE_REMOTE`).
+- Row counts before/after: clients 10 → 10, html_chunks 0 → 0 (unchanged;
+  `alembic upgrade head` ran as a NO-OP — `alembic_version` already
+  `011 (head)`, confirmed in-container after boot).
+- Recreate: `up -d` at 10:43:48Z recreated ONLY `server-app-1`
+  (`server-db-1` untouched, still up since 2026-12-09T19:32:46Z). New
+  container started 10:43:51Z, `/api/v1/health` 200 at 10:43:56Z —
+  **downtime ≈ 8 s**. No api-gateway restart (runbook is silent on gateway
+  restarts for monolith releases; gateway health verified ok afterwards —
+  the stale-gRPC-channel gotcha in §4 step 7 targets recreated pagepocket
+  services, and the monolith was the recreated party here).
+- **Decisive check:** restart policy `on-failure 3` (before) → **`always 0`**
+  (after), via `docker inspect server-app-1
+--format '{{.HostConfig.RestartPolicy.Name}}
+{{.HostConfig.RestartPolicy.MaximumRetryCount}}'`.
+- Verified (all green): `GET /api/v1/health` → `{"status":"ok"}` local AND
+  public (`https://server.pagepocket.app/api/v1/health`); `/docs` +
+  `/openapi.json` → 404/404; unauth `POST /api/v1/cloud/link` → 401;
+  `TRUST_PROXY=true`; uid `10001(app)` + group `10002`, client key
+  `0640 root:10002` readable in-container; overlay applied
+  (`ARCHIVE_SERVICE_ADDR=archive-service:50052`, `pagepocket-monolith`
+  network); §7 confinement re-verified (archive :50052 / auth :50051 OK,
+  search/library/share getaddrinfo FAIL); `127.0.0.1:8000` loopback-only
+  (`ss -tln`), direct probe of `185.213.25.5:8000` from outside times out;
+  gateway health ok (`rate_limiter`/`trusted_proxies` ok); clean boot log
+  (startup cleanup all-zero, "Alembic migrations complete", no errors).
+- Extension-side binding round-trip (§3 step 3b's last item) remains
+  operator-side (needs the real extension build). Storage ownership
+  re-checked: `server/storage` = `10001:10001 755` — §3 step 3 no-op.
+- Operator: coordinator subagent (user-ordered in session), 2026-12-10
+  ~10:42–10:45 UTC. No sudo needed. Deploy-log entry written locally,
+  uncommitted/unpushed (pushes trigger CI — user decides).
