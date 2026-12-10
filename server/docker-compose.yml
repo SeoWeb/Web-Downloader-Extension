@@ -70,11 +70,16 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Compose spec: deploy.restart_policy OVERRIDES `restart:` above. This
+    # block previously set condition: on-failure (max 3 attempts), which
+    # silently disabled `restart: always` — after a clean host reboot the
+    # app exited 0, the on-failure policy never fired and server-app-1
+    # stayed down. Only `condition: always` is kept: no max_attempts (the
+    # engine forbids a retry cap with `always`, and a cap would reintroduce
+    # the give-up failure mode) and no delay (only meaningful with retries).
     deploy:
       restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 3
+        condition: always
       resources:
         limits:
           memory: 2g
