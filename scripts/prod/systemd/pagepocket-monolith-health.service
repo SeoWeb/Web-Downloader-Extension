@@ -1,0 +1,41 @@
+# pagepocket-monolith-health.service — one-shot monolith health probe
+# (2026-12-10, modeled on pagepocket-frontend-health.service;
+# triggered by pagepocket-monolith-health.timer)
+#
+# SECURITY: runs the ROOT-OWNED installed copy
+# /usr/local/sbin/pagepocket-monolith-health (root:root 0755), NOT the script
+# in the siim-owned checkout, as the unprivileged User=siim — same stance as
+# the frontend health unit. Unlike the frontend unit this needs NO sudoers
+# rule: the script only probes HTTP and runs `docker inspect`, and siim is
+# already in the docker group (gid 988). There is deliberately NO restart
+# action (the compose container has RestartPolicy=always; this unit is
+# detection/alerting only), so no NoNewPrivileges caveat either — it is safe
+# to keep NoNewPrivileges=yes here.
+#
+# INSTALL (sudo): `sudo scripts/prod/install-root-scripts.sh` installs this
+# unit, the timer and the root-owned script copy (runbook §4b "Monolith
+# health timer" — install/rollback/test plan). Manual equivalent:
+#
+#   sudo install -o root -g root -m 0755 scripts/prod/monolith-health-check.sh /usr/local/sbin/pagepocket-monolith-health
+#   sudo install -o root -g root -m 0644 scripts/prod/systemd/pagepocket-monolith-health.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now pagepocket-monolith-health.timer
+#   systemctl list-timers pagepocket-monolith-health.timer   # verify schedule
+#   sudo journalctl -t pagepocket-monolith-health -n 5       # probe results
+#
+# A failed probe run logs at err priority (syslog tag
+# pagepocket-monolith-health) and does NOT restart anything — hook your
+# external alerting to that tag/priority (journald alone is what let the
+# 2026-12-09 outage run 14h unnoticed; an external watcher on the err line
+# or on the endpoint is the actual "someone finds out" step).
+
+[Unit]
+Description=PagePocket monolith health check (server-app-1 GET /api/v1/health)
+After=docker.service
+
+[Service]
+Type=oneshot
+User=siim
+Group=siim
+NoNewPrivileges=yes
+ExecStart=/usr/local/sbin/pagepocket-monolith-health

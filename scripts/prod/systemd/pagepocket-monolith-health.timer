@@ -1,0 +1,30 @@
+# pagepocket-monolith-health.timer — run the monolith health probe ~every 2 min
+# (2026-12-10; values mirror pagepocket-frontend-health.timer exactly)
+#
+# INSTALL: see the header of pagepocket-monolith-health.service (both files
+# are installed and enabled together with `enable --now
+# pagepocket-monolith-health.timer`).
+#
+# OnBootSec=2min  -> the boot-time check. This is the line that would have
+#                    caught the 2026-12-09 outage: reboot -> docker starts ->
+#                    probe fails at boot+2min -> err line in the journal
+#                    (and in any external alerting hooked to it) from t+2min
+#                    instead of t+14h.
+# OnUnitActiveSec=2min -> re-run 2 min after each completed run.
+# AccuracySec=15s -> keep firing close to the 2-min schedule (default 1min
+#                    accuracy could drift the probe window noticeably).
+# Persistent=false (explicit; the default) -> a missed tick while the host
+#                    is off is skipped; OnBootSec covers the boot case anyway.
+
+[Unit]
+Description=Run PagePocket monolith health check every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Persistent=false
+Unit=pagepocket-monolith-health.service
+
+[Install]
+WantedBy=timers.target
