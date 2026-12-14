@@ -2695,7 +2695,7 @@ function parseRoute() {
   return { view: "list" };
 }
 
-function onRouteChange() {
+export function onRouteChange() {
   const r = parseRoute();
   $("view-list").hidden = r.view !== "list";
   $("view-detail").hidden = r.view !== "detail";
@@ -2715,6 +2715,8 @@ function onRouteChange() {
   updateNavActive(r.view);
   if (r.view === "templates") loadTemplates(); // refresh on every visit
   else if (r.view === "inbox") loadMailList(); // refresh + badge on every visit
+  else if (r.view === "detail" && state.detail.userId !== r.userId)
+    loadDetail(r.userId); // first visit to this user; return visits keep state
   else if (r.view === "mail" && state.mailDetail.id !== r.mailId)
     loadMailDetail(r.mailId);
 }
