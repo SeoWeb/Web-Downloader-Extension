@@ -235,6 +235,10 @@ done
 # writes admin-service does.
 # user_id picks a real account to satisfy the FK to auth_db.users (probe fails
 # loudly on an empty users table — a greenfield DB has nobody to migrate).
+# token_hash is VARCHAR(64) and prod runs STRICT_TRANS_TABLES — the pro-table
+# sentinel appends '1' for a distinct value, so it LEFT()-truncates the 64-char
+# base to 63 first; a 65-char literal would abort the probe with ER_DATA_TOO_LONG
+# (misread as a grants failure). Keep every sentinel ≤ 64 chars.
 PROBE_HASH="$(printf '0%.0s' {1..64})"
 if ! admin_exec "START TRANSACTION;
 SET @probe_uid = (SELECT u.id FROM auth_db.users u LIMIT 1);
@@ -242,8 +246,8 @@ INSERT INTO auth_db.migration_tokens (id, user_id, token_hash, expires_at, used_
   VALUES ('00000000-0000-0000-0000-000000000000', @probe_uid, '${PROBE_HASH}', UTC_TIMESTAMP(), NULL, UTC_TIMESTAMP());
 UPDATE auth_db.migration_tokens SET expires_at = UTC_TIMESTAMP() WHERE token_hash = '${PROBE_HASH}' AND used_at IS NULL;
 INSERT INTO auth_db.pro_grant_tokens (id, user_id, token_hash, expires_at, used_at, created_at)
-  VALUES ('00000000-0000-0000-0000-000000000001', @probe_uid, CONCAT('${PROBE_HASH}','1'), UTC_TIMESTAMP(), NULL, UTC_TIMESTAMP());
-UPDATE auth_db.pro_grant_tokens SET expires_at = UTC_TIMESTAMP() WHERE token_hash = CONCAT('${PROBE_HASH}','1') AND used_at IS NULL;
+  VALUES ('00000000-0000-0000-0000-000000000001', @probe_uid, CONCAT(LEFT('${PROBE_HASH}',63),'1'), UTC_TIMESTAMP(), NULL, UTC_TIMESTAMP());
+UPDATE auth_db.pro_grant_tokens SET expires_at = UTC_TIMESTAMP() WHERE token_hash = CONCAT(LEFT('${PROBE_HASH}',63),'1') AND used_at IS NULL;
 ROLLBACK;" >/dev/null 2>&1; then
   log "ERROR: INSERT/UPDATE on auth_db.migration_tokens/auth_db.pro_grant_tokens failed — grants or ${ADMIN_KEY} are wrong"
   fail=1
