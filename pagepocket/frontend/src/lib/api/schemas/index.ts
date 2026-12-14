@@ -172,6 +172,17 @@ export const StorageUsageSchema = z.object({
   quota_reset_at: z.string().nullable(),
 });
 
+// Gift-link redemption (pro-gift-links): the fixed success body of the
+// gateway's POST /api/v1/account/pro/redeem — plan, RFC3339 UTC expiry of
+// the 30-day window, and the email the gift was minted for (success-page
+// greeting). Every dead-token mode is the ONE constant 400, handled as
+// friendly copy by the /pro page — never parsed here.
+export const ProRedemptionSchema = z.object({
+  plan: z.string(),
+  plan_expires_at: z.string(),
+  user_email: z.string(),
+});
+
 export type User = z.infer<typeof UserSchema>;
 export type AuthResponse = z.infer<typeof AuthResponseSchema>;
 export type PageResponse = z.infer<typeof PageResponseSchema>;
@@ -189,3 +200,4 @@ export type ShareLinkResponse = z.infer<typeof ShareLinkResponseSchema>;
 export type ValidateShareResponse = z.infer<typeof ValidateShareResponseSchema>;
 export type StatusResponse = z.infer<typeof StatusResponseSchema>;
 export type StorageUsage = z.infer<typeof StorageUsageSchema>;
+export type ProRedemption = z.infer<typeof ProRedemptionSchema>;

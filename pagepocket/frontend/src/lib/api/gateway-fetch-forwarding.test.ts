@@ -45,6 +45,7 @@ const EXPECTED_SITES: Record<string, number> = {
   // google-only-auth: the password-login POST (and the whole register BFF
   // route) are gone — session keeps the GET probe + DELETE logout fetches.
   "src/app/api/session/route.ts": 2,
+  "src/app/api/v1/account/pro/redeem/route.ts": 1,
   "src/app/api/v1/auth/[...path]/route.ts": 1,
   "src/lib/api/http.ts": 1,
   "src/lib/auth/refresh.ts": 1,
