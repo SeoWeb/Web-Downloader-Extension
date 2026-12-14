@@ -196,13 +196,15 @@ export function replyPrefill(m) {
 
 /* ----- mail template helpers (exported for unit tests) ----- */
 
-/** The four placeholders a template may use. Unknown `{{…}}` placeholders are
+/** The six placeholders a template may use. Unknown `{{…}}` placeholders are
  *  left visible on purpose — a typo should be noticeable, not silently empty. */
 export const TEMPLATE_VARIABLES = [
   "email",
   "name",
   "migration_link",
   "migration_expires_at",
+  "pro_link",
+  "pro_expires_at",
 ];
 
 /** The SAME replacement rules as admin-service: `{{var}}` is replaced when
@@ -228,13 +230,16 @@ export const TEMPLATE_SAMPLE_CONTEXT = {
   name: "Sample User",
   migration_link: "https://app.pagepocket.app/migrate?token=sample",
   migration_expires_at: "2027-01-13",
+  pro_link: "https://app.pagepocket.app/pro?token=sample",
+  pro_expires_at: "2027-01-13",
 };
 
 /** Real-data context for the per-user live preview: the name falls back to the
- *  email local-part. {{migration_link}} / {{migration_expires_at}} are
- *  deliberately NOT in the context — renderTemplate leaves absent variables
- *  visible as-is (a fresh one-time link is minted on send; the link note under
- *  the send panel explains that). */
+ *  email local-part. {{migration_link}} / {{migration_expires_at}} and the
+ *  Pro gift pair {{pro_link}} / {{pro_expires_at}} are deliberately NOT in the
+ *  context — renderTemplate leaves absent variables visible as-is (a fresh
+ *  one-time link is minted on send; the link notes under the send panel
+ *  explain that). */
 export function userTemplateContext(user) {
   const email = String(user?.email ?? "");
   const local = email.includes("@") ? email.slice(0, email.indexOf("@")) : email;
@@ -248,6 +253,12 @@ export function userTemplateContext(user) {
 export function templateUsesMigrationLink(t) {
   const haystack = `${t?.subject_template ?? ""}\n${t?.body_template ?? ""}`;
   return /\{\{\s*migration_link\s*\}\}/.test(haystack);
+}
+
+/** Does the template render a Pro gift link (→ send invalidates the old one)? */
+export function templateUsesProLink(t) {
+  const haystack = `${t?.subject_template ?? ""}\n${t?.body_template ?? ""}`;
+  return /\{\{\s*pro_link\s*\}\}/.test(haystack);
 }
 
 /** Splice `text` into a textarea at the cursor (selectionStart), replacing the
@@ -1044,6 +1055,8 @@ function metaPanel(user, stats) {
       : []),
     ...dd("Created", ...utc(user.created_at)),
     ...dd("Last login", ...utc(user.last_login_at)),
+    // Granted Pro window only (free accounts have no expiry — nothing to show).
+    ...(missing(user.plan_expires_at) ? [] : dd("Pro until", ...utc(user.plan_expires_at))),
     ...dd(
       "Token version",
       el("span", { class: "mono" }, String(user.token_version ?? "—")),
@@ -1205,6 +1218,15 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
     },
     "A fresh one-time migration link is generated on send — sending will invalidate any previous link.",
   );
+  const proLinkNote = el(
+    "p",
+    {
+      class: "modal-note send-pro-note",
+      id: "send-pro-note",
+      hidden: true,
+    },
+    "A fresh one-time Pro link is generated on send — sending will invalidate any previous link.",
+  );
   const select = el(
     "select",
     {
@@ -1237,7 +1259,7 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
     null;
 
   /** FULL row for a template. List rows omit body_template by design, so the
-   *  body preview (and the migration-link note) must come from
+   *  body preview (and the migration/Pro link notes) must come from
    *  GET /api/admin/mail/templates/{id}: rows that already carry a body
    *  resolve immediately, otherwise the per-id cache in state.templates.full
    *  serves repeats and dedups concurrent fetches (the in-flight promise is
@@ -1262,8 +1284,8 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
   /** Live preview of subject + body rendered against the REAL user data.
    *  Paints synchronously when the row already carries a body_template; list
    *  rows fetch the full row first (Send stays disabled until it lands).
-   *  Migration placeholders stay visible as-is — they are minted on send,
-   *  which the link note under the panel covers. */
+   *  Migration/Pro placeholders stay visible as-is — they are minted on
+   *  send, which the link notes under the panel cover. */
   let previewSeq = 0; // stale-guard: only the latest selection may paint
 
   function paintPreview(full) {
@@ -1287,6 +1309,7 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
       ),
     );
     linkNote.hidden = !templateUsesMigrationLink(full);
+    proLinkNote.hidden = !templateUsesProLink(full);
     sendBtn.disabled = false; // resolved — sending is possible again
   }
 
@@ -1295,6 +1318,7 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
     if (!t) {
       previewBox.hidden = true;
       linkNote.hidden = true;
+      proLinkNote.hidden = true;
       sendBtn.disabled = false; // back to the initial "no choice" state
       return;
     }
@@ -1307,6 +1331,7 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
     sendBtn.disabled = true; // unresolved — nothing to send yet
     previewBox.hidden = false;
     linkNote.hidden = true;
+    proLinkNote.hidden = true;
     previewBox.replaceChildren(
       el("p", { class: "muted" }, "Loading template…"),
     );
@@ -1354,18 +1379,19 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
   }
   sendBtn.addEventListener("click", send);
 
-  panel.append(el("div", { class: "send-row" }, select, sendBtn), err, previewBox, linkNote);
+  panel.append(el("div", { class: "send-row" }, select, sendBtn), err, previewBox, linkNote, proLinkNote);
   return panel;
 }
 
 /** Default post-send wiring for the send panel: status toast (with the
- *  link-generated note when a migration link was minted), inbox badge and
- *  email-history refresh (the history reload re-renders the detail). */
+ *  link-generated notes when a migration link and/or a Pro gift link was
+ *  minted), inbox badge and email-history refresh (the history reload
+ *  re-renders the detail). */
 function onTemplateSent(payload, template) {
   showToast(
     `Email sent ✓${template?.name ? ` (${template.name})` : ""}${
       payload?.migration_link ? " — a fresh migration link was generated" : ""
-    }`,
+    }${payload?.pro_link ? " — a fresh Pro gift link was generated" : ""}`,
   );
   refreshMailBadge();
   const uid = String(state.detail.userId ?? "");

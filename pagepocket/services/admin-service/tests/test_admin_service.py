@@ -258,9 +258,9 @@ class TestUserDetail(unittest.TestCase):
         self.assertEqual(
             set(body["user"].keys()),
             {
-                "id", "email", "name", "plan", "is_verified", "created_at",
-                "last_login_at", "token_version", "has_password", "has_google",
-                "needs_migration", "created_via",
+                "id", "email", "name", "plan", "plan_expires_at", "is_verified",
+                "created_at", "last_login_at", "token_version", "has_password",
+                "has_google", "needs_migration", "created_via",
             },
         )
         user = body["user"]
@@ -269,12 +269,37 @@ class TestUserDetail(unittest.TestCase):
         self.assertFalse(user["has_google"])
         self.assertEqual(user["created_via"], "password")
         self.assertEqual(user["token_version"], 1)
+        self.assertIsNone(user["plan_expires_at"])  # seed sets no expiry
         self.assertEqual(body["stats"]["total_downloads"], 3)
         self.assertEqual(body["stats"]["stored_bytes"], 7291456)
         self.assertEqual(body["stats"]["total_mb"], 10.0)
         self.assertEqual(body["stats"]["pages_this_month"], 7)
         self.assertEqual(body["stats"]["quota_reset_at"], "2027-01-01T00:00:00Z")
         self.assertEqual(body["stats"]["last_download_at"], "2026-12-10T12:00:00Z")
+
+    def test_plan_expires_at_serializes_as_utc_z(self):
+        """A granted Pro window (plan_expires_at set) reaches the payload
+        as a UTC Z timestamp — the dashboard's "Pro until" row feeds on it;
+        NULL (no active grant) stays JSON null."""
+        row = {
+            "id": "55555555-5555-5555-5555-555555555555",
+            "email": "gifted@example.com",
+            "name": "Gifted",
+            "plan": "pro",
+            "plan_expires_at": "2027-01-13T10:00:00",
+            "is_verified": 1,
+            "password_hash": "hash",
+            "google_sub": None,
+            "created_via": "password",
+            "created_at": "2026-12-14T00:00:00",
+            "last_login_at": None,
+        }
+        cols = ", ".join(row)
+        binds = ", ".join(f":{k}" for k in row)
+        sql(self.engine, f"INSERT INTO auth_db.users ({cols}) VALUES ({binds})", row)
+        resp = self.client.get(f"/api/admin/users/{row['id']}", headers={"X-Admin-Token": _TOKEN})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["user"]["plan_expires_at"], "2027-01-13T10:00:00Z")
 
     def test_google_only_user_flags_and_null_quota_columns(self):
         """No user_quotas row -> pages_this_month/quota_reset_at are null;

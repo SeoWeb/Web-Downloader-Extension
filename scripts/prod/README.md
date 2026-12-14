@@ -2255,12 +2255,14 @@ it on the mail row itself — `emails.user_id` / `template_id` /
 template history lives in the **dashboard user page**, not in the template
 table.
 
-`create-mail-db.sh` seeds ONE template with `INSERT IGNORE` and a FIXED id
-(`00000000-0000-4000-8000-000000000001`) — **idempotent**: re-running the
-script NEVER overwrites edits an owner made to the template. Seeded:
+`create-mail-db.sh` seeds templates with `INSERT IGNORE` and FIXED ids
+(`00000000-0000-4000-8000-000000000001`, `…002`) — **idempotent**: re-running
+the script NEVER overwrites edits an owner made to a template. Seeded:
 "Google login switch" (`Switch PagePocket to Google sign-in`) — the
-Google-only sign-in migration notice; the body uses plain hyphens instead
-of em/en-dashes deliberately (email-client safety).
+Google-only sign-in migration notice — and "Free Pro month gift"
+(`A free month of PagePocket Pro for you`) — the one-time free-Pro-month
+gift-link notice; the bodies use plain hyphens instead of em/en-dashes
+deliberately (email-client safety).
 
 Template variables (unknown placeholders render as-is — they are NOT
 stripped):
@@ -2271,6 +2273,8 @@ stripped):
 | `{{name}}` | recipient's display name |
 | `{{migration_link}}` | the one-time personal migration link |
 | `{{migration_expires_at}}` | when that link expires |
+| `{{pro_link}}` | the one-time free-Pro-month gift link |
+| `{{pro_expires_at}}` | when that gift link expires |
 
 (The admin-service/UI siblings on this branch own the rendering; this list
 is the placeholder contract.)

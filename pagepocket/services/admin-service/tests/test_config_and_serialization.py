@@ -154,6 +154,28 @@ class TestMigrationUrlBase(unittest.TestCase):
         self.assertEqual(config.migration_url_base(""), "https://app.pagepocket.app")
 
 
+class TestProUrlBase(unittest.TestCase):
+    """pro_url_base — the free-Pro-month gift links' mirror of
+    TestMigrationUrlBase (same default, same strip/slash normalization)."""
+
+    def test_unset_falls_back_to_production_default(self):
+        with unittest.mock.patch.dict(os.environ, {config.PRO_URL_BASE: ""}):
+            self.assertEqual(config.pro_url_base(), "https://app.pagepocket.app")
+
+    def test_value_is_stripped_and_trailing_slash_removed(self):
+        self.assertEqual(config.pro_url_base(" https://x.example.com/ "), "https://x.example.com")
+
+    def test_blank_env_falls_back_but_explicit_empty_wins_fallback(self):
+        with unittest.mock.patch.dict(os.environ, {config.PRO_URL_BASE: "   "}):
+            self.assertEqual(config.pro_url_base(), "https://app.pagepocket.app")
+        self.assertEqual(config.pro_url_base(""), "https://app.pagepocket.app")
+
+    def test_env_override_and_raw_arg_overrides_env(self):
+        with unittest.mock.patch.dict(os.environ, {config.PRO_URL_BASE: "https://pro.example.com//"}):
+            self.assertEqual(config.pro_url_base(), "https://pro.example.com")
+            self.assertEqual(config.pro_url_base(" https://raw.example.com/ "), "https://raw.example.com")
+
+
 class TestMailConfigGetters(unittest.TestCase):
     """Mail inbox getters (admin-mail-inbox): same strip/empty-means-off
     conventions as admin_api_token. The SMTP driver keys beyond SMTP_HOST

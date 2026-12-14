@@ -18,6 +18,11 @@
 #
 #   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
 #                         archive_db.pages, archive_db.user_quotas
+#                         + SELECT,INSERT,UPDATE on auth_db.migration_tokens
+#                         and auth_db.pro_grant_tokens (one-time migration/
+#                         gift links — REVOKE-first convergence must re-grant
+#                         these or a rotation strips them and link issuance
+#                         breaks)
 #                         + SELECT,INSERT,UPDATE on mail_db.* and DELETE on
 #                         mail_db.email_templates (§19 mail inbox — REVOKE-
 #                         first convergence must re-grant these or a rotation
@@ -190,23 +195,26 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
-# --- 2b. read-only admin dashboard user (§18; SELECT-only + §19 mail) ---------
+# --- 2b. read-only admin dashboard user (§18; SELECT-only + link/mail writes) -
 # Same env pattern as the service users; standalone one-time equivalents:
 # scripts/prod/create-admin-db-user.sh (§18/§18a) + create-mail-db.sh (§19).
 # REVOKE first so a re-run converges to exactly the grant set below (strips
-# any stray grant); fresh users: no-op. The mail_db grants are part of the
-# converged set (exactly what create-mail-db.sh applies: schema-level
+# any stray grant); fresh users: no-op. The link-table writes are part of
+# the converged set (exactly what create-admin-db-user.sh applies:
+# SELECT,INSERT,UPDATE on auth_db.migration_tokens + auth_db.pro_grant_
+# tokens — one-time migration/gift links) as are the mail_db grants
+# (exactly what create-mail-db.sh applies: schema-level
 # SELECT,INSERT,UPDATE on mail_db.* for read/ingest/mark-read + the ONE
 # table-level extra, DELETE on email_templates for hard-deleting template
-# definitions) — without them a rotation strips the mail grants and the
-# admin mail system 500s until create-mail-db.sh is re-run.
+# definitions) — without them a rotation strips those grants and the admin
+# mail/link issuance 500s until the provisioning script is re-run.
 ADMIN_USER="pagepocket_admin"
 if [ -z "$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)" ]; then
   set_env_var "$PP_ENV" DB_PASSWORD_ADMIN "$(openssl rand -hex 24)"
   log "generated DB_PASSWORD_ADMIN -> $PP_ENV"
 fi
 ADMIN_PW="$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)"
-log "provisioning ${ADMIN_USER} (SELECT-only + mail inbox grants) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, mail_db ..."
+log "provisioning ${ADMIN_USER} (SELECT-only + link/mail writes) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, auth_db.{migration_tokens,pro_grant_tokens}, mail_db ..."
 if ! sql_exec "CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
@@ -214,6 +222,8 @@ GRANT SELECT ON \`auth_db\`.\`users\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`auth_db\`.\`refresh_tokens\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`archive_db\`.\`pages\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`archive_db\`.\`user_quotas\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT,INSERT,UPDATE ON \`auth_db\`.\`migration_tokens\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT,INSERT,UPDATE ON \`auth_db\`.\`pro_grant_tokens\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT,INSERT,UPDATE ON \`mail_db\`.* TO '${ADMIN_USER}'@'%';
 GRANT DELETE ON \`mail_db\`.\`email_templates\` TO '${ADMIN_USER}'@'%';
 FLUSH PRIVILEGES;"; then
@@ -256,7 +266,7 @@ fi
 
 # --- 5. summary (no secrets) --------------------------------------------------
 log "==================== db-user rotation summary ===================="
-log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (SELECT-only + mail inbox grants, §18/§19)"
+log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (SELECT-only + link/mail write grants, §18/§19)"
 log "  env     : $PP_ENV (DB_PASSWORD_*; backups: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
 log "  evidence: SHOW GRANTS output above (each user: usage + own-schema ALL only)"

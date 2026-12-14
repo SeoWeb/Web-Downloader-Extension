@@ -18,9 +18,10 @@
 #   mail_db.email_templates — reusable outbound mail templates: name,
 #                     subject_template, body_template (MEDIUMTEXT with
 #                     {{placeholder}} variables; unknown placeholders
-#                     render as-is). Seeded ONCE with the "Google login
-#                     switch" template via INSERT IGNORE + a FIXED id:
-#                     idempotent — re-runs NEVER overwrite owner edits.
+#                     render as-is). Seeded ONCE via INSERT IGNORE + FIXED
+#                     ids: "Google login switch" and "Free Pro month gift"
+#                     (pro-admin) — idempotent — re-runs NEVER overwrite
+#                     owner edits.
 #
 #   pagepocket_admin@'%' — SELECT,INSERT,UPDATE on mail_db.* (schema-level)
 #     PLUS DELETE on the template DEFINITION table ONLY (mail_db.email_
@@ -54,8 +55,9 @@
 #      (openssl rand -hex 24) and written back (0600, .bak-<ts>)
 #   2. CREATE DATABASE IF NOT EXISTS mail_db (utf8mb4) + CREATE TABLE IF
 #      NOT EXISTS mail_db.emails + mail_db.email_templates (coordinator-
-#      fixed schemas, below) + the INSERT IGNORE seed template ("Google
-#      login switch", fixed id — idempotent, owner-edit-safe), then
+#      fixed schemas, below) + the INSERT IGNORE seed templates ("Google
+#      login switch" + "Free Pro month gift", fixed ids — idempotent,
+#      owner-edit-safe), then
 #      CREATE USER IF NOT EXISTS + ALTER USER (rotate) + REVOKE ALL
 #      PRIVILEGES, GRANT OPTION (converge: strip strays at every level)
 #      + the FULL grant set + FLUSH PRIVILEGES, inside the running mysql
@@ -128,6 +130,7 @@ GRANT_TABLES=(
   "archive_db.pages:SELECT"
   "archive_db.user_quotas:SELECT"
   "auth_db.migration_tokens:SELECT,INSERT,UPDATE"
+  "auth_db.pro_grant_tokens:SELECT,INSERT,UPDATE"
 )
 # human-readable grant summary for the plan/summary output
 grants_summary() {
@@ -241,6 +244,33 @@ SEED_TEMPLATE_SQL="INSERT IGNORE INTO \`mail_db\`.\`email_templates\`
           'Switch PagePocket to Google sign-in',
           $(sql_quote "$SEED_TEMPLATE_BODY"));"
 
+# Free-Pro-month gift seed (pro-admin) — the SAME INSERT IGNORE + FIXED-id
+# mechanism as the Google login switch above (owner-edit-safe, idempotent).
+# A fresh one-time {{pro_link}} is minted per send (single-active per user,
+# 30-day validity; redemption = public POST /api/v1/account/pro/redeem) and
+# {{pro_expires_at}} carries that link's expiry — both stay as-is in any
+# dashboard preview and only render on send.
+SEED_PRO_TEMPLATE_BODY="$(cat <<'PP_SEED_PRO_BODY'
+Hi {{name}},
+
+Great news - a free month of PagePocket Pro is ready for you. While it lasts you get 10 GB of storage and unlimited saved pages.
+
+Your personal link below activates Pro on your account. It is meant just for you, works exactly once, and expires on {{pro_expires_at}}.
+
+{{pro_link}}
+
+Any questions? Just reply to this email.
+
+- The PagePocket team
+PP_SEED_PRO_BODY
+)"
+SEED_PRO_TEMPLATE_SQL="INSERT IGNORE INTO \`mail_db\`.\`email_templates\`
+  (id, name, subject_template, body_template)
+  VALUES ('00000000-0000-4000-8000-000000000002',
+          'Free Pro month gift',
+          'A free month of PagePocket Pro for you',
+          $(sql_quote "$SEED_PRO_TEMPLATE_BODY"));"
+
 # Execute SQL inside the mysql container as root; credentials via a short-lived
 # 0600 defaults file created INSIDE the container (never in argv, never in the
 # host process list). SQL arrives on stdin. Same pattern as
@@ -291,8 +321,9 @@ log "             idx_template indexes)"
 log "             CREATE TABLE IF NOT EXISTS ${MAIL_DB}.email_templates"
 log "             (reusable outbound templates: name/subject_template/"
 log "             body_template with {{placeholder}} variables)"
-log "             seed: INSERT IGNORE 'Google login switch' (fixed id —"
-log "             idempotent: re-runs NEVER overwrite owner edits)"
+log "             seed: INSERT IGNORE 'Google login switch' + 'Free Pro"
+log "             month gift' (fixed ids — idempotent: re-runs NEVER"
+log "             overwrite owner edits)"
 log "  grants   : ${ADMIN_USER}@'%': $(grants_summary)"
 log "  converge : REVOKE ALL PRIVILEGES, GRANT OPTION, then re-grant the"
 log "             COMPLETE set above (mail_db.* + the §18/§18a tables)"
@@ -329,7 +360,8 @@ log "creating schema ${MAIL_DB}.emails + ${MAIL_DB}.email_templates + seed (IF N
 if ! sql_exec "CREATE DATABASE IF NOT EXISTS \`$MAIL_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 $EMAILS_DDL
 $TEMPLATES_DDL
-$SEED_TEMPLATE_SQL"; then
+$SEED_TEMPLATE_SQL
+$SEED_PRO_TEMPLATE_SQL"; then
   log "ERROR: schema pass FAILED — see mysql output above"
   log "  rollback: DROP DATABASE $MAIL_DB; (deletes mail data!) or fix the mysql error; re-run."
   exit 1
@@ -466,7 +498,8 @@ fi
 log "==================== mail db summary ===================="
 log "  schema  : $MAIL_DB.emails + $MAIL_DB.email_templates"
 log "            (utf8mb4/utf8mb4_unicode_ci, §19 schemas; 'Google login"
-log "            switch' seed via INSERT IGNORE — owner-edit-safe)"
+log "            switch' + 'Free Pro month gift' seeds via INSERT IGNORE —"
+log "            owner-edit-safe)"
 log "  grants  : $(grants_summary)"
 log "  env     : $PP_ENV ($ADMIN_KEY; backup: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"

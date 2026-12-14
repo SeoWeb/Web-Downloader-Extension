@@ -25,6 +25,9 @@ Key contracts under test:
   30-day expiry), falls name back to the email local-part, stores the
   RENDERED text with the user/template attribution, and follows the
   plain-send outcome semantics (sent / failed + 502 / 503 unconfigured);
+- the free-Pro-month gift link (pro-admin) rides the same path through
+  {{pro_link}} — independent of the migration block (a template may carry
+  both);
 - the per-user history matches attributed rows plus legacy compose sends
   to the same address (user_id IS NULL), and sent_count counts every
   attributed email row — failed ones included.
@@ -194,6 +197,36 @@ def _token_rows(engine):
         result = conn.execute(
             _queries_mod.text(
                 "SELECT * FROM auth_db.migration_tokens ORDER BY created_at ASC, id ASC"
+            )
+        )
+    return [dict(r._mapping) for r in result.all()]
+
+
+def _seed_pro_token(engine, **overrides):
+    """Insert one auth_db.pro_grant_tokens row; returns the row dict.
+
+    The migration-token seeder verbatim, on the gift-link table."""
+    row = {
+        "id": str(uuid.uuid4()),
+        "user_id": None,
+        "token_hash": "b" * 64,
+        "expires_at": "2099-01-01 00:00:00",  # pending: far future, unclaimed
+        "used_at": None,
+        "created_at": "2026-12-01 00:00:00",
+    }
+    row.update(overrides)
+    cols = ", ".join(row)
+    binds = ", ".join(f":{k}" for k in row)
+    sql(engine, f"INSERT INTO auth_db.pro_grant_tokens ({cols}) VALUES ({binds})", row)
+    return row
+
+
+def _pro_token_rows(engine):
+    """Every pro_grant_tokens row as plain dicts, oldest first."""
+    with engine.connect() as conn:
+        result = conn.execute(
+            _queries_mod.text(
+                "SELECT * FROM auth_db.pro_grant_tokens ORDER BY created_at ASC, id ASC"
             )
         )
     return [dict(r._mapping) for r in result.all()]
@@ -1152,6 +1185,168 @@ class TestSendTemplate(unittest.TestCase):
         self.assertEqual(ingest.status_code, 401)
         self.driver.send.assert_not_called()
         self.assertEqual(_rows(self.engine), [])
+
+
+# ---------------------------------------------------------------------------
+# Send-template: the free-Pro-month gift link (pro-admin) — the {{pro_link}}
+# mirror of the migration-link reuse, independent of it.
+# ---------------------------------------------------------------------------
+
+
+class TestProGrantTemplate(unittest.TestCase):
+    """{{pro_link}} in a template mints a one-time gift link on send through
+    the SAME path as the migration link (pending token invalidated first,
+    30-day expiry), independent of any {{migration_link}} in the same text."""
+
+    def setUp(self):
+        self.engine = make_admin_engine()
+        self.client = _make_client(self.engine)
+        self.headers = {"X-Admin-Token": _TOKEN}
+        self.driver = unittest.mock.Mock(spec=_mailer_mod.Mailer)
+        _mailer_mod.set_mailer(self.driver)
+        self.addCleanup(_mailer_mod.set_mailer, None)
+        self.user = _seed_user(self.engine)
+
+    def _post(self, template, smtp_env=None):
+        env = dict(smtp_env if smtp_env is not None else _SMTP_ENV)
+        with unittest.mock.patch.dict(_main_mod.os.environ, env):
+            return self.client.post(
+                f"/api/admin/users/{self.user['id']}/send-template",
+                headers=self.headers,
+                json={"template_id": template["id"]},
+            )
+
+    def _pro_template(self):
+        return _seed_template(
+            self.engine,
+            name="Free Pro month gift",
+            subject_template="A free month of PagePocket Pro for you",
+            body_template=(
+                "Hi {{name}},\n\nYour free month of PagePocket Pro is ready — activate it "
+                "with your personal link:\n\n{{pro_link}}\n\nValid until {{pro_expires_at}}."
+            ),
+        )
+
+    def test_pro_link_placeholder_generates_token_and_invalidates_pending(self):
+        pending = _seed_pro_token(self.engine, user_id=self.user["id"])
+        template = self._pro_template()
+        resp = self._post(template)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "sent")
+        self.assertTrue(body["pro_link"].startswith("https://app.pagepocket.app/pro?token="))
+        self.assertTrue(body["pro_expires_at"].endswith("Z"))
+        # No migration link — the response echoes null for both fields.
+        self.assertIsNone(body["migration_link"])
+        self.assertIsNone(body["migration_expires_at"])
+        # The pending gift token was invalidated (expires NOW), NOT marked
+        # used; exactly one fresh row was inserted (30-day window).
+        tokens = _pro_token_rows(self.engine)
+        self.assertEqual(len(tokens), 2)
+        self.assertEqual(tokens[0]["id"], pending["id"])
+        self.assertLessEqual(tokens[0]["expires_at"], _utcnow_seconds())  # expired NOW
+        self.assertIsNone(tokens[0]["used_at"])  # expiry kills it, redemption untouched
+        fresh = tokens[1]
+        self.assertNotEqual(fresh["id"], pending["id"])
+        self.assertEqual(fresh["user_id"], self.user["id"])
+        self.assertEqual(len(fresh["token_hash"]), 64)
+        self.assertIsNone(fresh["used_at"])
+        self.assertGreater(fresh["expires_at"], _utcnow_seconds())
+        # migration_tokens untouched: no migration placeholder, no writes.
+        self.assertEqual(_token_rows(self.engine), [])
+        # The mail went out with the RENDERED link + expiry.
+        self.driver.send.assert_called_once()
+        rendered = self.driver.send.call_args.args[2]
+        self.assertIn(body["pro_link"], rendered)
+        self.assertIn(body["pro_expires_at"], rendered)
+        self.assertNotIn("{{", rendered)
+
+    def test_both_placeholders_issue_both_links_independently(self):
+        """A template carrying BOTH link kinds invalidates + inserts in BOTH
+        token tables and echoes all four response fields."""
+        pending_migration = _seed_token(self.engine, user_id=self.user["id"])
+        pending_pro = _seed_pro_token(self.engine, user_id=self.user["id"])
+        template = _seed_template(
+            self.engine,
+            name="Both links",
+            subject_template="Two things for {{name}}",
+            body_template="Migration: {{migration_link}} ({{migration_expires_at}})\n"
+            "Pro gift: {{pro_link}} ({{pro_expires_at}})",
+        )
+        resp = self._post(template)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["migration_link"].startswith("https://app.pagepocket.app/migrate?token="))
+        self.assertTrue(body["pro_link"].startswith("https://app.pagepocket.app/pro?token="))
+        self.assertTrue(body["migration_expires_at"].endswith("Z"))
+        self.assertTrue(body["pro_expires_at"].endswith("Z"))
+        self.assertNotEqual(body["migration_link"], body["pro_link"])
+        # Both prior tokens invalidated, both fresh ones live.
+        migration_tokens = _token_rows(self.engine)
+        self.assertEqual(len(migration_tokens), 2)
+        self.assertEqual(migration_tokens[0]["id"], pending_migration["id"])
+        self.assertLessEqual(migration_tokens[0]["expires_at"], _utcnow_seconds())
+        self.assertGreater(migration_tokens[1]["expires_at"], _utcnow_seconds())
+        pro_tokens = _pro_token_rows(self.engine)
+        self.assertEqual(len(pro_tokens), 2)
+        self.assertEqual(pro_tokens[0]["id"], pending_pro["id"])
+        self.assertLessEqual(pro_tokens[0]["expires_at"], _utcnow_seconds())
+        self.assertIsNone(pro_tokens[0]["used_at"])
+        self.assertGreater(pro_tokens[1]["expires_at"], _utcnow_seconds())
+
+    def test_without_pro_placeholder_no_pro_link_is_issued(self):
+        """No {{pro_link}} in the template -> gift tokens untouched, both pro
+        placeholders (if any) pass through untouched, null in the echo."""
+        template = _seed_template(
+            self.engine,
+            subject_template="Hello {{name}}",
+            body_template="Hi {{name}}, your gift expires {{pro_expires_at}}.",
+            name="No-pro-link",
+        )
+        pending = _seed_pro_token(self.engine, user_id=self.user["id"])
+        resp = self._post(template)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertIsNone(body["pro_link"])
+        self.assertIsNone(body["pro_expires_at"])
+        self.assertIsNone(body["migration_link"])
+        # Only the untouched pending token remains — no link was issued.
+        tokens = _pro_token_rows(self.engine)
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(tokens[0]["id"], pending["id"])
+        self.assertGreater(tokens[0]["expires_at"], _utcnow_seconds())  # still pending
+        # {{pro_expires_at}} was NOT in the send context — stays visible.
+        row = _rows(self.engine)[0]
+        self.assertEqual(row["text_body"], "Hi Ada Lovelace, your gift expires {{pro_expires_at}}.")
+
+    def test_pro_url_base_env_override(self):
+        """PRO_URL_BASE replaces the default gift-link prefix (slash-normalized)."""
+        template = self._pro_template()
+        env = dict(_SMTP_ENV, PRO_URL_BASE="https://admin.pagepocket.app///")
+        resp = self._post(template, smtp_env=env)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["pro_link"].startswith("https://admin.pagepocket.app/pro?token="))
+
+    def test_unset_smtp_host_is_503_and_burns_no_gift_link(self):
+        """The 503 fires BEFORE issuance for BOTH link kinds — a pending
+        gift token survives a 503 (same invariant as migration tokens)."""
+        client = _make_client(self.engine, smtp_host_value="")
+        pending = _seed_pro_token(self.engine, user_id=self.user["id"])
+        template = self._pro_template()
+        with unittest.mock.patch.dict(_main_mod.os.environ, {}):
+            resp = client.post(
+                f"/api/admin/users/{self.user['id']}/send-template",
+                headers=self.headers,
+                json={"template_id": template["id"]},
+            )
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json(), {"detail": "mail sending not configured"})
+        self.driver.send.assert_not_called()
+        self.assertEqual(_rows(self.engine), [])
+        tokens = _pro_token_rows(self.engine)
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(tokens[0]["id"], pending["id"])
+        self.assertGreater(tokens[0]["expires_at"], _utcnow_seconds())  # untouched
 
 
 # ---------------------------------------------------------------------------

@@ -64,14 +64,18 @@ Mail templates:
 - Placeholder rules (page and service identical): `{{var}}` is replaced when
   the context carries a non-null value; unknown/absent placeholders stay
   visible (`{{nope}}` remains `{{nope}}` — a typo should be noticeable).
-  Supported: `{{email}} {{name}} {{migration_link}} {{migration_expires_at}}`.
+  Supported: `{{email}} {{name}} {{migration_link}} {{migration_expires_at}}
+  {{pro_link}} {{pro_expires_at}}`.
 - `POST /api/admin/users/{id}/send-template` — `{template_id}` →
   `{"id", "status": "sent", "migration_link": url|null,
-  "migration_expires_at": iso|null}`; `502 {"detail": "send failed"}` on
+  "migration_expires_at": iso|null, "pro_link": url|null,
+  "pro_expires_at": iso|null}`; `502 {"detail": "send failed"}` on
   upstream failure; `503` plain text `mail sending not configured`; `404` for
   unknown user/template. Sends the rendered mail from the admin mailbox to
-  the user; migration-link templates mint a fresh one-time link (which
-  invalidates any previous link for that user).
+  the user; migration-link templates mint a fresh one-time link and
+  pro-link templates mint a fresh one-time free-Pro-month gift link (each
+  invalidates any previous link of its kind for that user; a template may
+  carry both).
 - `GET /api/admin/users/{id}/emails` — the user's email history, newest
   first: `{emails: [{id, direction, to_addr, subject, status, template_name,
   read_at, created_at}]}`.
@@ -113,8 +117,9 @@ have no password — never show the action.
 DB access behind this UI: `pagepocket_admin` is SELECT-only on
 `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`,
 `archive_db.user_quotas`, plus SELECT+INSERT+UPDATE on
-`auth_db.migration_tokens` (the migration-link rows — the service's only
-write surface). Provisioned by `scripts/prod/create-admin-db-user.sh`;
+`auth_db.migration_tokens` and `auth_db.pro_grant_tokens` (the migration-
+and free-Pro-gift-link rows — the service's only write surfaces).
+Provisioned by `scripts/prod/create-admin-db-user.sh`;
 re-run it with `--yes` after deploying this feature BEFORE generating
 links (the older grant set cannot INSERT).
 
@@ -130,8 +135,8 @@ links (the older grant set cannot INSERT).
   chips **insert `{{var}}` at the body textarea's cursor** (selectionStart
   splice), and a **Preview toggle** that renders subject + body client-side
   against sample data (`user@example.com`, `Sample User`, sample migration
-  link, `2027-01-13`) with the same placeholder rules as the server —
-  unknown placeholders stay visible. Save POSTs/PUTs `{name,
+  link, sample Pro gift link, `2027-01-13`) with the same placeholder rules
+  as the server — unknown placeholders stay visible. Save POSTs/PUTs `{name,
   subject_template, body_template}` with inline validation errors (Name /
   Subject / Body required); the Save button is disabled while in flight.
   Closing with unsaved changes asks for confirmation (pristine modals close
@@ -139,15 +144,17 @@ links (the older grant set cannot INSERT).
 - **Send email panel** (user detail, after the account/migration metadata):
   a template `<select>` (options carry name + sent count), a **live preview**
   of the rendered subject/body against the REAL user data (name falls back to
-  the email local-part; `{{migration_link}}` / `{{migration_expires_at}}` stay
-  visible as-is — they are minted on send, which the note below the panel
-  covers). List rows omit `body_template`, so selecting a template fetches the
+  the email local-part; `{{migration_link}}` / `{{migration_expires_at}}` and
+  `{{pro_link}}` / `{{pro_expires_at}}` stay visible as-is — they are minted
+  on send, which the notes below the panel cover — one per link kind, shown
+  only while the selected template references it). List rows omit
+  `body_template`, so selecting a template fetches the
   full row from `GET /api/admin/mail/templates/{id}` (per-id cache in
   `state.templates.full`, kept fresh at the template save/delete sites);
   Send stays disabled until the row resolves, fetch failures render inline
   (re-selecting retries). Send POSTs `{template_id}`; success
-  shows a toast (with a link-generated note when a migration link was
-  minted), refreshes the email history panel and the inbox unread badge;
+  shows a toast (with a link-generated note when a migration link and/or a
+  Pro gift link was minted), refreshes the email history panel and the inbox unread badge;
   404/502/503 details render inline and re-enable the button (disabled while
   in flight — no double POSTs).
 - **Email history panel** (user detail): newest-first rows from

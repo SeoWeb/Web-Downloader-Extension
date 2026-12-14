@@ -13,11 +13,12 @@ host nginx → loopback).
   connection URL just names `auth_db` as pymysql's default schema).
 - Plus tightly scoped write surfaces, all inside existing schemas:
   SELECT/INSERT/UPDATE on `auth_db.migration_tokens` (one-time Google
-  migration links), on `mail_db.emails` (the admin mail inbox, provisioned
-  by `scripts/prod/create-mail-db.sh`) and SELECT/INSERT/UPDATE/DELETE on
-  `mail_db.email_templates` (reusable mail templates — the DELETE grant is
-  required by the template delete route; sent-history rows in
-  `mail_db.emails` are never deleted).
+  migration links), on `auth_db.pro_grant_tokens` (one-time free-Pro-month
+  gift links, pro-admin), on `mail_db.emails` (the admin mail inbox,
+  provisioned by `scripts/prod/create-mail-db.sh`) and
+  SELECT/INSERT/UPDATE/DELETE on `mail_db.email_templates` (reusable mail
+  templates — the DELETE grant is required by the template delete route;
+  sent-history rows in `mail_db.emails` are never deleted).
 - Connects as the least-privilege `pagepocket_admin` MySQL user
   (`DB_PASSWORD_ADMIN`): the grants above, nothing else. Fresh datadirs are
   seeded by `pagepocket/init-users.sh`; existing hosts are
@@ -40,7 +41,8 @@ host nginx → loopback).
   `user_quotas`, `stored_bytes`/`stored_mb` from `pages`), ordered by
   `created_at` ASC. Single LEFT JOIN aggregation query.
 - `GET /api/admin/users/{user_id}` — profile (`token_version`,
-  `has_password`, `has_google`) + stats (`pages_this_month`, `quota_reset_at`,
+  `has_password`, `has_google`, `plan`, `plan_expires_at` — NULL when no
+  Pro grant is active) + stats (`pages_this_month`, `quota_reset_at`,
   same aggregates). `404 {"detail":"not found"}` for unknown ids.
 - `GET /api/admin/users/{user_id}/pages` — the user's archived pages,
   `archived_at` DESC, with `count`. `404` for unknown ids.
@@ -131,20 +133,40 @@ host nginx → loopback).
   `SMTP_HOST` is unset — BEFORE any link is issued, keeping the
   plain-send "503 writes nothing" semantics. Builds the context
   (`email` = the account address; `name` = the account name, else the
-  email local-part) and, iff the template text contains a
-  `{{migration_link}}` placeholder, issues a fresh one-time migration
-  link through the SAME code path as the migration-link route (pending
-  links invalidated, 30-day expiry; `migration_link` +
-  `migration_expires_at` join the context). Otherwise those
-  placeholders pass through untouched. Sends the RENDERED text via the
-  exact `POST /api/admin/mail/send` semantics (synchronous SMTP,
-  15 s timeout; SMTP failure → failed row + `502
+  email local-part) and, iff the template text contains the matching
+  placeholder, issues a fresh one-time link through the SAME code path
+  as the dedicated route (pending links invalidated, 30-day expiry):
+  `{{migration_link}}` → a Google migration link (`migration_link` +
+  `migration_expires_at` join the context), `{{pro_link}}` → a
+  free-Pro-month gift link (`pro_link` + `pro_expires_at`). The two are
+  independent — a template may carry BOTH (two invalidations, two fresh
+  tokens, all four variables echoed) or either alone; without a
+  placeholder its variables pass through untouched. Sends the RENDERED
+  text via the exact `POST /api/admin/mail/send` semantics
+  (synchronous SMTP, 15 s timeout; SMTP failure → failed row + `502
   {"detail":"send failed"}`). The stored row carries direction='out',
   the rendered subject/body, the attribution triple (`user_id`,
   `template_id`, `template_name` — the name kept denormalized so
   history survives template deletion) and answers `200 {"id", "status":
   "sent", "migration_link": url-or-null, "migration_expires_at":
-  iso-or-null}`.
+  iso-or-null, "pro_link": url-or-null, "pro_expires_at": iso-or-null}`.
+
+  Template-variable contract (the variables the send route may inject;
+  everything else comes from the caller/dashboard context):
+  - `{{migration_link}}` — one-time Google migration link, minted PER
+    SEND (not stored on the template); minting invalidates the user's
+    previous unclaimed link (single-active policy, expiry kills it —
+    `used_at` is redemption-only). Valid 30 days. Redemption endpoint:
+    auth-service (the `/migrate` page → Google sign-in switch).
+  - `{{migration_expires_at}}` — the minted link's expiry, UTC ISO
+    (`...Z`), same instant as the response's `migration_expires_at`.
+  - `{{pro_link}}` — one-time free-Pro-month gift link (pro-admin):
+    minted per send, single-active (a new send invalidates the previous
+    link), 30-day validity, points at `<PRO_URL_BASE>/pro?token=...`;
+    redemption is the public (token-as-credential)
+    `POST /api/v1/account/pro/redeem`, which flips `plan`/`plan_expires_at`.
+  - `{{pro_expires_at}}` — the gift link's expiry, UTC ISO (`...Z`),
+    same instant as the response's `pro_expires_at`.
 - All datetimes serialize as UTC ISO-8601 with a `Z` suffix (DB values are
   naive UTC; drivers that hand back aware datetimes/strings are handled
   defensively).
@@ -159,6 +181,7 @@ host nginx → loopback).
 | `MAIL_INGEST_TOKEN` | `X-Mail-Ingest-Token` secret for the ingest route; required in prod (compose `${:?}` guard); unset in dev = ingest 401s (fail closed) |
 | `SMTP_HOST` | SMTP submission host for outbound replies (Cloudflare Email Service: `smtp.mx.cloudflare.net`); required in prod (compose guard); unset in dev = send route 503s. Shared with auth-service's mailer, as are `SMTP_PORT` (default 465 = implicit TLS), `SMTP_USER` (literal `api_token`), `SMTP_PASSWORD`, `SMTP_TIMEOUT_SECS` (default 15) and `SMTP_STARTTLS` (ignored on 465) — read by the service-local `mailer.py` |
 | `MAIL_FROM` | From value for outbound mail (default `hello@pagepocket.app`; a bare address is wrapped with the `PagePocket` display name, a value containing `<` is used verbatim); shared with auth-service's SMTP mailer |
+| `PRO_URL_BASE` | Scheme+host one-time free-Pro-month gift links point at (`<base>/pro?token=...`; default `https://app.pagepocket.app`), stripped + trailing-slash-normalized like `MIGRATION_URL_BASE` |
 
 Prod compose additionally guards `DB_PASSWORD_ADMIN`, `ADMIN_API_TOKEN`,
 `MAIL_INGEST_TOKEN` and the SMTP credentials (`SMTP_HOST`,

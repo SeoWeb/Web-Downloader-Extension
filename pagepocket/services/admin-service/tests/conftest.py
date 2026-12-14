@@ -85,6 +85,7 @@ _DDL = (
         created_via VARCHAR(20),
         name VARCHAR(255) NOT NULL,
         plan VARCHAR(50) NOT NULL,
+        plan_expires_at DATETIME,
         is_verified BOOLEAN NOT NULL,
         created_at DATETIME NOT NULL,
         last_login_at DATETIME,
@@ -93,6 +94,19 @@ _DDL = (
     """,
     """
     CREATE TABLE auth_db.migration_tokens (
+        id VARCHAR(36) PRIMARY KEY,
+        user_id VARCHAR(36) NOT NULL,
+        token_hash VARCHAR(64) UNIQUE NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME,
+        created_at DATETIME NOT NULL
+    )
+    """,
+    # auth_db.pro_grant_tokens (pro-admin) — mirror of the prod table the
+    # admin-service writes (gift links) and the auth-service redeems: the
+    # migration_tokens contract verbatim.
+    """
+    CREATE TABLE auth_db.pro_grant_tokens (
         id VARCHAR(36) PRIMARY KEY,
         user_id VARCHAR(36) NOT NULL,
         token_hash VARCHAR(64) UNIQUE NOT NULL,

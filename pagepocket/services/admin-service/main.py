@@ -49,6 +49,7 @@ from config import (
     mail_from,
     mail_ingest_token,
     migration_url_base,
+    pro_url_base,
 )
 from logging_config import configure_logging
 from queries import (
@@ -63,8 +64,10 @@ from queries import (
     insert_inbound_email,
     insert_migration_token,
     insert_outbound_email,
+    insert_pro_grant_token,
     insert_template,
     invalidate_pending_migration_tokens,
+    invalidate_pending_pro_grant_tokens,
     list_emails,
     list_templates,
     list_user_emails,
@@ -229,6 +232,36 @@ def _issue_migration_link(engine, user_id: str) -> tuple[str, str]:
         token_id=str(uuid.uuid4()),  # id column convention: refresh_tokens/migration_tokens default
     )
     return f"{migration_url_base()}/migrate?token={raw}", utc_iso(expires)
+
+
+def _issue_pro_grant_link(engine, user_id: str) -> tuple[str, str]:
+    """Generate a fresh one-time free-Pro-month gift link — the pro-admin
+    mirror of _issue_migration_link above (the send-template route reuses
+    both verbatim; a template may carry either or both placeholders).
+
+    Same semantics: a fresh 32-byte urlsafe token (only its sha256
+    hexdigest is stored — the raw value lives in the issued URL), a 30-day
+    expiry, every still-unclaimed gift link for the user expired FIRST
+    (single-active-token policy), then the insert. The link points at
+    ``<PRO_URL_BASE>/pro?token=...`` (redemption is the gateway's public
+    POST /api/v1/account/pro/redeem). Returns ``(url, expires_at_iso_z)``.
+    """
+    raw = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    # DB stores naive UTC; the response carries the Z-suffixed ISO form.
+    expires = (datetime.now(UTC) + timedelta(days=30)).astimezone(UTC)
+    # Single active token per user: expire any still-unclaimed link
+    # FIRST, then insert the new one (each helper commits; worst case
+    # between the two is "no active link", never two).
+    invalidate_pending_pro_grant_tokens(engine, user_id)
+    insert_pro_grant_token(
+        engine,
+        user_id,
+        token_hash,
+        expires,
+        token_id=str(uuid.uuid4()),  # id column convention: migration_tokens/pro_grant_tokens default
+    )
+    return f"{pro_url_base()}/pro?token={raw}", utc_iso(expires)
 
 
 class MailIngestBody(BaseModel):
@@ -445,15 +478,18 @@ def create_app(
 
         Order of gates: 404 unknown user, then 404 unknown template, then
         503 when SMTP is not configured — the 503 deliberately fires
-        BEFORE any migration link is issued, keeping /api/admin/mail/send's
+        BEFORE any link is issued, keeping /api/admin/mail/send's
         "503 writes nothing" semantics (a 503 must never burn the user's
-        pending link). The migration link is generated through the SAME
-        helper the migration-link route uses (invalidate pending + 30-day
-        expiry) IF AND ONLY IF the template text contains a
-        ``{{migration_link}}`` placeholder; ``migration_expires_at`` joins
-        the context as the link's ISO expiry; without the placeholder both
-        stay untouched. ``name`` context: the account name, else the email
-        local-part.
+        pending link). Each link kind is generated through the SAME
+        helper its dedicated route uses (invalidate pending + 30-day
+        expiry) IF AND ONLY IF the template text contains the matching
+        placeholder: ``{{migration_link}}`` → _issue_migration_link
+        (``migration_link`` + ``migration_expires_at`` join the context),
+        ``{{pro_link}}`` → _issue_pro_grant_link (``pro_link`` +
+        ``pro_expires_at``). The two are independent — a template may
+        carry both (two invalidations, two fresh tokens) or either alone;
+        without a placeholder both of its variables stay untouched.
+        ``name`` context: the account name, else the email local-part.
 
         Then the exact /api/admin/mail/send semantics: synchronous SMTP
         submission (15 s mailer timeout); success stores direction='out'
@@ -480,11 +516,19 @@ def create_app(
         }
         migration_link = None
         migration_expires_at = None
+        pro_link = None
+        pro_expires_at = None
         template_vars = set(_template_variables(template))
         if "migration_link" in template_vars:
             migration_link, migration_expires_at = _issue_migration_link(engine, user_id)
             context["migration_link"] = migration_link
             context["migration_expires_at"] = migration_expires_at
+        # Independent of the migration block: a template may reference BOTH
+        # link kinds (two invalidations, two tokens) or either alone.
+        if "pro_link" in template_vars:
+            pro_link, pro_expires_at = _issue_pro_grant_link(engine, user_id)
+            context["pro_link"] = pro_link
+            context["pro_expires_at"] = pro_expires_at
         subject, text_body = templates_mod.render(
             template["subject_template"], template["body_template"], context
         )
@@ -534,6 +578,8 @@ def create_app(
             "status": "sent",
             "migration_link": migration_link,
             "migration_expires_at": migration_expires_at,
+            "pro_link": pro_link,
+            "pro_expires_at": pro_expires_at,
         }
 
     # -- Mail inbox (admin-mail-inbox, Cloudflare-native) ------------------

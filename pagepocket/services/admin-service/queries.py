@@ -5,18 +5,21 @@ schema names (``auth_db.*`` / ``archive_db.*`` / ``mail_db.*``) against
 the shared MySQL server, so one connection bound to ``auth_db`` (only
 because pymysql needs a default schema in the URL) may reach all three
 schemas. The ``pagepocket_admin`` MySQL user carries SELECT grants on
-exactly four tables plus TWO tightly scoped write surfaces —
+exactly four tables plus tightly scoped write surfaces —
 SELECT/INSERT/UPDATE on ``auth_db.migration_tokens`` (one-time Google
-migration links, google-only-auth) and SELECT/INSERT/UPDATE on
-``mail_db.emails`` (the admin mail inbox, admin-mail-inbox). Anything
+migration links, google-only-auth), on ``auth_db.pro_grant_tokens``
+(one-time free-Pro-month gift links, pro-admin) and SELECT/INSERT/UPDATE
+on ``mail_db.emails`` (the admin mail inbox, admin-mail-inbox). Anything
 else fails at the database, not in code.
 
-The write helpers below serve POST /api/admin/users/{id}/migration-link:
-``invalidate_pending_migration_tokens`` enforces the single-active-token
-policy (older unclaimed links die by expiry, NOT by used_at — redemption
-is the only thing that may stamp used_at), and
-``insert_migration_token`` stores ONLY the sha256 hexdigest of the raw
-link token (the raw value lives in the admin-issued URL, never in the DB).
+The write helpers below serve POST /api/admin/users/{id}/migration-link
+and the free-Pro-month gift links (pro-admin): for BOTH token tables,
+``invalidate_pending_{migration,pro_grant}_tokens`` enforces the
+single-active-token policy (older unclaimed links die by expiry, NOT by
+used_at — redemption is the only thing that may stamp used_at), and
+``insert_{migration,pro_grant}_token`` stores ONLY the sha256 hexdigest of
+the raw link token (the raw value lives in the admin-issued URL, never in
+the DB).
 
 SQL aggregation rules (admin dashboard contract):
 - ``total_downloads`` = COUNT(archive_db.pages rows for the user)
@@ -88,6 +91,7 @@ _USER_DETAIL_SQL = text(
         u.email,
         u.name,
         u.plan,
+        u.plan_expires_at,
         u.is_verified,
         u.created_at,
         u.last_login_at,
@@ -107,7 +111,8 @@ _USER_DETAIL_SQL = text(
     LEFT JOIN archive_db.user_quotas q ON q.user_id = u.id
     WHERE u.id = :user_id
     GROUP BY
-        u.id, u.email, u.name, u.plan, u.is_verified, u.created_at,
+        u.id, u.email, u.name, u.plan, u.plan_expires_at, u.is_verified,
+        u.created_at,
         u.last_login_at, u.token_version,
         (u.password_hash IS NOT NULL), (u.google_sub IS NOT NULL),
         (u.password_hash IS NOT NULL AND u.google_sub IS NULL),
@@ -138,6 +143,26 @@ _INVALIDATE_PENDING_MIGRATION_TOKENS_SQL = text(
 _INSERT_MIGRATION_TOKEN_SQL = text(
     """
     INSERT INTO auth_db.migration_tokens
+        (id, user_id, token_hash, expires_at, used_at, created_at)
+    VALUES
+        (:token_id, :user_id, :token_hash, :expires_at, NULL, :created_at)
+    """
+)
+
+# Free-Pro-month gift links (pro-admin): the SAME single-active-token policy
+# and storage conventions as the migration pair above, on auth_db.
+# pro_grant_tokens — used_at stays redemption-only (the auth-service claim).
+_INVALIDATE_PENDING_PRO_GRANT_TOKENS_SQL = text(
+    """
+    UPDATE auth_db.pro_grant_tokens
+    SET expires_at = UTC_TIMESTAMP()
+    WHERE user_id = :user_id AND used_at IS NULL
+    """
+)
+
+_INSERT_PRO_GRANT_TOKEN_SQL = text(
+    """
+    INSERT INTO auth_db.pro_grant_tokens
         (id, user_id, token_hash, expires_at, used_at, created_at)
     VALUES
         (:token_id, :user_id, :token_hash, :expires_at, NULL, :created_at)
@@ -247,6 +272,9 @@ def fetch_user_detail(engine, user_id: str) -> dict | None:
             "email": r["email"],
             "name": r["name"],
             "plan": r["plan"],
+            # Free-Pro-month gift links set this (NULL = no active Pro
+            # window); the dashboard renders a "Pro until" row from it.
+            "plan_expires_at": utc_iso(r["plan_expires_at"]),
             "is_verified": bool(r["is_verified"]),
             "created_at": utc_iso(r["created_at"]),
             "last_login_at": utc_iso(r["last_login_at"]),
@@ -316,6 +344,47 @@ def insert_migration_token(
     with engine.begin() as conn:
         conn.execute(
             _INSERT_MIGRATION_TOKEN_SQL,
+            {
+                "token_id": token_id,
+                "user_id": user_id,
+                "token_hash": token_hash,
+                "expires_at": expires_at.astimezone(UTC).replace(tzinfo=None)
+                if expires_at.tzinfo is not None
+                else expires_at,
+                "created_at": datetime.now(UTC).replace(tzinfo=None),
+            },
+        )
+
+
+def invalidate_pending_pro_grant_tokens(engine, user_id: str) -> None:
+    """Expire every still-unclaimed Pro gift link for ``user_id`` (NOW).
+
+    The migration-token policy verbatim, on auth_db.pro_grant_tokens:
+    regenerating a link kills the previous one (expiry, never used_at —
+    redemption is the only writer). Commits on its own connection — see
+    insert_pro_grant_token for the ordering contract.
+    """
+    with engine.begin() as conn:
+        conn.execute(_INVALIDATE_PENDING_PRO_GRANT_TOKENS_SQL, {"user_id": user_id})
+
+
+def insert_pro_grant_token(
+    engine,
+    user_id: str,
+    token_hash: str,
+    expires_at: datetime,
+    token_id: str,
+) -> None:
+    """Store one Pro gift link (sha256 hexdigest only — never the raw token).
+
+    insert_migration_token verbatim, on auth_db.pro_grant_tokens (same
+    naive-UTC normalization). Callers run
+    invalidate_pending_pro_grant_tokens FIRST so a crash between the two
+    statements leaves at most "no active token" — never two active ones.
+    """
+    with engine.begin() as conn:
+        conn.execute(
+            _INSERT_PRO_GRANT_TOKEN_SQL,
             {
                 "token_id": token_id,
                 "user_id": user_id,

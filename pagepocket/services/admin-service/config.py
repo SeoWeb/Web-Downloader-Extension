@@ -23,6 +23,10 @@ Two values matter:
   at (``<base>/migrate?token=...``). OPTIONAL with a production default
   (https://app.pagepocket.app); like the token it is stripped, and a
   trailing slash is normalized away so the route always joins cleanly.
+- ``PRO_URL_BASE`` — scheme+host the one-time free-Pro-month gift links
+  point at (``<base>/pro?token=...``). OPTIONAL with the same production
+  default and the same strip/slash normalization (mirror of
+  ``MIGRATION_URL_BASE``).
 
 Mail inbox (admin-mail-inbox — Cloudflare-native):
 
@@ -52,6 +56,7 @@ ENVIRONMENT = "ENVIRONMENT"
 ADMIN_API_TOKEN = "ADMIN_API_TOKEN"
 DB_URL = "DB_URL"
 MIGRATION_URL_BASE = "MIGRATION_URL_BASE"
+PRO_URL_BASE = "PRO_URL_BASE"
 MAIL_INGEST_TOKEN = "MAIL_INGEST_TOKEN"
 SMTP_HOST = "SMTP_HOST"
 MAIL_FROM = "MAIL_FROM"
@@ -99,6 +104,24 @@ def migration_url_base(raw: str | None = None) -> str:
     """
     source = os.environ.get(MIGRATION_URL_BASE) if raw is None else raw
     return ((source or "").strip().rstrip("/")) or MIGRATION_URL_BASE_DEFAULT
+
+
+# Where one-time free-Pro-month gift links send the user (no trailing
+# slash; the route appends "/pro?token=..."). Same stance as the migration
+# base above: safe production default, NOT fail-fast, trailing slash
+# normalized away so the route always joins cleanly.
+PRO_URL_BASE_DEFAULT = "https://app.pagepocket.app"
+
+
+def pro_url_base(raw: str | None = None) -> str:
+    """Read PRO_URL_BASE, stripped and slash-normalized, or the default.
+
+    Blank/unset -> the production default (app.pagepocket.app, where the
+    gateway serves /pro for redemption). A raw argument overrides env
+    (tests).
+    """
+    source = os.environ.get(PRO_URL_BASE) if raw is None else raw
+    return ((source or "").strip().rstrip("/")) or PRO_URL_BASE_DEFAULT
 
 
 def mail_ingest_token(raw: str | None = None) -> str:
