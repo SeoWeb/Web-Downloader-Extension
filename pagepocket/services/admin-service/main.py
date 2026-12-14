@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared",
 # the process-wide mailer via mailer.set_mailer.
 import config as _config
 import mailer as mailer_mod
+import templates as templates_mod
 from config import (
     DEV_ADMIN_TOKEN_DEFAULT,
     admin_api_token,
@@ -52,21 +53,28 @@ from config import (
 from logging_config import configure_logging
 from queries import (
     _parse_iso_naive_utc,
+    delete_template,
     fetch_user_detail,
     fetch_user_pages,
     fetch_users_overview,
     get_admin_engine,
     get_email,
+    get_template,
     insert_inbound_email,
     insert_migration_token,
     insert_outbound_email,
+    insert_template,
     invalidate_pending_migration_tokens,
     list_emails,
+    list_templates,
+    list_user_emails,
     mail_message_id_exists,
     mail_unread_count,
     mark_inbound_read,
+    update_template,
     user_email,
     user_exists,
+    user_mail_target,
     utc_iso,
 )
 
@@ -91,6 +99,8 @@ MAIL_LIST_DEFAULT_LIMIT = 50
 MAIL_LIST_MAX_LIMIT = 200
 MAIL_PREVIEW_MAX_CHARS = 200  # queries._mail_preview enforces the same cap
 MAIL_ERROR_DETAIL_MAX_CHARS = 2000
+# Template contract caps (mail_db.email_templates column contract).
+TEMPLATE_NAME_MAX_CHARS = 255
 
 # Email-shaped = something@domain.tld with no whitespace. Deliberately
 # pragmatic: the Cloudflare Email Worker only relays verified addresses,
@@ -136,6 +146,91 @@ def _normalize_attachments(raw) -> list | None:
     return normalized or None
 
 
+def _validated_template_fields(body: "MailTemplateBody") -> tuple[str, str, str]:
+    """ ``(name, subject_template, body_template)`` or HTTP 400.
+
+    The create/update contract: name non-empty ≤255, subject non-empty
+    ≤998, body non-empty ≤500 000 (the emails body cap). Name and subject
+    are stripped (they are single-line header-ish fields, same as the
+    send route's subject); the body is kept verbatim — whitespace in a
+    template body is content.
+    """
+    name = (body.name or "").strip()
+    subject = (body.subject_template or "").strip()
+    text_body = body.body_template or ""
+    if not name or len(name) > TEMPLATE_NAME_MAX_CHARS:
+        raise HTTPException(status_code=400, detail="invalid name")
+    if not subject or len(subject) > MAIL_SUBJECT_MAX_CHARS:
+        raise HTTPException(status_code=400, detail="invalid subject")
+    if not text_body or len(text_body) > MAIL_BODY_MAX_CHARS:
+        raise HTTPException(status_code=400, detail="invalid body")
+    return name, subject, text_body
+
+
+def _template_variables(row: dict) -> list[str]:
+    """Distinct ``{{placeholder}}`` names across subject + body (sorted,
+    lowercase — templates.extract_variables). Detail/list payloads only."""
+    return sorted(
+        set(templates_mod.extract_variables(row["subject_template"]))
+        | set(templates_mod.extract_variables(row.get("body_template") or ""))
+    )
+
+
+def _template_full_payload(row: dict) -> dict:
+    """Full template row (create / read / update responses)."""
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "subject_template": row["subject_template"],
+        "body_template": row["body_template"],
+        "variables": _template_variables(row),
+        "sent_count": row["sent_count"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _template_list_payload(row: dict) -> dict:
+    """Summary template row (list responses — no body_template)."""
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "subject_template": row["subject_template"],
+        "variables": _template_variables(row),
+        "sent_count": row["sent_count"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _issue_migration_link(engine, user_id: str) -> tuple[str, str]:
+    """Generate a fresh one-time migration link — THE single code path,
+    shared by POST /api/admin/users/{id}/migration-link and the
+    send-template route (which must reuse it exactly).
+
+    Same semantics as before the extraction: a fresh 32-byte urlsafe
+    token (only its sha256 hexdigest is stored — the raw value lives in
+    the issued URL), a 30-day expiry, every still-unclaimed link for the
+    user expired FIRST (single-active-token policy), then the insert.
+    Returns ``(url, expires_at_iso_z)``.
+    """
+    raw = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    # DB stores naive UTC; the response carries the Z-suffixed ISO form.
+    expires = (datetime.now(UTC) + timedelta(days=30)).astimezone(UTC)
+    # Single active token per user: expire any still-unclaimed link
+    # FIRST, then insert the new one (each helper commits; worst case
+    # between the two is "no active link", never two).
+    invalidate_pending_migration_tokens(engine, user_id)
+    insert_migration_token(
+        engine,
+        user_id,
+        token_hash,
+        expires,
+        token_id=str(uuid.uuid4()),  # id column convention: refresh_tokens/migration_tokens default
+    )
+    return f"{migration_url_base()}/migrate?token={raw}", utc_iso(expires)
+
+
 class MailIngestBody(BaseModel):
     """POST /api/admin/mail/ingest — one delivery from the Cloudflare
     Email Worker. ``from`` is a Python keyword, hence the alias. Every
@@ -159,6 +254,32 @@ class MailSendBody(BaseModel):
     subject: str | None = None
     text: str | None = None
     html: str | None = None
+
+
+class MailTemplateBody(BaseModel):
+    """POST/PUT /api/admin/mail/templates — create/replace a template.
+
+    Fields are optional AT THE PYDANTIC LAYER (the ingest/send pattern):
+    the route answers the contract's 400s for missing/invalid fields
+    instead of a bare 422."""
+
+    name: str | None = None
+    subject_template: str | None = None
+    body_template: str | None = None
+
+
+class MailTemplatePreviewBody(BaseModel):
+    """POST /api/admin/mail/templates/preview — server-side render of a
+    stored template against an ad-hoc context (no row is written)."""
+
+    template_id: str | None = None
+    context: dict | None = None
+
+
+class SendTemplateBody(BaseModel):
+    """POST /api/admin/users/{user_id}/send-template."""
+
+    template_id: str | None = None
 
 
 def _token_matches(provided: str, expected: str) -> bool:
@@ -280,31 +401,139 @@ def create_app(
     # admin write (sha256 of a raw token stored, raw value returned in the
     # URL only; mail ingest/store below is the other write surface, under a
     # different secret). The middleware above already required X-Admin-Token
-    # for this path.
+    # for this path. Link generation itself is _issue_migration_link (the
+    # module-level helper send-template reuses verbatim).
     @app.post("/api/admin/users/{user_id}/migration-link")
     def create_migration_link(user_id: str):
         engine = _engine()
         if not user_exists(engine, user_id):
             raise HTTPException(status_code=404, detail="user not found")
-        raw = secrets.token_urlsafe(32)
-        token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        # DB stores naive UTC; the response carries the Z-suffixed ISO form.
-        expires = (datetime.now(UTC) + timedelta(days=30)).astimezone(UTC)
-        # Single active token per user: expire any still-unclaimed link
-        # FIRST, then insert the new one (each helper commits; worst case
-        # between the two is "no active link", never two).
-        invalidate_pending_migration_tokens(engine, user_id)
-        insert_migration_token(
+        url, expires_at = _issue_migration_link(engine, user_id)
+        return {
+            "url": url,
+            "expires_at": expires_at,
+            "user_email": user_email(engine, user_id),
+        }
+
+    # -- Per-user mail history + template send (template-send-from-user) --
+    # Both extend the mail inbox onto the user's timeline: history lists
+    # mail_db.emails rows attributed to the user (or legacy compose sends
+    # to the same address), send-template mails a stored template rendered
+    # server-side. Same X-Admin-Token middleware as every route above.
+
+    @app.get("/api/admin/users/{user_id}/emails")
+    def user_emails(user_id: str):
+        """The user's mail history, newest first (created_at DESC, id DESC).
+
+        Matches the rows carrying the user_id attribution OR legacy manual
+        compose sends that carry no user_id but went to the same address
+        (so adopting templates keeps the old history visible). Unknown
+        user -> 404. Shape per entry: {id, direction, to_addr, subject,
+        status, template_name, read_at, created_at} — template_name is the
+        DENORMALIZED name captured at send time and survives template
+        deletion/renames.
+        """
+        engine = _engine()
+        target = user_mail_target(engine, user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="not found")
+        return {"emails": list_user_emails(engine, user_id=user_id, email=target["email"])}
+
+    @app.post("/api/admin/users/{user_id}/send-template")
+    def send_mail_template(user_id: str, body: SendTemplateBody):
+        """Render + send a stored template to one user.
+
+        Order of gates: 404 unknown user, then 404 unknown template, then
+        503 when SMTP is not configured — the 503 deliberately fires
+        BEFORE any migration link is issued, keeping /api/admin/mail/send's
+        "503 writes nothing" semantics (a 503 must never burn the user's
+        pending link). The migration link is generated through the SAME
+        helper the migration-link route uses (invalidate pending + 30-day
+        expiry) IF AND ONLY IF the template text contains a
+        ``{{migration_link}}`` placeholder; ``migration_expires_at`` joins
+        the context as the link's ISO expiry; without the placeholder both
+        stay untouched. ``name`` context: the account name, else the email
+        local-part.
+
+        Then the exact /api/admin/mail/send semantics: synchronous SMTP
+        submission (15 s mailer timeout); success stores direction='out'
+        status='sent' with the RENDERED subject/body, the attribution
+        triple (user_id / template_id / template_name — the name kept
+        denormalized so history survives template deletion) and a fresh
+        UUID provider_message_id; SMTP failure stores the same row as
+        status='failed' + error and answers 502 {"detail":"send failed"}.
+        """
+        engine = _engine()
+        target = user_mail_target(engine, user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        template = get_template(engine, (body.template_id or "").strip())
+        if template is None:
+            raise HTTPException(status_code=404, detail="template not found")
+        if not _smtp_host():
+            raise HTTPException(status_code=503, detail="mail sending not configured")
+
+        email_addr = target["email"]
+        context = {
+            "email": email_addr,
+            "name": (target["name"] or "").strip() or email_addr.partition("@")[0],
+        }
+        migration_link = None
+        migration_expires_at = None
+        template_vars = set(_template_variables(template))
+        if "migration_link" in template_vars:
+            migration_link, migration_expires_at = _issue_migration_link(engine, user_id)
+            context["migration_link"] = migration_link
+            context["migration_expires_at"] = migration_expires_at
+        subject, text_body = templates_mod.render(
+            template["subject_template"], template["body_template"], context
+        )
+
+        email_id = str(uuid.uuid4())
+        # SMTP exposes no provider id — a fresh UUID fills the UNIQUE
+        # provider_message_id column instead (the plain-send convention).
+        provider_message_id = str(uuid.uuid4())
+        attribution = {
+            "user_id": target["id"],
+            "template_id": template["id"],
+            "template_name": template["name"],
+        }
+        try:
+            mailer_mod.get_mailer().send(email_addr, subject, text_body)
+        except (smtplib.SMTPException, OSError) as exc:
+            insert_outbound_email(
+                engine,
+                email_id=email_id,
+                from_addr=_mail_from_addr(),
+                to_addr=email_addr,
+                subject=subject,
+                text_body=text_body,
+                html_body=None,
+                status="failed",
+                error=f"{exc.__class__.__name__}: {exc}"[:MAIL_ERROR_DETAIL_MAX_CHARS],
+                provider_message_id=None,
+                **attribution,
+            )
+            raise HTTPException(status_code=502, detail="send failed")
+
+        insert_outbound_email(
             engine,
-            user_id,
-            token_hash,
-            expires,
-            token_id=str(uuid.uuid4()),  # id column convention: refresh_tokens/migration_tokens default
+            email_id=email_id,
+            from_addr=_mail_from_addr(),
+            to_addr=email_addr,
+            subject=subject,
+            text_body=text_body,
+            html_body=None,
+            status="sent",
+            error=None,
+            provider_message_id=provider_message_id,
+            **attribution,
         )
         return {
-            "url": f"{migration_url_base()}/migrate?token={raw}",
-            "expires_at": utc_iso(expires),
-            "user_email": user_email(engine, user_id),
+            "id": email_id,
+            "status": "sent",
+            "migration_link": migration_link,
+            "migration_expires_at": migration_expires_at,
         }
 
     # -- Mail inbox (admin-mail-inbox, Cloudflare-native) ------------------
@@ -389,6 +618,94 @@ def create_app(
             limit=max(1, min(int(limit), MAIL_LIST_MAX_LIMIT)),
         )
         return {"emails": emails, "unread_count": mail_unread_count(engine, address=address)}
+
+    # -- Mail templates (template-send-from-user) --------------------------
+    # CRUD for mail_db.email_templates + server-side preview. NOTE on
+    # declaration order: this block MUST precede the GET
+    # /api/admin/mail/{email_id} detail route below — Starlette matches
+    # routes in declaration order, and that wildcard would otherwise
+    # swallow GET /api/admin/mail/templates as email_id="templates" and
+    # answer 404 from the detail handler. The {template_id} routes here
+    # have an extra path segment, so they never collide with {email_id}.
+
+    @app.get("/api/admin/mail/templates")
+    def list_mail_templates():
+        """Summary rows, newest-first by updated_at (no body_template —
+        the detail route carries it). sent_count counts EVERY email row
+        attributed to the template (sent AND failed)."""
+        return {
+            "templates": [
+                _template_list_payload(row) for row in list_templates(_engine())
+            ]
+        }
+
+    @app.post("/api/admin/mail/templates")
+    def create_mail_template(body: MailTemplateBody):
+        """Create a template; answers the FULL row (200, contract shape) —
+        including the parsed ``variables`` and a 0 ``sent_count``."""
+        name, subject, text_body = _validated_template_fields(body)
+        engine = _engine()
+        template_id = str(uuid.uuid4())
+        insert_template(
+            engine,
+            template_id=template_id,
+            name=name,
+            subject_template=subject,
+            body_template=text_body,
+        )
+        return _template_full_payload(get_template(engine, template_id))
+
+    @app.post("/api/admin/mail/templates/preview")
+    def preview_mail_template(body: MailTemplatePreviewBody):
+        """Render a STORED template server-side against the given context.
+
+        No row is written — this is the dashboard's "what will the user
+        see" check before sending. Placeholders missing from the context
+        stay as-is in the output (fail-visible: typos show up). Unknown
+        template -> 404."""
+        engine = _engine()
+        template = get_template(engine, (body.template_id or "").strip())
+        if template is None:
+            raise HTTPException(status_code=404, detail="template not found")
+        subject, text_body = templates_mod.render(
+            template["subject_template"], template["body_template"], body.context or {}
+        )
+        return {"subject": subject, "body": text_body}
+
+    @app.get("/api/admin/mail/templates/{template_id}")
+    def get_mail_template(template_id: str):
+        """Full row (bodies + variables + sent_count); 404 unknown id."""
+        row = get_template(_engine(), template_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="not found")
+        return _template_full_payload(row)
+
+    @app.put("/api/admin/mail/templates/{template_id}")
+    def update_mail_template(template_id: str, body: MailTemplateBody):
+        """Replace name/subject/body (PUT semantics — all three validated
+        like create); updated_at is stamped by the database clock.
+        Returns the updated full row; 404 unknown id. Sent-history rows
+        are NOT rewritten (their denormalized template_name stays)."""
+        name, subject, text_body = _validated_template_fields(body)
+        engine = _engine()
+        if not update_template(
+            engine,
+            template_id=template_id,
+            name=name,
+            subject_template=subject,
+            body_template=text_body,
+        ):
+            raise HTTPException(status_code=404, detail="not found")
+        return _template_full_payload(get_template(engine, template_id))
+
+    @app.delete("/api/admin/mail/templates/{template_id}")
+    def delete_mail_template(template_id: str):
+        """Delete the template DEFINITION only. Sent-history rows keep
+        their denormalized template_name/template_id — history must not
+        change retroactively (documented contract). 404 unknown id."""
+        if not delete_template(_engine(), template_id):
+            raise HTTPException(status_code=404, detail="not found")
+        return {"status": "deleted"}
 
     @app.get("/api/admin/mail/{email_id}")
     def mail_detail(email_id: str):

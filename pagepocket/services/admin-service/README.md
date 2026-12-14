@@ -11,10 +11,13 @@ host nginx → loopback).
   `auth_db.refresh_tokens`, `archive_db.pages` and `archive_db.user_quotas`
   (same MySQL server; statements use fully qualified schema names, so the
   connection URL just names `auth_db` as pymysql's default schema).
-- Plus TWO tightly scoped write surfaces, both inside existing schemas:
+- Plus tightly scoped write surfaces, all inside existing schemas:
   SELECT/INSERT/UPDATE on `auth_db.migration_tokens` (one-time Google
-  migration links) and on `mail_db.emails` (the admin mail inbox,
-  provisioned by `scripts/prod/create-mail-db.sh`).
+  migration links), on `mail_db.emails` (the admin mail inbox, provisioned
+  by `scripts/prod/create-mail-db.sh`) and SELECT/INSERT/UPDATE/DELETE on
+  `mail_db.email_templates` (reusable mail templates — the DELETE grant is
+  required by the template delete route; sent-history rows in
+  `mail_db.emails` are never deleted).
 - Connects as the least-privilege `pagepocket_admin` MySQL user
   (`DB_PASSWORD_ADMIN`): the grants above, nothing else. Fresh datadirs are
   seeded by `pagepocket/init-users.sh`; existing hosts are
@@ -82,6 +85,66 @@ host nginx → loopback).
     answers `502 {"detail":"send failed"}`.
     `503 "mail sending not configured"` when `SMTP_HOST` is unset (dev
     without SMTP configured).
+- Mail templates (template-send-from-user; `mail_db.email_templates`,
+  provisioned by `scripts/prod/create-mail-db.sh`): reusable
+  subject/body texts with `{{variable}}` placeholders (the substitution
+  engine is the service-local `templates.py` — flat variable lookup
+  only, no expressions; matching is case-insensitive and
+  whitespace-tolerant, `{{ Name }}` == `{{name}}`; variables missing
+  from the context stay AS-IS in the output, so typos stay visible).
+  Templates carry `sent_count` — the count of email rows attributed to
+  the template, failed sends included.
+  - `GET /api/admin/mail/templates` — summary rows, newest-first by
+    `updated_at`: `{id, name, subject_template, variables, sent_count,
+    updated_at}` in `{"templates": [...]}`.
+  - `POST /api/admin/mail/templates` — body `{name, subject_template,
+    body_template}`; validation 400s (name non-empty ≤255, subject
+    non-empty ≤998, body non-empty ≤500 000). Answers the FULL row 200
+    (`{id, name, subject_template, body_template, variables,
+    sent_count, created_at, updated_at}` — `variables` sorted distinct
+    from subject+body).
+  - `GET /api/admin/mail/templates/{id}` — full row; `404` unknown.
+  - `PUT /api/admin/mail/templates/{id}` — replace name/subject/body
+    (same validation), `updated_at` stamped by the database clock;
+    answers the updated full row; `404` unknown. Sent-history rows are
+    NOT rewritten.
+  - `DELETE /api/admin/mail/templates/{id}` — deletes the DEFINITION
+    only, answers `{"status":"deleted"}`; `404` unknown. Sent-history
+    rows KEEP their denormalized `template_name`/`template_id` —
+    history must not change retroactively (deleted templates simply
+    stop counting new sends).
+  - `POST /api/admin/mail/templates/preview` — body
+    `{template_id, context}`; renders the STORED template
+    server-side and answers `{"subject": ..., "body": ...}` (missing
+    context vars stay visible); no row is written; `404` unknown
+    template.
+- `GET /api/admin/users/{user_id}/emails` — the user's mail history,
+  newest first (`created_at` DESC, `id` DESC): `{id, direction,
+  to_addr, subject, status, template_name, read_at, created_at}` in
+  `{"emails": [...]}`. Matches rows attributed to the user (`user_id`)
+  OR legacy manual compose sends that carry no `user_id` but went to
+  the same address (case-insensitive, MySQL-collation parity).
+  `404` for unknown users.
+- `POST /api/admin/users/{user_id}/send-template` — body
+  `{template_id}`. `404` unknown user / unknown template (checked in
+  that order), then `503 "mail sending not configured"` when
+  `SMTP_HOST` is unset — BEFORE any link is issued, keeping the
+  plain-send "503 writes nothing" semantics. Builds the context
+  (`email` = the account address; `name` = the account name, else the
+  email local-part) and, iff the template text contains a
+  `{{migration_link}}` placeholder, issues a fresh one-time migration
+  link through the SAME code path as the migration-link route (pending
+  links invalidated, 30-day expiry; `migration_link` +
+  `migration_expires_at` join the context). Otherwise those
+  placeholders pass through untouched. Sends the RENDERED text via the
+  exact `POST /api/admin/mail/send` semantics (synchronous SMTP,
+  15 s timeout; SMTP failure → failed row + `502
+  {"detail":"send failed"}`). The stored row carries direction='out',
+  the rendered subject/body, the attribution triple (`user_id`,
+  `template_id`, `template_name` — the name kept denormalized so
+  history survives template deletion) and answers `200 {"id", "status":
+  "sent", "migration_link": url-or-null, "migration_expires_at":
+  iso-or-null}`.
 - All datetimes serialize as UTC ISO-8601 with a `Z` suffix (DB values are
   naive UTC; drivers that hand back aware datetimes/strings are handled
   defensively).

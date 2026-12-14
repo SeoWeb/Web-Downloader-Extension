@@ -21,7 +21,7 @@ import sys
 _ALIAS_PREFIX = "_ppsvc_" + os.path.basename(
     os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 ) + "_"
-_SERVICE_MODULES = ("config", "main", "queries", "mailer")
+_SERVICE_MODULES = ("config", "main", "queries", "mailer", "templates")
 
 
 def pytest_runtest_setup(item):
@@ -69,11 +69,12 @@ from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 
 # Mirror of the prod schema admin-service reads (and, for migration_tokens
-# and mail_db.emails, writes): auth_db.users, auth_db.migration_tokens,
-# archive_db.pages, archive_db.user_quotas, mail_db.emails. Column order
-# mirrors the respective ORM models in auth-/archive-service
-# (migration_tokens = auth-service MigrationToken; emails = the
-# admin-mail-inbox table contract provisioned by scripts/prod).
+# and mail_db.emails/mail_db.email_templates, writes): auth_db.users,
+# auth_db.migration_tokens, archive_db.pages, archive_db.user_quotas,
+# mail_db.emails, mail_db.email_templates. Column order mirrors the
+# respective ORM models in auth-/archive-service (migration_tokens =
+# auth-service MigrationToken; emails = the admin-mail-inbox table
+# contract provisioned by scripts/prod).
 _DDL = (
     """
     CREATE TABLE auth_db.users (
@@ -125,6 +126,8 @@ _DDL = (
     # MySQL JSON column becomes TEXT affinity here: the query layer
     # json.dumps/loads around the value and uses no JSON_* SQL, so —
     # unlike UTC_TIMESTAMP() — it needs no custom sqlite function shim.
+    # user_id/template_id/template_name are the template-send-from-user
+    # attribution columns (NULL for ingest + plain compose sends).
     """
     CREATE TABLE mail_db.emails (
         id VARCHAR(36) PRIMARY KEY,
@@ -138,6 +141,9 @@ _DDL = (
         status VARCHAR(20),
         error TEXT,
         provider_message_id VARCHAR(255),
+        user_id CHAR(36),
+        template_id CHAR(36),
+        template_name VARCHAR(255),
         read_at DATETIME,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
@@ -145,10 +151,31 @@ _DDL = (
     # SQLite note: CREATE INDEX rejects schema-qualified TABLE names, so the
     # indexes qualify the INDEX name instead (the table resolves in the same
     # attached schema); MySQL provisions these as the contract's
-    # uq_provider_message_id / idx_created / idx_from keys.
+    # uq_provider_message_id / idx_created / idx_from / idx_user /
+    # idx_template keys.
     "CREATE UNIQUE INDEX mail_db.uq_provider_message_id ON emails (provider_message_id)",
     "CREATE INDEX mail_db.idx_created ON emails (created_at)",
     "CREATE INDEX mail_db.idx_from ON emails (from_addr)",
+    "CREATE INDEX mail_db.idx_user ON emails (user_id)",
+    "CREATE INDEX mail_db.idx_template ON emails (template_id)",
+    # mail_db.email_templates (template-send-from-user) — column-for-column
+    # mirror of the EXACT MySQL contract provisioned by
+    # scripts/prod/create-mail-db.sh. One deliberate driver divergence,
+    # MySQL-only syntax SQLite cannot parse: the contract's
+    # ``updated_at ... ON UPDATE CURRENT_TIMESTAMP`` clause is dropped
+    # here — the query layer writes updated_at explicitly (UTC_TIMESTAMP())
+    # on every UPDATE, so behavior is identical on both drivers.
+    # MEDIUMTEXT carries TEXT affinity in SQLite (contains "TEXT").
+    """
+    CREATE TABLE mail_db.email_templates (
+        id CHAR(36) PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        subject_template VARCHAR(998) NOT NULL,
+        body_template MEDIUMTEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
 )
 
 

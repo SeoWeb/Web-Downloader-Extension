@@ -17,7 +17,17 @@ Key contracts under test:
   UTC_TIMESTAMP());
 - sending goes DIRECT to SMTP (no relay worker) and records the outcome
   ('sent' with a UUID provider_message_id / 'failed' + error + 502)
-  either way.
+  either way;
+- template CRUD + server-side preview render ({{placeholder}} engine:
+  known vars replaced, unknown vars stay visible);
+- send-template reuses the migration-link path EXACTLY (link issued iff
+  the template mentions {{migration_link}} — pending token invalidated,
+  30-day expiry), falls name back to the email local-part, stores the
+  RENDERED text with the user/template attribution, and follows the
+  plain-send outcome semantics (sent / failed + 502 / 503 unconfigured);
+- the per-user history matches attributed rows plus legacy compose sends
+  to the same address (user_id IS NULL), and sent_count counts every
+  attributed email row — failed ones included.
 """
 
 import json
@@ -25,6 +35,7 @@ import smtplib
 import unittest
 import unittest.mock
 import uuid
+from datetime import UTC, datetime
 
 import mailer as _mailer_mod
 import main as _main_mod
@@ -46,6 +57,15 @@ _LIST_KEYS = {"id", "direction", "counterparty", "subject", "preview", "read_at"
 _FULL_KEYS = {
     "id", "direction", "from_addr", "to_addr", "subject", "text_body", "html_body",
     "attachments", "status", "error", "provider_message_id", "read_at", "created_at",
+}
+_TEMPLATE_LIST_KEYS = {"id", "name", "subject_template", "variables", "sent_count", "updated_at"}
+_TEMPLATE_FULL_KEYS = {
+    "id", "name", "subject_template", "body_template", "variables",
+    "sent_count", "created_at", "updated_at",
+}
+_USER_EMAIL_KEYS = {
+    "id", "direction", "to_addr", "subject", "status", "template_name",
+    "read_at", "created_at",
 }
 
 
@@ -97,6 +117,92 @@ def _rows(engine):
             _queries_mod.text("SELECT * FROM mail_db.emails ORDER BY created_at ASC, id ASC")
         )
     return [dict(r._mapping) for r in result.all()]
+
+
+# ---------------------------------------------------------------------------
+# Template-send seeding helpers (users / templates / migration tokens).
+# ---------------------------------------------------------------------------
+
+
+def _seed_user(engine, **overrides):
+    """Insert one auth_db.users row verbatim; returns the row dict."""
+    row = {
+        "id": str(uuid.uuid4()),
+        "email": "ada@example.com",
+        "password_hash": None,
+        "google_sub": "google-sub-1",
+        "created_via": "google",
+        "name": "Ada Lovelace",
+        "plan": "free",
+        "is_verified": 1,
+        "created_at": "2026-01-01 09:00:00",
+        "last_login_at": None,
+        "token_version": 1,
+    }
+    row.update(overrides)
+    cols = ", ".join(row)
+    binds = ", ".join(f":{k}" for k in row)
+    sql(engine, f"INSERT INTO auth_db.users ({cols}) VALUES ({binds})", row)
+    return row
+
+
+def _seed_template(engine, **overrides):
+    """Insert one mail_db.email_templates row verbatim; returns the row.
+
+    Explicit created_at/updated_at (second precision) keep list-ordering
+    tests exact — same trick as _seed_email."""
+    row = {
+        "id": str(uuid.uuid4()),
+        "name": "Welcome mail",
+        "subject_template": "Welcome, {{name}}!",
+        "body_template": "Hi {{name}} <{{email}}>,\nYour link: {{migration_link}}",
+        "created_at": "2026-12-10 08:00:00",
+        "updated_at": "2026-12-10 08:00:00",
+    }
+    row.update(overrides)
+    sql(
+        engine,
+        "INSERT INTO mail_db.email_templates (id, name, subject_template, body_template,"
+        " created_at, updated_at) VALUES (:id, :name, :subject_template, :body_template,"
+        " :created_at, :updated_at)",
+        row,
+    )
+    return row
+
+
+def _seed_token(engine, **overrides):
+    """Insert one auth_db.migration_tokens row; returns the row dict."""
+    row = {
+        "id": str(uuid.uuid4()),
+        "user_id": None,
+        "token_hash": "a" * 64,
+        "expires_at": "2099-01-01 00:00:00",  # pending: far future, unclaimed
+        "used_at": None,
+        "created_at": "2026-12-01 00:00:00",
+    }
+    row.update(overrides)
+    cols = ", ".join(row)
+    binds = ", ".join(f":{k}" for k in row)
+    sql(engine, f"INSERT INTO auth_db.migration_tokens ({cols}) VALUES ({binds})", row)
+    return row
+
+
+def _token_rows(engine):
+    """Every migration_tokens row as plain dicts, oldest first."""
+    with engine.connect() as conn:
+        result = conn.execute(
+            _queries_mod.text(
+                "SELECT * FROM auth_db.migration_tokens ORDER BY created_at ASC, id ASC"
+            )
+        )
+    return [dict(r._mapping) for r in result.all()]
+
+
+def _utcnow_seconds() -> str:
+    """Naive-UTC now at second precision (the DATETIME granularity) —
+    lets tests tell 'expires_at = NOW' (invalidated) from a pending
+    future token."""
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ---------------------------------------------------------------------------
@@ -635,6 +741,568 @@ class TestMailSend(unittest.TestCase):
         self.assertEqual(ingest.status_code, 401)  # ingest token opens ONLY ingest
         self.driver.send.assert_not_called()
         self.assertEqual(_rows(self.engine), [])
+
+
+# ---------------------------------------------------------------------------
+# Template CRUD — validation 400s, shapes, 404s, delete semantics.
+# ---------------------------------------------------------------------------
+
+
+class TestMailTemplatesCrud(unittest.TestCase):
+    def setUp(self):
+        self.engine = make_admin_engine()
+        self.client = _make_client(self.engine)
+        self.headers = {"X-Admin-Token": _TOKEN}
+        self.body = {
+            "name": "Welcome mail",
+            "subject_template": "Welcome, {{name}}!",
+            "body_template": "Hi {{name}} <{{email}}> — enjoy PagePocket.",
+        }
+
+    def _post(self, body=None):
+        return self.client.post(
+            "/api/admin/mail/templates", headers=self.headers, json=body or self.body
+        )
+
+    def _put(self, template_id, body):
+        return self.client.put(
+            f"/api/admin/mail/templates/{template_id}", headers=self.headers, json=body
+        )
+
+    def _delete(self, template_id):
+        return self.client.delete(
+            f"/api/admin/mail/templates/{template_id}", headers=self.headers
+        )
+
+    def test_create_returns_full_row_and_persists(self):
+        resp = self._post()
+        self.assertEqual(resp.status_code, 200)
+        row = resp.json()
+        self.assertEqual(set(row.keys()), _TEMPLATE_FULL_KEYS)
+        self.assertEqual(row["name"], "Welcome mail")
+        self.assertEqual(row["subject_template"], "Welcome, {{name}}!")
+        self.assertEqual(row["body_template"], "Hi {{name}} <{{email}}> — enjoy PagePocket.")
+        self.assertEqual(row["variables"], ["email", "name"])  # sorted distinct, subject+body
+        self.assertEqual(row["sent_count"], 0)
+        self.assertTrue(row["created_at"].endswith("Z"))
+        self.assertEqual(row["created_at"], row["updated_at"])
+        with self.engine.connect() as conn:
+            stored = [
+                dict(r._mapping)
+                for r in conn.execute(
+                    _queries_mod.text("SELECT * FROM mail_db.email_templates")
+                ).all()
+            ]
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["id"], row["id"])
+        self.assertEqual(stored[0]["name"], row["name"])
+
+    def test_create_validation_errors_are_400_without_storing(self):
+        cases = [
+            {"subject_template": "s", "body_template": "b"},  # name missing
+            {"name": "", "subject_template": "s", "body_template": "b"},
+            {"name": "x" * 256, "subject_template": "s", "body_template": "b"},
+            {"name": "n", "body_template": "b"},  # subject missing
+            {"name": "n", "subject_template": "", "body_template": "b"},
+            {"name": "n", "subject_template": "s" * 999, "body_template": "b"},
+            {"name": "n", "subject_template": "s"},  # body missing
+            {"name": "n", "subject_template": "s", "body_template": ""},
+            {"name": "n", "subject_template": "s", "body_template": "b" * 500_001},
+        ]
+        for bad in cases:
+            resp = self._post(bad)
+            self.assertEqual(resp.status_code, 400, bad)
+        self.assertEqual(resp.json()["detail"], "invalid body")  # last case's detail
+        self.assertEqual(self._post({"name": "n", "subject_template": "s"}).json()["detail"], "invalid body")
+        self.assertEqual(
+            self._post({"name": "", "subject_template": "s", "body_template": "b"}).json()["detail"],
+            "invalid name",
+        )
+        with self.engine.connect() as conn:
+            count = conn.execute(_queries_mod.text("SELECT COUNT(*) FROM mail_db.email_templates")).scalar()
+        self.assertEqual(count, 0)
+
+    def test_list_returns_summary_shape_newest_first(self):
+        first = _seed_template(self.engine, name="Old", updated_at="2026-12-10 08:00:00")
+        second = _seed_template(self.engine, name="New", updated_at="2026-12-11 08:00:00")
+        resp = self.client.get("/api/admin/mail/templates", headers=self.headers)
+        self.assertEqual(resp.status_code, 200)
+        templates = resp.json()["templates"]
+        self.assertEqual([t["id"] for t in templates], [second["id"], first["id"]])
+        for entry in templates:
+            self.assertEqual(set(entry.keys()), _TEMPLATE_LIST_KEYS)
+        self.assertEqual(templates[0]["variables"], ["email", "migration_link", "name"])
+
+    def test_get_by_id_returns_full_row_unknown_is_404(self):
+        seeded = _seed_template(self.engine)
+        resp = self.client.get(
+            f"/api/admin/mail/templates/{seeded['id']}", headers=self.headers
+        )
+        self.assertEqual(resp.status_code, 200)
+        row = resp.json()
+        self.assertEqual(set(row.keys()), _TEMPLATE_FULL_KEYS)
+        self.assertEqual(row["id"], seeded["id"])
+        self.assertEqual(row["variables"], ["email", "migration_link", "name"])
+        missing = self.client.get(
+            f"/api/admin/mail/templates/{uuid.uuid4()}", headers=self.headers
+        )
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json(), {"detail": "not found"})
+
+    def test_update_replaces_fields_and_bumps_updated_at(self):
+        seeded = _seed_template(
+            self.engine, updated_at="2026-12-10 08:00:00"
+        )
+        resp = self._put(
+            seeded["id"],
+            {
+                "name": "Renamed",
+                "subject_template": "Hello {{ Name }}",  # case/whitespace-insensitive placeholder
+                "body_template": "Fresh body, {{name}}.",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        row = resp.json()
+        self.assertEqual(row["name"], "Renamed")
+        self.assertEqual(row["variables"], ["name"])  # {{ Name }} == {{name}}
+        self.assertNotEqual(row["updated_at"], "2026-12-10T08:00:00Z")  # stamped NOW
+        self.assertEqual(row["created_at"], "2026-12-10T08:00:00Z")  # untouched
+        refetched = self.client.get(
+            f"/api/admin/mail/templates/{seeded['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(refetched["body_template"], "Fresh body, {{name}}.")
+
+    def test_update_validation_errors_are_400(self):
+        seeded = _seed_template(self.engine)
+        for field in ("name", "subject_template", "body_template"):
+            resp = self._put(seeded["id"], dict(self.body, **{field: ""}))
+            self.assertEqual(resp.status_code, 400, field)
+
+    def test_update_unknown_id_is_404(self):
+        resp = self._put(str(uuid.uuid4()), self.body)
+        self.assertEqual(resp.status_code, 404)
+
+    def test_delete_removes_only_the_definition(self):
+        """Sent-history rows keep their denormalized template_name (the
+        documented delete contract) — only the definition row goes."""
+        user = _seed_user(self.engine)
+        seeded = _seed_template(self.engine, name="Doomed")
+        _seed_email(
+            self.engine,
+            direction="out",
+            from_addr="hello@pagepocket.app",
+            to_addr=user["email"],
+            status="sent",
+            subject="Sent earlier",
+            user_id=user["id"],
+            template_id=seeded["id"],
+            template_name=seeded["name"],
+            created_at="2026-12-12 10:00:00",
+        )
+        resp = self._delete(seeded["id"])
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"status": "deleted"})
+        self.assertEqual(
+            self.client.get(
+                f"/api/admin/mail/templates/{seeded['id']}", headers=self.headers
+            ).status_code,
+            404,
+        )
+        history = self.client.get(
+            f"/api/admin/users/{user['id']}/emails", headers=self.headers
+        ).json()["emails"]
+        self.assertEqual(history[0]["template_name"], "Doomed")  # history kept
+        self.assertEqual(history[0]["subject"], "Sent earlier")
+
+    def test_delete_unknown_id_is_404(self):
+        resp = self._delete(str(uuid.uuid4()))
+        self.assertEqual(resp.status_code, 404)
+
+    def test_template_routes_require_admin_token(self):
+        seeded = _seed_template(self.engine)
+        for method, path in (
+            ("get", "/api/admin/mail/templates"),
+            ("post", "/api/admin/mail/templates"),
+            ("post", "/api/admin/mail/templates/preview"),
+            ("get", f"/api/admin/mail/templates/{seeded['id']}"),
+            ("put", f"/api/admin/mail/templates/{seeded['id']}"),
+            ("delete", f"/api/admin/mail/templates/{seeded['id']}"),
+        ):
+            kwargs = {"headers": {}}
+            if method in ("post", "put"):
+                kwargs["json"] = {}
+            bare = getattr(self.client, method)(path, **kwargs)
+            kwargs = {"headers": {"X-Mail-Ingest-Token": _INGEST_TOKEN}}
+            if method in ("post", "put"):
+                kwargs["json"] = {}
+            ingest = getattr(self.client, method)(path, **kwargs)
+            self.assertEqual(bare.status_code, 401, path)
+            self.assertEqual(ingest.status_code, 401, path)  # ingest token opens ONLY ingest
+        self.assertEqual(self.client.get(
+            "/api/admin/mail/templates", headers=self.headers
+        ).status_code, 200)  # the admin token DOES open them
+
+
+# ---------------------------------------------------------------------------
+# Preview — server-side render of a stored template.
+# ---------------------------------------------------------------------------
+
+
+class TestMailTemplatePreview(unittest.TestCase):
+    def setUp(self):
+        self.engine = make_admin_engine()
+        self.client = _make_client(self.engine)
+        self.headers = {"X-Admin-Token": _TOKEN}
+        self.template = _seed_template(
+            self.engine,
+            subject_template="Welcome, {{ name }}!",
+            body_template="Hi {{name}} <{{email}}>. oops: {{nope}}",
+        )
+
+    def _post(self, template_id=None, context=None):
+        return self.client.post(
+            "/api/admin/mail/templates/preview",
+            headers=self.headers,
+            json={"template_id": template_id or self.template["id"], "context": context},
+        )
+
+    def test_renders_known_vars_and_keeps_unknown_visible(self):
+        resp = self._post(context={"name": "Ada", "email": "ada@example.com"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["subject"], "Welcome, Ada!")
+        self.assertEqual(
+            resp.json()["body"],
+            "Hi Ada <ada@example.com>. oops: {{nope}}",  # missing var STAYS
+        )
+
+    def test_missing_context_leaves_everything_untouched(self):
+        resp = self._post(context={})
+        self.assertEqual(resp.json()["subject"], "Welcome, {{ name }}!")
+        self.assertEqual(resp.json()["body"], "Hi {{name}} <{{email}}>. oops: {{nope}}")
+
+    def test_unknown_template_is_404(self):
+        resp = self._post(template_id=str(uuid.uuid4()))
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json(), {"detail": "template not found"})
+
+    def test_preview_writes_no_rows(self):
+        self._post(context={"name": "x"})
+        self.assertEqual(_rows(self.engine), [])
+
+
+# ---------------------------------------------------------------------------
+# Send-template — migration-link reuse, context build, SMTP outcomes.
+# ---------------------------------------------------------------------------
+
+
+class TestSendTemplate(unittest.TestCase):
+    def setUp(self):
+        self.engine = make_admin_engine()
+        self.client = _make_client(self.engine)
+        self.headers = {"X-Admin-Token": _TOKEN}
+        self.driver = unittest.mock.Mock(spec=_mailer_mod.Mailer)
+        _mailer_mod.set_mailer(self.driver)
+        self.addCleanup(_mailer_mod.set_mailer, None)
+        self.user = _seed_user(self.engine)
+        self.template = _seed_template(self.engine)
+
+    def _post(self, user_id=None, template_id=None, smtp_env=None):
+        env = dict(smtp_env if smtp_env is not None else _SMTP_ENV)
+        with unittest.mock.patch.dict(_main_mod.os.environ, env):
+            return self.client.post(
+                f"/api/admin/users/{user_id or self.user['id']}/send-template",
+                headers=self.headers,
+                json={"template_id": template_id or self.template["id"]},
+            )
+
+    def test_unknown_user_is_404_before_anything_else(self):
+        _seed_token(self.engine, user_id=self.user["id"])  # pending token
+        resp = self._post(user_id=str(uuid.uuid4()))
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json(), {"detail": "user not found"})
+        self.driver.send.assert_not_called()
+        self.assertEqual(len(_token_rows(self.engine)), 1)  # untouched
+
+    def test_unknown_template_is_404(self):
+        resp = self._post(template_id=str(uuid.uuid4()))
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json(), {"detail": "template not found"})
+        self.driver.send.assert_not_called()
+
+    def test_link_placeholder_generates_link_and_invalidates_pending(self):
+        pending = _seed_token(self.engine, user_id=self.user["id"])
+        resp = self._post()
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "sent")
+        self.assertTrue(body["migration_link"].startswith("https://app.pagepocket.app/migrate?token="))
+        self.assertTrue(body["migration_expires_at"].endswith("Z"))
+        # The pending token was invalidated (expires NOW), NOT marked used;
+        # exactly one fresh token row was inserted (30-day window).
+        tokens = _token_rows(self.engine)
+        self.assertEqual(len(tokens), 2)
+        self.assertEqual(tokens[0]["id"], pending["id"])
+        self.assertLessEqual(tokens[0]["expires_at"], _utcnow_seconds())  # expired NOW
+        self.assertIsNone(tokens[0]["used_at"])  # expiry kills it, redemption untouched
+        fresh = tokens[1]
+        self.assertNotEqual(fresh["id"], pending["id"])
+        self.assertEqual(fresh["user_id"], self.user["id"])
+        self.assertEqual(len(fresh["token_hash"]), 64)
+        self.assertIsNone(fresh["used_at"])
+        self.assertGreater(fresh["expires_at"], _utcnow_seconds())
+
+    def test_row_carries_attribution_and_rendered_text(self):
+        resp = self._post()
+        self.assertEqual(resp.status_code, 200)
+        row = _rows(self.engine)[0]
+        self.assertEqual(row["id"], resp.json()["id"])
+        self.assertEqual(row["direction"], "out")
+        self.assertEqual(row["status"], "sent")
+        self.assertEqual(row["user_id"], self.user["id"])
+        self.assertEqual(row["template_id"], self.template["id"])
+        self.assertEqual(row["template_name"], "Welcome mail")  # denormalized
+        self.assertEqual(row["to_addr"], self.user["email"])
+        self.assertEqual(row["from_addr"], "hello@pagepocket.app")
+        self.assertNotIn("{{", row["subject"] or "")  # fully rendered
+        self.assertNotIn("{{", row["text_body"])
+        self.assertIn("https://app.pagepocket.app/migrate?token=", row["text_body"])
+        self.assertIn("Ada Lovelace", row["subject"])
+        self.assertIn("ada@example.com", row["text_body"])
+
+    def test_mailer_receives_rendered_text_without_html(self):
+        resp = self._post()
+        self.assertEqual(resp.status_code, 200)
+        row = _rows(self.engine)[0]
+        self.driver.send.assert_called_once_with(
+            self.user["email"], row["subject"], row["text_body"]
+        )
+
+    def test_without_link_placeholder_no_link_is_issued(self):
+        """No {{migration_link}} in the template -> no token touched, both
+        migration placeholders (if any) pass through untouched."""
+        template = _seed_template(
+            self.engine,
+            subject_template="Hello {{name}}",
+            body_template="Hi {{name}}, valid until {{migration_expires_at}}.",
+            name="No-link",
+        )
+        pending = _seed_token(self.engine, user_id=self.user["id"])
+        resp = self._post(template_id=template["id"])
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertIsNone(body["migration_link"])
+        self.assertIsNone(body["migration_expires_at"])
+        # Only the untouched pending token remains — no link was issued.
+        tokens = _token_rows(self.engine)
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(tokens[0]["id"], pending["id"])
+        self.assertGreater(tokens[0]["expires_at"], _utcnow_seconds())  # still pending
+        row = _rows(self.engine)[0]
+        self.assertEqual(row["text_body"], "Hi Ada Lovelace, valid until {{migration_expires_at}}.")
+
+    def test_name_falls_back_to_email_local_part(self):
+        nameless = _seed_user(self.engine, email="grace@example.com", name="")
+        template = _seed_template(self.engine, body_template="Hi {{name}}, link: {{migration_link}}")
+        resp = self._post(user_id=nameless["id"], template_id=template["id"])
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Hi grace, ", _rows(self.engine)[0]["text_body"])
+
+    def test_smtp_failure_records_failed_row_and_answers_502(self):
+        self.driver.send.side_effect = smtplib.SMTPRecipientsRefused(
+            {self.user["email"]: (450, "4.2.1 mailbox unavailable")}
+        )
+        resp = self._post()
+        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(resp.json(), {"detail": "send failed"})
+        row = _rows(self.engine)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("SMTPRecipientsRefused", row["error"])
+        self.assertEqual(row["user_id"], self.user["id"])  # attribution on failures too
+        self.assertEqual(row["template_id"], self.template["id"])
+        self.assertEqual(row["template_name"], "Welcome mail")
+        self.assertIn("Ada Lovelace", row["subject"])  # RENDERED text, not the template
+        self.assertIsNone(row["provider_message_id"])
+
+    def test_unset_smtp_host_is_503_and_writes_nothing(self):
+        client = _make_client(self.engine, smtp_host_value="")
+        with unittest.mock.patch.dict(_main_mod.os.environ, {}):
+            resp = client.post(
+                f"/api/admin/users/{self.user['id']}/send-template",
+                headers=self.headers,
+                json={"template_id": self.template["id"]},
+            )
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json(), {"detail": "mail sending not configured"})
+        self.driver.send.assert_not_called()
+        self.assertEqual(_rows(self.engine), [])
+        self.assertEqual(_token_rows(self.engine), [])  # a 503 burns NO link
+
+    def test_send_requires_admin_token_and_never_sends(self):
+        resp = self.client.post(
+            f"/api/admin/users/{self.user['id']}/send-template",
+            json={"template_id": self.template["id"]},
+        )
+        ingest = self.client.post(
+            f"/api/admin/users/{self.user['id']}/send-template",
+            headers={"X-Mail-Ingest-Token": _INGEST_TOKEN},
+            json={"template_id": self.template["id"]},
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(ingest.status_code, 401)
+        self.driver.send.assert_not_called()
+        self.assertEqual(_rows(self.engine), [])
+
+
+# ---------------------------------------------------------------------------
+# Per-user mail history — attribution match + legacy to_addr catch.
+# ---------------------------------------------------------------------------
+
+
+class TestUserEmails(unittest.TestCase):
+    def setUp(self):
+        self.engine = make_admin_engine()
+        self.client = _make_client(self.engine)
+        self.headers = {"X-Admin-Token": _TOKEN}
+        self.user = _seed_user(self.engine, email="ada@example.com")
+        self.other = _seed_user(self.engine, email="bob@example.com", name="Bob")
+        # Attributed template send to the user (newest).
+        self.tpl_mail_id = _seed_email(
+            self.engine,
+            id="44444444-4444-4444-4444-000000000001",
+            direction="out",
+            from_addr="hello@pagepocket.app",
+            to_addr="ada@example.com",
+            status="sent",
+            subject="Welcome, Ada Lovelace!",
+            template_name="Welcome mail",
+            user_id=self.user["id"],
+            template_id=str(uuid.uuid4()),
+            created_at="2026-12-12 10:00:00",
+        )
+        # Attributed row for ANOTHER user (never in Ada's history).
+        _seed_email(
+            self.engine,
+            id="44444444-4444-4444-4444-000000000002",
+            direction="out",
+            from_addr="hello@pagepocket.app",
+            to_addr="bob@example.com",
+            status="sent",
+            template_name="Welcome mail",
+            user_id=self.other["id"],
+            created_at="2026-12-12 09:00:00",
+        )
+        # Legacy manual compose to Ada's address, user_id NULL — matched
+        # via the to_addr catch (case-insensitively, MySQL-collation parity).
+        self.legacy_mail_id = _seed_email(
+            self.engine,
+            id="44444444-4444-4444-4444-000000000003",
+            direction="out",
+            from_addr="hello@pagepocket.app",
+            to_addr="Ada@Example.com",
+            status="sent",
+            subject="Re: Question",
+            created_at="2026-12-11 10:00:00",
+        )
+        # Legacy compose to a DIFFERENT address — not Ada's.
+        _seed_email(
+            self.engine,
+            id="44444444-4444-4444-4444-000000000004",
+            direction="out",
+            from_addr="hello@pagepocket.app",
+            to_addr="stranger@example.com",
+            status="sent",
+            created_at="2026-12-10 10:00:00",
+        )
+        # Inbound mail FROM Ada — to_addr is the inbox, not her address:
+        # the contract matches legacy rows on to_addr ONLY, so this is out.
+        _seed_email(
+            self.engine,
+            id="44444444-4444-4444-4444-000000000005",
+            from_addr="ada@example.com",
+            to_addr="hello@pagepocket.app",
+            status="received",
+            created_at="2026-12-09 10:00:00",
+        )
+
+    def test_history_shape_and_newest_first_order(self):
+        resp = self.client.get(
+            f"/api/admin/users/{self.user['id']}/emails", headers=self.headers
+        )
+        self.assertEqual(resp.status_code, 200)
+        emails = resp.json()["emails"]
+        self.assertEqual([e["id"] for e in emails], [self.tpl_mail_id, self.legacy_mail_id])
+        for entry in emails:
+            self.assertEqual(set(entry.keys()), _USER_EMAIL_KEYS)
+        self.assertEqual(emails[0]["template_name"], "Welcome mail")
+        self.assertIsNone(emails[0]["read_at"])  # outbound carries no unread state
+        self.assertEqual(emails[0]["direction"], "out")
+        self.assertEqual(emails[1]["subject"], "Re: Question")
+
+    def test_unknown_user_is_404(self):
+        resp = self.client.get(
+            f"/api/admin/users/{uuid.uuid4()}/emails", headers=self.headers
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json(), {"detail": "not found"})
+
+    def test_route_requires_admin_token(self):
+        resp = self.client.get(f"/api/admin/users/{self.user['id']}/emails")
+        self.assertEqual(resp.status_code, 401)
+
+
+# ---------------------------------------------------------------------------
+# sent_count — counts every attributed email row (failed included).
+# ---------------------------------------------------------------------------
+
+
+class TestSentCount(unittest.TestCase):
+    def setUp(self):
+        self.engine = make_admin_engine()
+        self.client = _make_client(self.engine)
+        self.headers = {"X-Admin-Token": _TOKEN}
+        self.user = _seed_user(self.engine)
+        self.driver = unittest.mock.Mock(spec=_mailer_mod.Mailer)
+        _mailer_mod.set_mailer(self.driver)
+        self.addCleanup(_mailer_mod.set_mailer, None)
+
+    def _create(self):
+        return self.client.post(
+            "/api/admin/mail/templates",
+            headers=self.headers,
+            json={"name": "T", "subject_template": "s", "body_template": "b {{name}}"},
+        ).json()
+
+    def _send(self, template_id, fail=False):
+        if fail:
+            self.driver.send.side_effect = smtplib.SMTPException("nope")
+        with unittest.mock.patch.dict(_main_mod.os.environ, _SMTP_ENV):
+            return self.client.post(
+                f"/api/admin/users/{self.user['id']}/send-template",
+                headers=self.headers,
+                json={"template_id": template_id},
+            )
+
+    def _counts(self):
+        listing = {
+            t["id"]: t["sent_count"]
+            for t in self.client.get("/api/admin/mail/templates", headers=self.headers).json()[
+                "templates"
+            ]
+        }
+        return listing
+
+    def test_sent_and_failed_sends_both_count(self):
+        first = self._create()
+        second = self._create()
+        self.assertEqual(self._send(first["id"]).status_code, 200)
+        self.assertEqual(self._send(second["id"], fail=True).status_code, 502)
+        counts = self._counts()
+        self.assertEqual(counts[first["id"]], 1)  # sent row counted
+        self.assertEqual(counts[second["id"]], 1)  # FAILED row counted too (contract: COUNT rows)
+        detail = self.client.get(
+            f"/api/admin/mail/templates/{second['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(detail["sent_count"], 1)
 
 
 if __name__ == "__main__":

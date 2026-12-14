@@ -408,14 +408,20 @@ _INSERT_INBOUND_EMAIL_SQL = text(
     """
 )
 
+# The user_id/template_id/template_name triple is the template-send-from-user
+# attribution (template-send-from-user): NULL for plain compose sends, set for
+# template sends. template_name is DENORMALIZED on purpose — a deleted or
+# renamed template must never rewrite sent-history rows.
 _INSERT_OUTBOUND_EMAIL_SQL = text(
     """
     INSERT INTO mail_db.emails
         (id, direction, from_addr, to_addr, subject, text_body, html_body,
-         attachments, status, error, provider_message_id, read_at, created_at)
+         attachments, status, error, provider_message_id, read_at, created_at,
+         user_id, template_id, template_name)
     VALUES
         (:id, 'out', :from_addr, :to_addr, :subject, :text_body, :html_body,
-         :attachments, :status, :error, :provider_message_id, NULL, :created_at)
+         :attachments, :status, :error, :provider_message_id, NULL, :created_at,
+         :user_id, :template_id, :template_name)
     """
 )
 
@@ -609,12 +615,17 @@ def insert_outbound_email(
     status: str,
     error: str | None,
     provider_message_id: str | None,
+    user_id: str | None = None,
+    template_id: str | None = None,
+    template_name: str | None = None,
 ) -> None:
     """Record one outbound attempt ('sent' or 'failed' + error detail).
 
     The outbound row is written AFTER the worker call resolves so the
     table always reflects the delivery outcome (a crash before the call
     means no row — the send never happened from the table's view).
+    The ``user_id``/``template_id``/``template_name`` attribution is
+    set only by the template-send route (NULL for plain compose sends).
     """
     params = {
         "id": email_id,
@@ -628,6 +639,9 @@ def insert_outbound_email(
         "error": (error or "")[:_MAIL_ERROR_MAX_CHARS] or None,
         "provider_message_id": provider_message_id,
         "created_at": _naive_utcnow_iso(),
+        "user_id": user_id,
+        "template_id": template_id,
+        "template_name": template_name,
     }
     with engine.begin() as conn:
         conn.execute(_INSERT_OUTBOUND_EMAIL_SQL, params)
@@ -712,3 +726,224 @@ def mark_inbound_read(engine, email_id: str) -> bool:
 def mail_list_max_limit() -> int:
     """The list route's hard limit cap (route documents the same number)."""
     return _MAIL_LIST_MAX_LIMIT
+
+
+# ---------------------------------------------------------------------------
+# Mail templates + per-user mail history (template-send-from-user).
+#
+# Two additions to the mail stack, both through the SAME engine/connection
+# and the pagepocket_admin grants (SELECT/INSERT/UPDATE/DELETE on
+# mail_db.email_templates, which the ops provisioning grants alongside the
+# existing mail_db.emails writes):
+#
+# - ``mail_db.email_templates`` — reusable subject/body templates with
+#   ``{{placeholder}}`` syntax (the substitution engine lives in the
+#   service-local templates.py; SQL never renders anything).
+# - ``mail_db.emails`` gains attribution columns (user_id / template_id /
+#   template_name) plus the per-user mail-history listing below.
+#
+# ``sent_count`` is a correlated subquery rather than a JOIN + GROUP BY:
+# it counts EVERY email row with the template_id — sent AND failed (the
+# contract's "COUNT emails WHERE template_id = id") — and keeps the
+# statement free of ONLY_FULL_GROUP_BY column lists.
+#
+# ``updated_at`` is written explicitly with UTC_TIMESTAMP() on every
+# UPDATE. MySQL provisions the column with ON UPDATE CURRENT_TIMESTAMP as
+# a backstop, but writing it here keeps the value identical on both
+# drivers (the sqlite test mirror cannot parse the MySQL-only clause).
+# ---------------------------------------------------------------------------
+
+# One SELECT shape per API shape; both share the sent_count subquery and
+# the newest-first order (updated_at DESC, id DESC as the deterministic
+# tiebreak — the same convention the inbox listing uses on created_at).
+# The LIST select carries body_template too (the routes layer parses
+# ``variables`` from subject+body for BOTH shapes) but the list payload
+# omits the body — small rows for the dashboard's table view.
+_TEMPLATE_LIST_SQL = text(
+    """
+    SELECT t.id, t.name, t.subject_template, t.body_template, t.created_at, t.updated_at,
+           (SELECT COUNT(*) FROM mail_db.emails e WHERE e.template_id = t.id)
+               AS sent_count
+    FROM mail_db.email_templates t
+    ORDER BY t.updated_at DESC, t.id DESC
+    """
+)
+
+_TEMPLATE_BY_ID_SQL = text(
+    """
+    SELECT t.id, t.name, t.subject_template, t.body_template, t.created_at,
+           t.updated_at,
+           (SELECT COUNT(*) FROM mail_db.emails e WHERE e.template_id = t.id)
+               AS sent_count
+    FROM mail_db.email_templates t
+    WHERE t.id = :template_id
+    """
+)
+
+_INSERT_TEMPLATE_SQL = text(
+    """
+    INSERT INTO mail_db.email_templates
+        (id, name, subject_template, body_template, created_at, updated_at)
+    VALUES
+        (:template_id, :name, :subject_template, :body_template,
+         :created_at, :created_at)
+    """
+)
+
+_UPDATE_TEMPLATE_SQL = text(
+    """
+    UPDATE mail_db.email_templates
+    SET name = :name,
+        subject_template = :subject_template,
+        body_template = :body_template,
+        updated_at = UTC_TIMESTAMP()
+    WHERE id = :template_id
+    """
+)
+
+_DELETE_TEMPLATE_SQL = text(
+    """
+    DELETE FROM mail_db.email_templates
+    WHERE id = :template_id
+    """
+)
+
+# Per-user mail history (GET /api/admin/users/{id}/emails): rows carried
+# by the user_id attribution OR legacy compose sends that merely share the
+# address (user_id IS NULL AND to_addr = the user's email). LOWER() on the
+# address comparison is the _mail_address_clause convention — MySQL's
+# default collation is case-insensitive anyway; LOWER() is what makes the
+# sqlite test driver behave identically.
+_USER_MAIL_TARGET_SQL = text(
+    "SELECT u.id, u.email, u.name FROM auth_db.users u WHERE u.id = :user_id"
+)
+
+_USER_EMAILS_SQL = text(
+    """
+    SELECT id, direction, to_addr, subject, status, template_name,
+           read_at, created_at
+    FROM mail_db.emails
+    WHERE user_id = :user_id OR (user_id IS NULL AND LOWER(to_addr) = :email)
+    ORDER BY created_at DESC, id DESC
+    """
+)
+
+
+def user_mail_target(engine, user_id: str) -> dict | None:
+    """``{id, email, name}`` for the send-template recipient, or None."""
+    with engine.connect() as conn:
+        row = conn.execute(_USER_MAIL_TARGET_SQL, {"user_id": user_id}).first()
+    return None if row is None else _row_dict(row)
+
+
+def list_user_emails(engine, *, user_id: str, email: str) -> list[dict]:
+    """A user's mail history, newest first (created_at DESC, id DESC).
+
+    Match contract: the user's attribution rows PLUS legacy manual sends
+    that carry no user_id but went to the same address (so switching a
+    user to templates still shows their old compose history)."""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            _USER_EMAILS_SQL, {"user_id": user_id, "email": email}
+        ).all()
+    return [
+        {
+            "id": r["id"],
+            "direction": r["direction"],
+            "to_addr": r["to_addr"],
+            "subject": r["subject"],
+            "status": r["status"],
+            "template_name": r["template_name"],
+            "read_at": utc_iso(r["read_at"]),
+            "created_at": utc_iso(r["created_at"]),
+        }
+        for r in (_row_dict(row) for row in rows)
+    ]
+
+
+def _template_row(r: dict) -> dict:
+    """One template row as the queries layer returns it (datetimes ISO-Z,
+    sent_count int); the routes layer adds the parsed ``variables``."""
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "subject_template": r["subject_template"],
+        **({"body_template": r["body_template"]} if "body_template" in r else {}),
+        "sent_count": int(r["sent_count"] or 0),
+        "created_at": utc_iso(r["created_at"]),
+        "updated_at": utc_iso(r["updated_at"]),
+    }
+
+
+def insert_template(
+    engine,
+    *,
+    template_id: str,
+    name: str,
+    subject_template: str,
+    body_template: str,
+) -> None:
+    """Store one template. created_at/updated_at are written explicitly
+    (the emails-rows convention: the API echoes exact stored values)."""
+    now = _naive_utcnow_iso()
+    with engine.begin() as conn:
+        conn.execute(
+            _INSERT_TEMPLATE_SQL,
+            {
+                "template_id": template_id,
+                "name": name,
+                "subject_template": subject_template,
+                "body_template": body_template,
+                "created_at": now,
+            },
+        )
+
+
+def get_template(engine, template_id: str) -> dict | None:
+    """Full row (with body_template + sent_count), or None when unknown."""
+    with engine.connect() as conn:
+        row = conn.execute(_TEMPLATE_BY_ID_SQL, {"template_id": template_id}).first()
+    return None if row is None else _template_row(_row_dict(row))
+
+
+def list_templates(engine) -> list[dict]:
+    """Summary rows, newest-first by updated_at (no body_template — the
+    list shape keeps the payloads small; detail carries the body)."""
+    with engine.connect() as conn:
+        rows = conn.execute(_TEMPLATE_LIST_SQL).all()
+    return [_template_row(_row_dict(row)) for row in rows]
+
+
+def update_template(
+    engine,
+    *,
+    template_id: str,
+    name: str,
+    subject_template: str,
+    body_template: str,
+) -> bool:
+    """Replace name/subject/body of one template (PUT semantics).
+
+    Returns whether a row was updated (unknown id -> False). updated_at
+    is stamped with the database's UTC_TIMESTAMP() (see section note)."""
+    with engine.begin() as conn:
+        result = conn.execute(
+            _UPDATE_TEMPLATE_SQL,
+            {
+                "template_id": template_id,
+                "name": name,
+                "subject_template": subject_template,
+                "body_template": body_template,
+            },
+        )
+    return bool(result.rowcount)
+
+
+def delete_template(engine, template_id: str) -> bool:
+    """Remove the template definition only — sent-history rows KEEP their
+    denormalized template_name and template_id (history must not change
+    retroactively; those rows simply stop incrementing any sent_count).
+    Returns whether a row was deleted (unknown id -> False)."""
+    with engine.begin() as conn:
+        result = conn.execute(_DELETE_TEMPLATE_SQL, {"template_id": template_id})
+    return bool(result.rowcount)
