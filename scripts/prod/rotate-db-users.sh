@@ -11,6 +11,14 @@
 #   pagepocket_search  -> search_db      (password: DB_PASSWORD_SEARCH)
 #   pagepocket_share   -> share_db       (password: DB_PASSWORD_SHARE)
 #
+# and provisions the read-only admin dashboard user (§18, admin-dashboard;
+# same env pattern, SELECT-only on four tables — see
+# scripts/prod/create-admin-db-user.sh for the standalone one-time script):
+#
+#   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
+#                         archive_db.pages, archive_db.user_quotas
+#                         (password: DB_PASSWORD_ADMIN)
+#
 # After the grants, the services can be cut over from root: the prod
 # overlay (docker-compose.prod.yml) REQUIRES DB_PASSWORD_* in
 # pagepocket/.env and hardcodes the scoped user in each DB_URL — this
@@ -24,7 +32,8 @@
 #      container (credentials via a short-lived 0600 defaults file — never
 #      in argv, never in the host process list)
 #   3. print SHOW GRANTS per user (no secrets in grants output) as evidence
-#   4. recreate the 5 service containers + restart the gateway (--no-deps,
+#   4. recreate the 5 service containers + admin-service + restart the
+#      gateway (--no-deps,
 #      scoped) so DB_URLs pick up the scoped credentials
 #   5. verify: gateway GET /api/v1/health 200 + no unhealthy containers
 #   6. print a summary WITHOUT secrets
@@ -128,7 +137,8 @@ for svc in "${USERS[@]}"; do
   fi
 done
 log "  grants   : ALL PRIVILEGES on the user's OWN schema only; no global grants"
-log "  recreate : the 5 service containers (--no-deps) + gateway restart"
+log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas} (§18)"
+log "  recreate : the 5 service containers + admin-service (--no-deps) + gateway restart"
 log "  verify   : gateway GET /api/v1/health + no unhealthy containers"
 
 if [ "$MODE" != "yes" ]; then
@@ -175,11 +185,40 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
+# --- 2b. read-only admin dashboard user (§18; SELECT-only) --------------------
+# Same env pattern as the service users; standalone one-time equivalent:
+# scripts/prod/create-admin-db-user.sh. REVOKE first so a re-run converges to
+# exactly the four SELECTs (strips any stray grant); fresh users: no-op.
+ADMIN_USER="pagepocket_admin"
+if [ -z "$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)" ]; then
+  set_env_var "$PP_ENV" DB_PASSWORD_ADMIN "$(openssl rand -hex 24)"
+  log "generated DB_PASSWORD_ADMIN -> $PP_ENV"
+fi
+ADMIN_PW="$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)"
+log "provisioning ${ADMIN_USER} (SELECT-only) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas ..."
+if ! sql_exec "CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
+ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
+GRANT SELECT ON \`auth_db\`.\`users\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT ON \`auth_db\`.\`refresh_tokens\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT ON \`archive_db\`.\`pages\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT ON \`archive_db\`.\`user_quotas\` TO '${ADMIN_USER}'@'%';
+FLUSH PRIVILEGES;"; then
+  log "ERROR: grant pass FAILED for ${ADMIN_USER} — see mysql output above"
+  log "  rollback: cp ${PP_ENV}.bak-${TS} $PP_ENV; fix the mysql error; re-run."
+  exit 1
+fi
+admin_grants="$(sql_exec "SHOW GRANTS FOR '${ADMIN_USER}'@'%';" || true)"
+log "grants for ${ADMIN_USER}:"
+printf '%s\n' "$admin_grants" | sed 's/^/    /'
+
 # --- 3. cutover: recreate services so DB_URLs use the scoped users ----------
 log "recreating pagepocket services with scoped DB_URLs (this lands the compose change) ..."
+# admin-service is recreated TOO: it reads DB_PASSWORD_ADMIN from its env, so
+# a rotated pagepocket_admin password must reach the running container.
 (cd "$REPO_ROOT/pagepocket" \
   && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps --force-recreate \
-       auth-service archive-service library-service search-service share-service \
+       auth-service archive-service library-service search-service share-service admin-service \
   && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps api-gateway \
   && docker compose -f docker-compose.yml -f docker-compose.prod.yml restart api-gateway)
 
@@ -204,7 +243,7 @@ fi
 
 # --- 5. summary (no secrets) --------------------------------------------------
 log "==================== db-user rotation summary ===================="
-log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema"
+log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (SELECT-only, §18)"
 log "  env     : $PP_ENV (DB_PASSWORD_*; backups: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
 log "  evidence: SHOW GRANTS output above (each user: usage + own-schema ALL only)"

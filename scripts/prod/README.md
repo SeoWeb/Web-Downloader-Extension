@@ -12,6 +12,7 @@ workflow, never ad-hoc.**
 | `server.pagepocket.app` | Cloudflare (proxied) → nginx :443 (`/etc/nginx/sites-enabled/server.pagepocket.app`) → `127.0.0.1:8000`                                                       | monolith (`server-app-1`)                                                                    |
 | `pagepocket.app`        | Cloudflare → nginx :443 → `127.0.0.1:3000`                                                                                                                    | Next.js frontend — systemd unit `pagepocket-frontend` (`Restart=always`, journald logs; §4a) |
 | `app.pagepocket.app`    | falls through to the same frontend via nginx's implicit default-server block (works by accident — one explicit `server_name` block would make it intentional) | Next.js frontend                                                                             |
+| `admin.pagepocket.app`  | Cloudflare → nginx :443 → static UI `/var/www/admin.pagepocket.app/`; `/api/` → `127.0.0.1:8091`                                                              | admin dashboard (read-only; basic auth + nginx-injected `X-Admin-Token`, §18)                 |
 | (none)                  | gateway `127.0.0.1:8090` — **no public hostname**; nginx does not front it today                                                                              | pagepocket api-gateway                                                                       |
 
 nginx provenance: the `:443` listener itself is reachable **only via
@@ -1170,13 +1171,15 @@ the repo and on the host together.
 | `install-root-scripts.sh`              | sudo-run: installs ROOT-OWNED copies `/usr/local/sbin/pagepocket-frontend-health` + `/usr/local/sbin/update-cloudflare-ips` + `/usr/local/sbin/pagepocket-monolith-health` and the health/cloudflare/monolith units (units no longer exec the siim-owned checkout); refuses uncommitted script changes; checks the sudoers rule (frontend only — the monolith unit needs none). Re-run after changing those scripts/units                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `monolith-release.sh`                  | `prepare` (PREV_SHA, `server-app:rollback-<sha12>` image tag, pre-migration dump) / `rollback <sha12>`; both under the shared `$HOME/.deploy/lock` (§Monolith release, §10)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `update-cloudflare-ips.sh`             | fetch + strict-CIDR-validate Cloudflare's published ranges → generate `cloudflare-geo.conf` (http{} geo map) / `cloudflare-gate.conf` / `cloudflare-realip.conf` / `cloudflare-ufw.sh`; synthetic `nginx -t` before anything; DRY-RUN default (diffs only), `--apply` = `.bak-<ts>` backup → prepare-then-rename install (`/etc/nginx/conf.d/` + `/etc/nginx/snippets/` + `/usr/local/sbin/`) → live `nginx -t` → reload ONLY on success; ANY failure restores backups, never reloads, non-zero exit (§1b)                                                                                                                                                                                                                                                                                                                                                                              |
-| `nginx/*`                              | copy-in reference snippets for the host's live nginx config (NOT deployed automatically): `header-overwrites.conf` (overwrite semantics, D2), `default-server.conf` (444 + `ssl_reject_handshake`), `authenticated-origin-pulls.conf` (optional AOP staging), `site-example.conf` (include order per site), `README.md` (§1b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `nginx/*`                              | copy-in reference snippets for the host's live nginx config (NOT deployed automatically): `header-overwrites.conf` (overwrite semantics, D2), `default-server.conf` (444 + `ssl_reject_handshake`), `authenticated-origin-pulls.conf` (optional AOP staging), `site-example.conf` (include order per site), `site-admin-example.conf` (admin.pagepocket.app 443 block: static UI + token-injected `/api/` proxy + basic auth, §18), `README.md` (§1b)                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `systemd/cloudflare-ips-update.*`      | weekly Cloudflare-range refresh (Sun 04:20 + catch-up): runs the root-owned `/usr/local/sbin/update-cloudflare-ips --apply` as root (contract above makes it safe to automate); results via `logger -t cloudflare-ips-update`; install steps in the unit header (§1b, task 2.5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `systemd/pagepocket-monolith-health.*` | 2-min detection-only monolith health timer (§4b — install steps in the unit headers): oneshot service `User=siim`, `NoNewPrivileges=yes`, ExecStarts the root-owned `/usr/local/sbin/pagepocket-monolith-health`; no restart action, no sudoers rule (§4b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `restore-drill.sh`                     | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `rotate-credentials.sh`                | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default). Monolith recreate is overlay-safe: runs `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml` in server/ (equivalently guarded by the REQUIRED COMPOSE_FILE line in server/.env)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `rotate-db-users.sh`                   | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `rotate-db-users.sh`                   | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only) + the read-only admin user `pagepocket_admin` (SELECT on four tables, §18), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `roll-redis-password.sh`               | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `setup-admin-page.sh`                  | provision the admin dashboard vhost inputs (§18): generate-if-missing `ADMIN_API_TOKEN` + `DB_PASSWORD_ADMIN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated), stage the nginx token conf as a 0600 file, print the exact sudo bundle (rsync UI → `/var/www/admin.pagepocket.app/`, token conf install, INTERACTIVE htpasswd, port-80 edit, §15b cert expand, 443 site, reload, Cloudflare DNS). Runs as siim, never calls sudo (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `create-admin-db-user.sh`              | one-time read-only admin DB user (§18): `pagepocket_admin`@`%` with SELECT ONLY on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas` (REVOKE-first convergence), evidence via SHOW GRANTS + a live SELECT-ok/UPDATE-denied probe; no container restarts (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `archive-maintenance/loop.py`          | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ## 13. close-cloud-lifecycle-gaps deploy record (2026-10-16)
@@ -2002,3 +2005,134 @@ Per-change host notes:
 - Operator: coordinator subagent (user-ordered in session), 2026-12-10
   ~10:42–10:45 UTC. No sudo needed. Deploy-log entry written locally,
   uncommitted/unpushed (pushes trigger CI — user decides).
+
+## 18. Admin dashboard page (admin.pagepocket.app — admin-service)
+
+Status: **repo artifacts landed; HOST ROLLOUT PENDING (user/sudo + manual
+Cloudflare DNS)** — same shape as §1b. A read-only ops dashboard is served at
+`admin.pagepocket.app`: static UI files + a JSON API from a NEW loopback
+backend, both behind nginx basic auth, reachable only through Cloudflare
+(the §1b gate includes apply to this block like every other named 443 site).
+
+### Architecture
+
+| Layer | What |
+| ----- | ---- |
+| Edge | Cloudflare (proxied record `admin`) → origin :443 |
+| nginx | `server_name admin.pagepocket.app`, cert `/etc/letsencrypt/live/pagepocket.app/` (expanded), includes per `scripts/prod/nginx/site-admin-example.conf` (realip → gate → AOP → header-overwrites, `proxy_set_header Host $host` at server level) |
+| Static UI | `location /` → `alias /var/www/admin.pagepocket.app/` (rsynced from repo `scripts/prod/admin-page/`; index.html no-cache, css/js `max-age=300`) |
+| API | `location /api/` → `http://127.0.0.1:8091` (admin-service, loopback only, JSON under `/api/admin/*` + `/healthz`) |
+| Auth 1 | HTTP basic auth on the WHOLE vhost — `/etc/nginx/.htpasswd-admin` (`0640 root:www-data`), password chosen INTERACTIVELY by the user, never in scripts/repo |
+| Auth 2 | nginx injects `X-Admin-Token: <ADMIN_API_TOKEN>` toward :8091 only (include `/etc/nginx/admin-api-token.conf`, `0600 root:root`); the token never reaches a browser |
+| DB | `pagepocket_admin`@`%` — **SELECT-only** on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas` (least privilege: even a leaked token cannot mutate user data) |
+
+Repo artifacts (reference/provisioning only — the host rollout is an operator
+act; nginx site configs are edited ON THE HOST, repo copies are reference):
+
+- `scripts/prod/nginx/site-admin-example.conf` — the 443 reference block
+  (include order, token include, caching, basic auth, port-80 note, cert
+  expansion note)
+- `scripts/prod/setup-admin-page.sh` — host-side provisioning as siim
+  (env keys + token staging file) and printer of the exact sudo bundle
+- `scripts/prod/create-admin-db-user.sh` — one-time `pagepocket_admin`
+  creation (no sudo; `docker exec pagepocket-mysql-1`), with a live
+  SELECT-ok/UPDATE-denied least-privilege probe
+- `scripts/prod/admin-page/` — the static UI (index.html/style.css/app.js,
+  separate change)
+
+### Env keys (`pagepocket/.env`, 0600 — generated by `setup-admin-page.sh`, never committed)
+
+| Variable | Set by | Notes |
+| -------- | ------ | ----- |
+| `ADMIN_API_TOKEN` | `setup-admin-page.sh` (reuse-on-rerun) | nginx injects it as `X-Admin-Token` toward 127.0.0.1:8091; admin-service compares it against the same env key. Existing values are NEVER rotated by re-runs (the nginx token file and the service pin to it) |
+| `DB_PASSWORD_ADMIN` | `setup-admin-page.sh` / `create-admin-db-user.sh` / `rotate-db-users.sh` | password of `pagepocket_admin`; same generate-if-missing pattern as `DB_PASSWORD_*` (§2) |
+
+### Deploy checklist (ordered; script steps vs user/sudo steps vs Cloudflare)
+
+0. Precondition: admin-service exists in the pagepocket compose stack
+   (separate change) and `scripts/prod/admin-page/` is populated.
+1. **siim, no sudo** — `bash scripts/prod/setup-admin-page.sh` (dry-run,
+   review) → `bash scripts/prod/setup-admin-page.sh --yes`. Writes the two
+   env keys (0600, `.bak-<ts>`) and stages
+   `~/.admin-page-staging/admin-api-token.conf` (0600).
+2. **sudo bundle** (printed verbatim by step 1 — run in order):
+   rsync UI → `/var/www/admin.pagepocket.app/` (`D755,F644`), install the
+   token conf from the staging file (`0600 root:root`), then
+   `sudo htpasswd -c /etc/nginx/.htpasswd-admin <user>` (**interactive**;
+   `-c` ONLY the first time — it truncates; later users:
+   `sudo htpasswd /etc/nginx/.htpasswd-admin <user>`), then
+   `chown root:www-data` + `chmod 640` on it.
+3. **sudo** — port-80: add `admin.pagepocket.app` to the pagepocket.app :80
+   block's `server_name` (+ one certbot-style redirect `if`).
+   **CRITICAL (§15b): without the port-80 name, http://admin... hits the 444
+   default server → Cloudflare 520, and certbot cannot verify.**
+4. **sudo** — cert expansion per **§15b** (backup first):
+   `sudo certbot certonly --nginx --cert-name pagepocket.app --expand -d pagepocket.app -d app.pagepocket.app -d admin.pagepocket.app`
+   **GOTCHA: repeat ALL existing `-d` names** — `--expand` sets the complete
+   SAN list; naming only the new host would DROP pagepocket.app/app.
+5. **sudo** — install the 443 block per `site-admin-example.conf`
+   (copy directives into the host's site file) → `sudo nginx -t` →
+   `sudo systemctl reload nginx`.
+6. **siim, no sudo** — `bash scripts/prod/create-admin-db-user.sh` (dry-run)
+   → `--yes`. Creates the SELECT-only user + runs the least-privilege probe.
+   (Future rotations: `rotate-db-users.sh` includes it; re-running
+   `create-admin-db-user.sh` REVOKEs first, converging to the four SELECTs.)
+7. **Cloudflare dashboard (user, manual — no API token on file)**: add a
+   PROXIED A/CNAME record `admin` → same target as `app`/`pagepocket`.
+8. Record the probe results below.
+
+### Probes / verification (after EVERY change to this vhost)
+
+```bash
+# through Cloudflare (real answer; basic auth expected):
+curl -sI https://admin.pagepocket.app/
+# EXPECT: 401 (no creds) — proves the vhost + basic auth + CF path
+curl -s -u <user> https://admin.pagepocket.app/ -o /dev/null -w '%{http_code}\n'
+# EXPECT: 200 (UI); then curl -su <user> https://admin.pagepocket.app/api/admin/<endpoint>
+# EXPECT: JSON (nginx → :8091 proxy works; NO X-Admin-Token visible in the response)
+#   service health itself is loopback-only on the host (NOT exposed through the
+#   vhost — /healthz would hit the static location): curl -s http://127.0.0.1:8091/healthz
+
+# direct origin from a NON-Cloudflare network (§1b probe style):
+curl -sk --resolve admin.pagepocket.app:443:185.213.25.5 https://admin.pagepocket.app/ -o /dev/null -w '%{http_code}\n'
+# EXPECT: connection refused/reset/444 — NEVER page content
+
+# host-local loopback probe — GEO-GATE GOTCHA: loopback is NOT a CF range, so
+# the gate include closes the connection WITHOUT an HTTP answer. This is BY
+# DESIGN and doubles as the gate's canary:
+curl -sI --resolve admin.pagepocket.app:443:127.0.0.1 https://admin.pagepocket.app/
+# EXPECT: TLS handshake completes, then "Empty reply from server" (curl exit 52).
+# An HTTP answer from THIS probe means the cloudflare-gate include is MISSING —
+# fix before exposing anything.
+```
+
+Regression set after any reload: gateway health
+(`curl -s http://127.0.0.1:8090/api/v1/health` → 200), frontend
+(`https://pagepocket.app`), monolith (`https://server.pagepocket.app/api/v1/health`)
+— all three must be UNCHANGED (a broken include order in the new block must
+not take the old sites down; `nginx -t` gates the reload, but a semantic
+mistake passes `-t`).
+
+### Rollback
+
+1. Remove the vhost:
+   `sudo rm /etc/nginx/sites-enabled/admin.pagepocket.app` → `sudo nginx -t`
+   → `sudo systemctl reload nginx` (keep `sites-available` if you plan to
+   return). The cert expansion is harmless to keep (SAN superset).
+2. Drop the backend via compose (in `pagepocket/`, per the compose change):
+   `docker compose -f docker-compose.yml -f docker-compose.prod.yml stop admin-service`
+   (or `up -d --remove-orphans` after removing the service from the compose
+   files). Nothing else restarts; gateway/frontend/monolith untouched.
+3. Optional cleanup: remove `/var/www/admin.pagepocket.app/`,
+   `/etc/nginx/admin-api-token.conf`, `/etc/nginx/.htpasswd-admin`.
+   `ADMIN_API_TOKEN` / `DB_PASSWORD_ADMIN` may stay in `pagepocket/.env`
+   (documented §2-style keys; unused values are inert).
+4. **DB grants are left in place and harmless**: `pagepocket_admin` is
+   SELECT-only on four tables — it grants read access to nothing beyond what
+   the dashboard already showed. Full removal (optional):
+   `DROP USER 'pagepocket_admin'@'%';` (grants vanish with the user).
+
+**Note (by design): the admin DB user is SELECT-only.** No INSERT/UPDATE/
+DELETE/DDL anywhere — verified live by `create-admin-db-user.sh` (UPDATE
+probe must be DENIED) and re-converged by every `rotate-db-users.sh` run
+(REVOKE before the SELECT grants).

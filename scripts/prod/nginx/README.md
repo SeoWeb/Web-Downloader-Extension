@@ -20,6 +20,7 @@ Cloudflare's published range lists by `scripts/prod/update-cloudflare-ips.sh`
 | `default-server.conf`             | catch-all vhosts on 80/443 returning 444 (TLS handshake rejected — no cert needed)                                                                       | copy into `/etc/nginx/sites-enabled/`        |
 | `authenticated-origin-pulls.conf` | OPTIONAL Cloudflare Authenticated Origin Pulls — ships fully commented out (`optional` observe → `on` enforce)                                           | copy per site during the AOP rollout         |
 | `site-example.conf`               | one full example `server{}` (app.pagepocket.app) showing the correct include order                                                                       | reference only                               |
+| `site-admin-example.conf`         | one full example `server{}` for admin.pagepocket.app (static UI + `/api/` proxy to :8091 with the `X-Admin-Token` include, basic auth, caching; §18)      | reference only                               |
 
 ## How to include per site
 
