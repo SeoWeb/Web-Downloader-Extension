@@ -1,5 +1,11 @@
 """Add migration_tokens for google-only-auth account conversion
 
+IRREVERSIBLE: the downgrade drops migration_tokens and every one-time
+account-migration link stored in it; pending links already handed to users
+would stop redeeming (the raw token lives only in the admin-issued link,
+never anywhere else), so restore from the pre-migration dump instead of
+downgrading.
+
 Revision ID: 006
 Revises: 005
 Create Date: 2026-12-14

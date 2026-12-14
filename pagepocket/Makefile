@@ -94,6 +94,15 @@ test:
 # self-skip again (they skip only when the gateway is unreachable; here the
 # wait loop guarantees it is up or the target fails).
 #
+# google-only-auth: the old warm-up authenticated by POSTing
+# /auth/register + /auth/login — both are hard-cut (403/401) now, so the
+# harness instead (a) ASSERTS those refusals with their exact honest
+# details (regression test), then (b) seeds a google-shaped user and mints
+# a real session INSIDE the auth-service container (tests/it_seed_user.py —
+# the same jwt_utils/models the services run with, PASSWORD_AUTH_DISABLED
+# stays "true") and warms gateway→gRPC→archive with it. The session is
+# exported to the pytest suite via PAGEPOCKET_IT_* env vars.
+#
 # D13/4.6 (design note b): the stack runs under the ISOLATED project
 # `pagepocket-it` (own network via docker-compose.it.yml), so a run can
 # never reuse — or `down -v`-wipe — the prod-named project's volumes; the
@@ -142,20 +151,41 @@ test-integration:
 		$(IT_COMPOSE) logs --tail=40 api-gateway; \
 		status=1; \
 	else \
-		echo "==> gateway healthy — warming the service path (auth -> gateway -> gRPC -> archive)"; \
+		echo "==> gateway healthy — google-only gate asserts + authenticated archive warm-up"; \
 		wemail="warmup_$$(date +%s)@warmup.test"; \
 		wpass="warmup-password-123"; \
-		for i in $$(seq 1 30); do \
-			reg=$$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8090/api/v1/auth/register -H 'Content-Type: application/json' -d '{"email":"'"$$wemail"'","password":"'"$$wpass"'","name":"Warmup"}' 2>/dev/null || echo 000); \
-			if [ "$$reg" = "200" ] || [ "$$reg" = "201" ] || [ "$$reg" = "202" ] || [ "$$reg" = "409" ]; then \
-				wtok=$$(curl -s -X POST http://127.0.0.1:8090/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"'"$$wemail"'","password":"'"$$wpass"'"}' 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || echo); \
-				warc=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/v1/archive/pages -H "Authorization: Bearer $$wtok" 2>/dev/null || echo 000); \
-				if [ "$$warc" = "200" ] || [ "$$warc" = "402" ]; then echo "==> archive path warm (list_pages=$$warc)"; break; fi; \
-			fi; \
-			sleep 2; \
-		done; \
-		if [ "$$warc" != "200" ] && [ "$$warc" != "402" ]; then \
-			echo "==> archive service path never warmed up (last=$$warc)" >&2; \
+		reg_out=$$(curl -s -w '\n%{http_code}' -X POST http://127.0.0.1:8090/api/v1/auth/register -H 'Content-Type: application/json' -d '{"email":"'"$$wemail"'","password":"'"$$wpass"'","name":"Warmup"}' 2>/dev/null); \
+		reg_code=$$(printf '%s\n' "$$reg_out" | tail -n 1); \
+		reg_body=$$(printf '%s\n' "$$reg_out" | head -n -1); \
+		if [ "$$reg_code" = "403" ] && printf '%s' "$$reg_body" | grep -q 'registration is disabled; use Google sign-in'; then \
+			echo "==> register gate ok (403, google-only)"; \
+		else \
+			echo "==> REGRESSION: /auth/register must 403 'registration is disabled; use Google sign-in' — got $$reg_code: $$reg_body" >&2; \
+			status=1; \
+		fi; \
+		lin_out=$$(curl -s -w '\n%{http_code}' -X POST http://127.0.0.1:8090/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"'"$$wemail"'","password":"'"$$wpass"'"}' 2>/dev/null); \
+		lin_code=$$(printf '%s\n' "$$lin_out" | tail -n 1); \
+		lin_body=$$(printf '%s\n' "$$lin_out" | head -n -1); \
+		if [ "$$lin_code" = "401" ] && printf '%s' "$$lin_body" | grep -q 'password sign-in has been disabled; use Google'; then \
+			echo "==> login gate ok (401, google-only)"; \
+		else \
+			echo "==> REGRESSION: /auth/login must 401 'password sign-in has been disabled; use Google' — got $$lin_code: $$lin_body" >&2; \
+			status=1; \
+		fi; \
+		wtok=""; wref=""; \
+		it_seed=$$($(IT_COMPOSE) exec -T -e IT_SEED_EMAIL="$$wemail" auth-service python - < tests/it_seed_user.py 2>/dev/null || true); \
+		if [ -n "$$it_seed" ]; then \
+			wtok=$$(printf '%s\n' "$$it_seed" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || echo); \
+			wref=$$(printf '%s\n' "$$it_seed" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("refresh_token",""))' 2>/dev/null || echo); \
+		fi; \
+		warc=000; \
+		if [ -n "$$wtok" ]; then \
+			warc=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/v1/archive/pages -H "Authorization: Bearer $$wtok" 2>/dev/null || echo 000); \
+		fi; \
+		if [ "$$warc" = "200" ] || [ "$$warc" = "402" ]; then \
+			echo "==> archive path warm (list_pages=$$warc)"; \
+		else \
+			echo "==> archive service path never warmed up (last=$$warc; seed output: $$it_seed)" >&2; \
 			$(IT_COMPOSE) ps; \
 			$(IT_COMPOSE) logs --tail=40 archive-service api-gateway; \
 			status=1; \
@@ -163,7 +193,7 @@ test-integration:
 	fi; \
 	if [ "$$status" -eq 0 ]; then \
 		echo "==> running integration suite"; \
-		( cd services/api-gateway && PAGEPOCKET_GATEWAY_URL=http://127.0.0.1:8090 python3 -m pytest tests/test_gateway_integration.py -v ) || status=1; \
+		( cd services/api-gateway && PAGEPOCKET_GATEWAY_URL=http://127.0.0.1:8090 PAGEPOCKET_IT_ACCESS_TOKEN="$$wtok" PAGEPOCKET_IT_REFRESH_TOKEN="$$wref" PAGEPOCKET_IT_EMAIL="$$wemail" python3 -m pytest tests/test_gateway_integration.py -v ) || status=1; \
 		echo "==> running search-service MySQL integration suite (FULLTEXT/CJK, 4.5)"; \
 		( cd services/search-service && SEARCH_TEST_DB_URL="mysql+pymysql://root:$${mysql_pw}@127.0.0.1:3306/search_db" PYTHONPATH=../../shared:../../shared/proto_generated python3 -m pytest tests/test_search_integration.py -v ) || status=1; \
 	fi; \

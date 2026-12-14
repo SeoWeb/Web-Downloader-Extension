@@ -5,6 +5,14 @@ end-to-end through the gateway → gRPC services → MySQL pipeline.
 
 Set PAGEPOCKET_GATEWAY_URL to override the base URL (default: http://localhost:8090).
 Skips automatically if the gateway is unreachable.
+
+google-only-auth: password register/login are hard-cut (403/401) server-wide,
+so this suite cannot create a session through the API anymore. Run it via
+`make test-integration`: the harness seeds a google-shaped user and mints a
+real session inside the auth-service container (tests/it_seed_user.py) and
+exports it as PAGEPOCKET_IT_ACCESS_TOKEN / PAGEPOCKET_IT_REFRESH_TOKEN —
+the same token pair GoogleAuth would issue. The refused register/login
+contract is asserted here instead (regression test).
 """
 
 import os
@@ -15,6 +23,12 @@ import httpx
 
 BASE_URL = os.environ.get("PAGEPOCKET_GATEWAY_URL", "http://localhost:8090")
 
+# google-only-auth hard-cut contracts — byte-for-byte the gateway's
+# REGISTER_DISABLED_MESSAGE / the auth-service's _LOGIN_DISABLED_DETAIL
+# (routers/auth.py + services/auth-service/servicer.py).
+REGISTER_DISABLED_DETAIL = "registration is disabled; use Google sign-in"
+LOGIN_DISABLED_DETAIL = "password sign-in has been disabled; use Google"
+
 _gateway_available = False
 try:
     r = httpx.get(f"{BASE_URL}/api/v1/health", timeout=3)
@@ -24,9 +38,16 @@ except Exception:
 
 # Unique-ish email to avoid collisions across runs
 _TS = int(time.time())
-_TEST_EMAIL = f"inttest_{_TS}@test.com"
+_TEST_EMAIL = os.environ.get("PAGEPOCKET_IT_EMAIL") or f"inttest_{_TS}@test.com"
 _TEST_PASSWORD = "testpassword123"
 _TEST_NAME = "Integration Test"
+
+
+def _error_detail(r: httpx.Response) -> str | None:
+    """The human-facing detail from the gateway's error envelope
+    ({"detail": {"detail": ..., "api_version": ...}})."""
+    detail = r.json().get("detail") if r.content else None
+    return detail.get("detail") if isinstance(detail, dict) else None
 
 
 @unittest.skipUnless(_gateway_available, f"Gateway not reachable at {BASE_URL}")
@@ -38,26 +59,37 @@ class TestGatewayIntegration(unittest.TestCase):
         cls.client = httpx.Client(base_url=BASE_URL, timeout=10)
         cls.access_token = None
         cls.refresh_token = None
-        cls.user_id = None
 
-        # Register is non-enumerable: a uniform 202 (new OR existing email),
-        # never tokens — so sign in afterwards to obtain a session.
+        # google-only-auth regression: password signup must be refused with
+        # the exact honest detail (gateway-side guard; the servicer's
+        # PERMISSION_DENIED backstop maps to the same 403+detail).
         r = cls.client.post("/api/v1/auth/register", json={
             "email": _TEST_EMAIL,
             "password": _TEST_PASSWORD,
             "name": _TEST_NAME,
         })
-        assert r.status_code == 202, f"Register failed: {r.text}"
-        assert "access_token" not in r.json()
+        assert r.status_code == 403, f"Register must be refused 403, got {r.status_code}: {r.text}"
+        assert _error_detail(r) == REGISTER_DISABLED_DETAIL, r.text
+
+        # ...and password sign-in with the same honest 401 (servicer's
+        # UNAUTHENTICATED guard via handle_grpc_error). No session exists
+        # after this — by design; the harness provides one (see below).
         r = cls.client.post("/api/v1/auth/login", json={
             "email": _TEST_EMAIL,
             "password": _TEST_PASSWORD,
         })
-        assert r.status_code == 200, f"Login failed: {r.text}"
-        data = r.json()
-        cls.access_token = data["access_token"]
-        cls.refresh_token = data["refresh_token"]
-        cls.user_id = data["user"]["id"]
+        assert r.status_code == 401, f"Login must be refused 401, got {r.status_code}: {r.text}"
+        assert _error_detail(r) == LOGIN_DISABLED_DETAIL, r.text
+
+        # Harness-minted session (google-only-auth): seeded user + real
+        # jwt_utils pair — see module docstring / make test-integration.
+        cls.access_token = os.environ.get("PAGEPOCKET_IT_ACCESS_TOKEN", "")
+        cls.refresh_token = os.environ.get("PAGEPOCKET_IT_REFRESH_TOKEN", "")
+        assert cls.access_token, (
+            "Gateway is reachable but PAGEPOCKET_IT_ACCESS_TOKEN is unset — "
+            "run via `make test-integration` (register/login cannot mint a "
+            "session under the google-only hard cut)"
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -76,23 +108,28 @@ class TestGatewayIntegration(unittest.TestCase):
     # -- Auth routes --
 
     def test_login(self):
+        # google-only-auth: password sign-in is hard-cut server-wide — the
+        # route must refuse 401 with the exact honest detail (no tokens).
         r = self.client.post("/api/v1/auth/login", json={
             "email": _TEST_EMAIL,
             "password": _TEST_PASSWORD,
         })
-        self.assertEqual(r.status_code, 200)
-        data = r.json()
-        self.assertTrue(data["access_token"])
-        self.assertTrue(data["refresh_token"])
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(_error_detail(r), LOGIN_DISABLED_DETAIL)
 
     def test_login_wrong_password(self):
+        # Same refusal as any other login under the hard cut (the guard
+        # fires before any credential check).
         r = self.client.post("/api/v1/auth/login", json={
             "email": _TEST_EMAIL,
             "password": "wrongpassword",
         })
         self.assertEqual(r.status_code, 401)
+        self.assertEqual(_error_detail(r), LOGIN_DISABLED_DETAIL)
 
     def test_refresh(self):
+        # The seeded session's rotating refresh token (harness-minted —
+        # login can no longer issue one) must still refresh normally.
         r = self.client.post("/api/v1/auth/refresh", json={
             "refresh_token": self.__class__.refresh_token,
         })
