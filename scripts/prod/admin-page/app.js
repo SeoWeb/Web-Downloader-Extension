@@ -146,11 +146,14 @@ export function originBadgeSpec(v) {
 export const MAILBOX_ADDRESS = "hello@pagepocket.app";
 
 /** Server-side search/pagination query for GET /api/admin/mail — leading "?"
- *  included, empty values omitted, "" when nothing is set. */
-export function mailQuery({ address, before, limit } = {}) {
+ *  included, empty values omitted, "" when nothing is set. before_id rides
+ *  along with the before cursor so rows sharing the cursor's second (DATETIME
+ *  granularity) cannot straddle pages (the backend's documented tie-break). */
+export function mailQuery({ address, before, before_id, limit } = {}) {
   const p = new URLSearchParams();
   if (address) p.set("address", String(address));
   if (before) p.set("before", String(before));
+  if (before_id) p.set("before_id", String(before_id));
   if (limit !== null && limit !== undefined && limit !== "")
     p.set("limit", String(limit));
   const s = p.toString();
@@ -1471,7 +1474,8 @@ async function loadMailList() {
 async function loadMoreMail() {
   const m = state.mail;
   if (m.loadingMore || m.status !== "ready") return;
-  const before = mailCursor(m.emails);
+  const last = m.emails[m.emails.length - 1] ?? null;
+  const before = last?.created_at ?? null;
   if (!before) return;
   m.loadingMore = true;
   renderMailList(inbox);
@@ -1479,6 +1483,7 @@ async function loadMoreMail() {
     const body = await api.mailList({
       address: m.address,
       before,
+      before_id: last?.id, // exact keyset boundary (same-second tie-break)
       limit: MAIL_PAGE_LIMIT,
     });
     const page = Array.isArray(body?.emails) ? body.emails : [];
