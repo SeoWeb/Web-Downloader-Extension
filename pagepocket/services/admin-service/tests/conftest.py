@@ -1,12 +1,14 @@
 """Keep this suite's per-service modules authoritative during test runs.
 
 The services name their modules identically (``models``, ``servicer``,
-``config``, ``queries``). Each suite registers its own copies under a
-unique ``sys.modules`` alias when it is first collected (see the test
-modules) and this hook re-points the shared names at this suite's aliases
-before every test — without ever re-importing a module, which would clash
-on module-level state. Combined multi-suite pytest runs therefore run each
-suite against its own service code.
+``config``, ``queries``, ``mailer``). Each suite registers its own copies
+under a unique ``sys.modules`` alias when it is first collected (see the
+test modules) and this hook re-points the shared names at this suite's
+aliases before every test — without ever re-importing a module, which
+would clash on module-level state. Combined multi-suite pytest runs
+therefore run each suite against its own service code (``mailer`` here
+is admin-service's own SMTP driver, NOT the shared/mailer.py module the
+auth-service suite imports under the same name).
 
 This suite also provisions the shared read-only DB fixture: an in-memory
 SQLite engine with ``ATTACH``ed ``auth_db`` / ``archive_db`` /
@@ -19,7 +21,7 @@ import sys
 _ALIAS_PREFIX = "_ppsvc_" + os.path.basename(
     os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 ) + "_"
-_SERVICE_MODULES = ("config", "main", "queries")
+_SERVICE_MODULES = ("config", "main", "queries", "mailer")
 
 
 def pytest_runtest_setup(item):
@@ -49,10 +51,12 @@ if _ALIAS_PREFIX + "config" not in sys.modules:
         sys.modules.pop(_name, None)
 
 import config as _config_mod
+import mailer as _mailer_mod
 import main as _main_mod
 import queries as _queries_mod
 
 sys.modules[_ALIAS_PREFIX + "config"] = _config_mod
+sys.modules[_ALIAS_PREFIX + "mailer"] = _mailer_mod
 sys.modules[_ALIAS_PREFIX + "main"] = _main_mod
 sys.modules[_ALIAS_PREFIX + "queries"] = _queries_mod
 

@@ -249,18 +249,24 @@ services:
       # Mail inbox (admin-mail-inbox, Cloudflare-native): a Cloudflare Email
       # Worker POSTs inbound hello@pagepocket.app mail to
       # /api/admin/mail/ingest with MAIL_INGEST_TOKEN in X-Mail-Ingest-Token
-      # (unset/empty -> every ingest 401s, fail closed); replies are relayed
-      # through the Cloudflare send-worker at CF_MAIL_SENDER_URL with
-      # MAIL_SENDER_TOKEN in X-Mail-Sender-Token (unset URL -> the send route
-      # answers 503). MAIL_FROM is the From header outbound mail carries —
-      # shared with auth-service's SMTP mailer; a bare address is wrapped
-      # with the "PagePocket" display name. All mail is stored in
-      # mail_db.emails as pagepocket_admin. Dev defaults stay empty so a
-      # bare `make dev` never half-configures mail; the prod overlay
-      # hard-requires the three secrets.
+      # (unset/empty -> every ingest 401s, fail closed); replies are sent
+      # DIRECTLY via SMTP submission by the service's own mailer.py (the
+      # auth-service pattern — no relay worker): with SMTP_HOST unset the
+      # send route answers 503. The SMTP_* keys are SHARED with
+      # auth-service's mailer (same host .env values, Cloudflare Email
+      # Service smtp.mx.cloudflare.net:465). MAIL_FROM is the From header
+      # outbound mail carries — a bare address is wrapped with the
+      # "PagePocket" display name. All mail is stored in mail_db.emails as
+      # pagepocket_admin. Dev defaults stay empty so a bare `make dev`
+      # never half-configures mail; the prod overlay hard-requires the
+      # secrets.
       MAIL_INGEST_TOKEN: ${MAIL_INGEST_TOKEN:-}
-      CF_MAIL_SENDER_URL: ${CF_MAIL_SENDER_URL:-}
-      MAIL_SENDER_TOKEN: ${MAIL_SENDER_TOKEN:-}
+      # SMTP passthrough only, no committed secret (mirror auth-service):
+      # empty SMTP_HOST keeps the send route at 503 in dev.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-hello@pagepocket.app}
     depends_on:
       mysql:

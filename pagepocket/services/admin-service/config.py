@@ -31,17 +31,19 @@ Mail inbox (admin-mail-inbox — Cloudflare-native):
   ``/api/admin/mail/ingest``. REQUIRED in production (compose ``${:?}``
   guard); unset in dev means every ingest request 401s (fail closed —
   the route never compares against an empty expected value).
-- ``CF_MAIL_SENDER_URL`` — HTTPS endpoint of the Cloudflare send-worker
-  outbound admin mail is relayed through. REQUIRED in production
-  (compose ``${:?}`` guard); absent in dev, the send route answers 503
-  ("mail sending not configured") instead of failing.
-- ``MAIL_SENDER_TOKEN`` — the shared secret admin-service presents TO
-  the send-worker (``X-Mail-Sender-Token``). Required in production by
-  the compose guard; omitted from the request in dev when unset.
+- ``SMTP_HOST`` — the SMTP submission host outbound admin mail is sent
+  through DIRECTLY (no relay worker): Cloudflare Email Service
+  (smtp.mx.cloudflare.net), the same credentials auth-service's mailer
+  already uses. REQUIRED in production (compose ``${:?}`` guard);
+  absent in dev, the send route answers 503 ("mail sending not
+  configured") instead of failing. The remaining mailer keys
+  (SMTP_PORT/SMTP_USER/SMTP_PASSWORD/SMTP_TIMEOUT_SECS/SMTP_STARTTLS)
+  are read by the service-local ``mailer.py`` straight from the
+  environment, mirroring ``shared/mailer.py``.
 - ``MAIL_FROM`` — From address (or full ``From:`` header) admin replies
   carry. OPTIONAL with a safe default (hello@pagepocket.app); a bare
-  address is wrapped with the "PagePocket" display name, a value that
-  already contains ``<`` is used verbatim.
+  address is wrapped with the "PagePocket" display name (the mailer's
+  formataddr), a value that already contains ``<`` is used verbatim.
 """
 
 import os
@@ -51,8 +53,7 @@ ADMIN_API_TOKEN = "ADMIN_API_TOKEN"
 DB_URL = "DB_URL"
 MIGRATION_URL_BASE = "MIGRATION_URL_BASE"
 MAIL_INGEST_TOKEN = "MAIL_INGEST_TOKEN"
-CF_MAIL_SENDER_URL = "CF_MAIL_SENDER_URL"
-MAIL_SENDER_TOKEN = "MAIL_SENDER_TOKEN"
+SMTP_HOST = "SMTP_HOST"
 MAIL_FROM = "MAIL_FROM"
 
 # The development default baked into docker-compose.yml — a well-known
@@ -114,24 +115,16 @@ def mail_ingest_token(raw: str | None = None) -> str:
     return (source or "").strip()
 
 
-def mail_sender_url(raw: str | None = None) -> str:
-    """Read CF_MAIL_SENDER_URL — the Cloudflare send-worker HTTPS endpoint
-    outbound admin mail is relayed through.
+def smtp_host(raw: str | None = None) -> str:
+    """Read SMTP_HOST — the SMTP submission host outbound admin mail is
+    sent through DIRECTLY (Cloudflare Email Service smtp.mx.cloudflare.net
+    in this deployment; the same keys auth-service's mailer reads).
 
     Empty when unset: the send route answers 503 ("mail sending not
-    configured") — dev keeps working without a deployed worker. Required
+    configured") — dev keeps working without SMTP configured. Required
     in production by the compose ``${:?}`` guard.
     """
-    source = os.environ.get(CF_MAIL_SENDER_URL) if raw is None else raw
-    return (source or "").strip()
-
-
-def mail_sender_token(raw: str | None = None) -> str:
-    """Read MAIL_SENDER_TOKEN — the X-Mail-Sender-Token secret presented TO
-    the send-worker. Empty when unset (dev): the request just carries no
-    token header (the worker rejects it if it requires one).
-    """
-    source = os.environ.get(MAIL_SENDER_TOKEN) if raw is None else raw
+    source = os.environ.get(SMTP_HOST) if raw is None else raw
     return (source or "").strip()
 
 
@@ -141,29 +134,17 @@ MAIL_FROM_DEFAULT = "hello@pagepocket.app"
 
 
 def mail_from(raw: str | None = None) -> str:
-    """Read MAIL_FROM — the From value outbound admin mail uses.
+    """Read MAIL_FROM — the From ADDRESS outbound admin mail uses.
 
     Blank/unset -> the default address (hello@pagepocket.app). A raw
     argument overrides env (tests). NOTE: MAIL_FROM is shared with the
     auth-service SMTP mailer (fix-register-user-enumeration) — one .env
-    key deliberately feeds both From addresses.
+    key deliberately feeds both From addresses. The ``From:`` HEADER
+    (display-name wrapping / verbatim override) is built by the service
+    mailer's ``_from_header`` — the auth-service formataddr convention.
     """
     source = os.environ.get(MAIL_FROM) if raw is None else raw
     return (source or "").strip() or MAIL_FROM_DEFAULT
-
-
-def mail_from_header(raw: str | None = None) -> str:
-    """Full ``From:`` header value for outbound admin replies.
-
-    A bare address (the default) is wrapped with the display name:
-    ``PagePocket <hello@pagepocket.app>``. A value that already carries a
-    display-name form (contains ``<``) is used verbatim — env may override
-    the complete header, display name included.
-    """
-    value = mail_from(raw)
-    if "<" in value:
-        return value
-    return f"PagePocket <{value}>"
 
 
 def validate_db_url(db_url: str | None) -> None:

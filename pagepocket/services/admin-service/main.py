@@ -20,11 +20,11 @@ import logging
 import os
 import re
 import secrets
+import smtplib
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 
-import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -35,16 +35,17 @@ from pydantic import BaseModel, Field
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared", "proto_generated"))
 
-# `config` is consulted through the module as well as by name: create_app's
-# injectable mail parameters (mail_sender_url / mail_sender_token) would
-# shadow same-named config getters inside the closures.
+# `config` and `mailer` are consulted through the module as well as by name:
+# create_app's injectable mail parameters (smtp_host_value / mail_from_value)
+# would shadow same-named config getters inside the closures, and tests swap
+# the process-wide mailer via mailer.set_mailer.
 import config as _config
+import mailer as mailer_mod
 from config import (
     DEV_ADMIN_TOKEN_DEFAULT,
     admin_api_token,
     enforce_startup_config,
     mail_from,
-    mail_from_header,
     mail_ingest_token,
     migration_url_base,
 )
@@ -74,7 +75,6 @@ configure_logging()
 
 ADMIN_TOKEN_HEADER = "X-Admin-Token"
 MAIL_INGEST_HEADER = "X-Mail-Ingest-Token"
-MAIL_SENDER_TOKEN_HEADER = "X-Mail-Sender-Token"
 ADMIN_PREFIX = "/api/admin/"
 MAIL_INGEST_PATH = "/api/admin/mail/ingest"  # authenticated by ITS OWN token
 PORT = 8091
@@ -86,17 +86,16 @@ MAIL_SUBJECT_MAX_CHARS = 998
 MAIL_BODY_MAX_CHARS = 500_000
 MAIL_ATTACHMENTS_MAX = 10
 MAIL_ATTACHMENT_FILENAME_MAX_CHARS = 255
-MAIL_PROVIDER_MESSAGE_ID_MAX_CHARS = 255
+MAIL_PROVIDER_MESSAGE_ID_MAX_CHARS = 255  # ingest dedupe key; column width
 MAIL_LIST_DEFAULT_LIMIT = 50
 MAIL_LIST_MAX_LIMIT = 200
 MAIL_PREVIEW_MAX_CHARS = 200  # queries._mail_preview enforces the same cap
-MAIL_SEND_TIMEOUT_SECONDS = 15.0
 MAIL_ERROR_DETAIL_MAX_CHARS = 2000
 
 # Email-shaped = something@domain.tld with no whitespace. Deliberately
 # pragmatic: the Cloudflare Email Worker only relays verified addresses,
 # and the send route's "to" is validated the same way before it reaches
-# the worker. Length is capped at the RFC 5321 path limit.
+# SMTP. Length is capped at the RFC 5321 path limit.
 _EMAIL_SHAPE_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -177,18 +176,19 @@ def create_app(
     engine=None,
     expected_token: str | None = None,
     ingest_token: str | None = None,
-    mail_sender_url: str | None = None,
-    mail_sender_token: str | None = None,
+    smtp_host_value: str | None = None,
     mail_from_value: str | None = None,
 ) -> FastAPI:
     """Build the FastAPI app.
 
     ``engine``/``expected_token`` are injectable for tests; production
     boots resolve them from the environment (DB_URL / ADMIN_API_TOKEN).
-    The mail parameters (``ingest_token``, ``mail_sender_url``,
-    ``mail_sender_token``, ``mail_from_value``) follow the same pattern —
-    None means "resolve from the environment" (MAIL_INGEST_TOKEN /
-    CF_MAIL_SENDER_URL / MAIL_SENDER_TOKEN / MAIL_FROM).
+    The mail parameters (``ingest_token``, ``smtp_host_value``,
+    ``mail_from_value``) follow the same pattern — None means "resolve
+    from the environment" (MAIL_INGEST_TOKEN / SMTP_HOST / MAIL_FROM).
+    The SMTP driver itself is the service-local mailer module's
+    process-wide instance (mailer.get_mailer; tests install a mock with
+    mailer.set_mailer).
     """
     resolved_engine = engine if engine is not None else None
 
@@ -210,24 +210,14 @@ def create_app(
             return ingest_token
         return mail_ingest_token()
 
-    def _mail_sender_url() -> str:
-        if mail_sender_url is not None:
-            return mail_sender_url
-        return _config.mail_sender_url()
-
-    def _mail_sender_token() -> str:
-        if mail_sender_token is not None:
-            return mail_sender_token
-        return _config.mail_sender_token()
-
-    def _mail_from_header_value() -> str:
-        if mail_from_value is not None:
-            return mail_from_header(mail_from_value)
-        return mail_from_header()
+    def _smtp_host() -> str:
+        if smtp_host_value is not None:
+            return smtp_host_value
+        return _config.smtp_host()
 
     def _mail_from_addr() -> str:
         """The bare From ADDRESS for the mail_db.emails.from_addr column
-        (the display-name header goes to the worker, not the column)."""
+        (the mailer builds the display-name ``From:`` header itself)."""
         if mail_from_value is not None:
             return mail_from(mail_from_value)
         return mail_from()
@@ -319,8 +309,9 @@ def create_app(
 
     # -- Mail inbox (admin-mail-inbox, Cloudflare-native) ------------------
     # A Cloudflare Email Worker POSTs inbound mail for hello@pagepocket.app
-    # to /ingest; outbound mail is relayed through the Cloudflare
-    # send-worker. Every row lives in mail_db.emails (sibling ops scripts
+    # to /ingest; outbound mail is sent DIRECTLY via SMTP submission
+    # (Cloudflare Email Service, the same SMTP_* keys auth-service's mailer
+    # uses — see mailer.py). Every row lives in mail_db.emails (sibling ops
     # provision the schema + the pagepocket_admin grants). The ingest route
     # is the ONE /api/admin/* path that does NOT take X-Admin-Token — the
     # middleware authenticates it by MAIL_INGEST_TOKEN instead.
@@ -420,17 +411,19 @@ def create_app(
 
     @app.post("/api/admin/mail/send")
     def mail_send(body: MailSendBody):
-        """Send one outbound mail through the Cloudflare send-worker.
+        """Send one outbound mail as DIRECT SMTP submission.
 
-        503 when CF_MAIL_SENDER_URL is not configured (dev without a
-        deployed worker — never reachable in prod, where the compose
-        ``${:?}`` guard requires it). The worker call is synchronous with
-        a ~15s timeout: on 2xx the row is stored with status='sent' plus
-        the worker's message id as provider_message_id; on non-2xx,
-        timeout or connection error the row is stored with
-        status='failed' + error detail and the route answers 502
+        503 when SMTP_HOST is not configured (dev without SMTP — never
+        reachable in prod, where the compose ``${:?}`` guard requires
+        it). The send is synchronous with the mailer's 15s timeout: on
+        success the row is stored with status='sent' plus a random UUID
+        as provider_message_id (SMTP exposes no provider id); on
+        ``SMTPException``/timeout/connection error the row is stored
+        with status='failed' + error detail and the route answers 502
         ``{"detail": "send failed"}`` — the failed row is the audit
-        trail, the mail did NOT go out.
+        trail, the mail did NOT go out. The MIME message (text, or
+        multipart/alternative with html) is built and submitted by the
+        service-local mailer (mailer.py, the auth-service pattern).
         """
         to_addr = (body.to or "").strip()
         subject = (body.subject or "").strip()
@@ -443,30 +436,17 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid text body")
         if body.html is not None and len(body.html) > MAIL_BODY_MAX_CHARS:
             raise HTTPException(status_code=400, detail="invalid html body")
-        sender_url = _mail_sender_url()
-        if not sender_url:
+        if not _smtp_host():
             raise HTTPException(status_code=503, detail="mail sending not configured")
 
-        payload = {
-            "from": _mail_from_header_value(),
-            "to": to_addr,
-            "subject": subject,
-            "text": text_body,
-        }
-        if body.html is not None:
-            payload["html"] = body.html
-        headers = {}
-        sender_token = _mail_sender_token()
-        if sender_token:
-            headers[MAIL_SENDER_TOKEN_HEADER] = sender_token
-
         email_id = str(uuid.uuid4())
+        # SMTP exposes no provider id — a fresh UUID fills the UNIQUE
+        # provider_message_id column instead.
+        provider_message_id = str(uuid.uuid4())
         engine = _engine()
         try:
-            response = httpx.post(
-                sender_url, json=payload, headers=headers, timeout=MAIL_SEND_TIMEOUT_SECONDS
-            )
-        except httpx.HTTPError as exc:
+            mailer_mod.get_mailer().send(to_addr, subject, text_body, html=body.html)
+        except (smtplib.SMTPException, OSError) as exc:
             insert_outbound_email(
                 engine,
                 email_id=email_id,
@@ -476,37 +456,11 @@ def create_app(
                 text_body=text_body,
                 html_body=body.html,
                 status="failed",
-                error=f"send-worker unreachable: {exc}"[:MAIL_ERROR_DETAIL_MAX_CHARS],
+                error=f"{exc.__class__.__name__}: {exc}"[:MAIL_ERROR_DETAIL_MAX_CHARS],
                 provider_message_id=None,
             )
             raise HTTPException(status_code=502, detail="send failed")
 
-        if not 200 <= response.status_code < 300:
-            insert_outbound_email(
-                engine,
-                email_id=email_id,
-                from_addr=_mail_from_addr(),
-                to_addr=to_addr,
-                subject=subject,
-                text_body=text_body,
-                html_body=body.html,
-                status="failed",
-                error=(
-                    f"send-worker {response.status_code}: "
-                    f"{response.text[:MAIL_ERROR_DETAIL_MAX_CHARS]}"
-                ),
-                provider_message_id=None,
-            )
-            raise HTTPException(status_code=502, detail="send failed")
-
-        provider_message_id = None
-        try:
-            provider_message_id = (
-                str(response.json().get("id") or "")[:MAIL_PROVIDER_MESSAGE_ID_MAX_CHARS]
-                or None
-            )
-        except ValueError:
-            provider_message_id = None  # no JSON body — the mail still went out
         insert_outbound_email(
             engine,
             email_id=email_id,

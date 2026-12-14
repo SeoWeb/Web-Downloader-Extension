@@ -42,8 +42,9 @@ host nginx → loopback).
 - `GET /api/admin/users/{user_id}/pages` — the user's archived pages,
   `archived_at` DESC, with `count`. `404` for unknown ids.
 - Mail inbox (admin-mail-inbox, Cloudflare-native; a Cloudflare Email
-  Worker delivers inbound `hello@pagepocket.app` mail, replies relay
-  through a Cloudflare send-worker):
+  Worker delivers inbound `hello@pagepocket.app` mail, replies are sent
+  DIRECTLY via SMTP submission by the service's own `mailer.py` — the
+  auth-service mailer pattern, no relay worker):
   - `POST /api/admin/mail/ingest` — worker delivery. Body
     `{from, to, subject?, text?, html?, message_id?, attachments?}`.
     Validates address shape (400), truncates to the storage caps
@@ -68,17 +69,19 @@ host nginx → loopback).
     database's `UTC_TIMESTAMP()` — opening a mail IS reading it.
     `404` for unknown ids.
   - `POST /api/admin/mail/send` — body `{to, subject, text, html?}`;
-    validates shape/lengths (400). Relays synchronously (15 s timeout)
-    to `CF_MAIL_SENDER_URL` with `X-Mail-Sender-Token:
-    MAIL_SENDER_TOKEN` and `{from, to, subject, text, html?}` where
-    `from` is the full `From:` header (default
-    `PagePocket <hello@pagepocket.app>`). 2xx → row
-    `direction='out', status='sent'` + the worker's message id as
-    `provider_message_id`, answers `{"id", "status":"sent"}`. Any
-    failure (non-2xx / timeout / unreachable) → row `status='failed'`
-    with the error detail, answers `502 {"detail":"send failed"}`.
-    `503 "mail sending not configured"` when `CF_MAIL_SENDER_URL` is
-    unset (dev without a deployed worker).
+    validates shape/lengths (400). Sends DIRECTLY via SMTP submission
+    (synchronously, 15 s timeout) through `SMTP_HOST` (Cloudflare Email
+    Service) using the service-local `mailer.py`: the MIME message is a
+    single text part, or multipart/alternative when `html` is present,
+    with `From:` defaulting to `PagePocket <hello@pagepocket.app>`
+    (a `MAIL_FROM` value containing `<` is used verbatim). Success →
+    row `direction='out', status='sent'` + a fresh UUID as
+    `provider_message_id` (SMTP exposes no provider id), answers
+    `{"id", "status":"sent"}`. Any failure (SMTP error / timeout /
+    connection refused) → row `status='failed'` with the error detail,
+    answers `502 {"detail":"send failed"}`.
+    `503 "mail sending not configured"` when `SMTP_HOST` is unset (dev
+    without SMTP configured).
 - All datetimes serialize as UTC ISO-8601 with a `Z` suffix (DB values are
   naive UTC; drivers that hand back aware datetimes/strings are handled
   defensively).
@@ -91,12 +94,12 @@ host nginx → loopback).
 | `ADMIN_API_TOKEN` | `X-Admin-Token` shared secret; required (and must not be the dev default) when `ENVIRONMENT=production`; unset in dev = every admin route 401s (fail closed) |
 | `ENVIRONMENT` | `production` arms the fail-fast checks above |
 | `MAIL_INGEST_TOKEN` | `X-Mail-Ingest-Token` secret for the ingest route; required in prod (compose `${:?}` guard); unset in dev = ingest 401s (fail closed) |
-| `CF_MAIL_SENDER_URL` | Cloudflare send-worker URL; required in prod (compose guard); unset in dev = send route 503s |
-| `MAIL_SENDER_TOKEN` | `X-Mail-Sender-Token` secret presented TO the send-worker; required in prod (compose guard) |
+| `SMTP_HOST` | SMTP submission host for outbound replies (Cloudflare Email Service: `smtp.mx.cloudflare.net`); required in prod (compose guard); unset in dev = send route 503s. Shared with auth-service's mailer, as are `SMTP_PORT` (default 465 = implicit TLS), `SMTP_USER` (literal `api_token`), `SMTP_PASSWORD`, `SMTP_TIMEOUT_SECS` (default 15) and `SMTP_STARTTLS` (ignored on 465) — read by the service-local `mailer.py` |
 | `MAIL_FROM` | From value for outbound mail (default `hello@pagepocket.app`; a bare address is wrapped with the `PagePocket` display name, a value containing `<` is used verbatim); shared with auth-service's SMTP mailer |
 
-Prod compose additionally guards `DB_PASSWORD_ADMIN`, `ADMIN_API_TOKEN`
-and the three mail secrets with `${VAR:?}`, binds `127.0.0.1:8091`
+Prod compose additionally guards `DB_PASSWORD_ADMIN`, `ADMIN_API_TOKEN`,
+`MAIL_INGEST_TOKEN` and the SMTP credentials (`SMTP_HOST`,
+`SMTP_PASSWORD`) with `${VAR:?}`, binds `127.0.0.1:8091`
 (nginx's reach) and caps memory.
 
 ## Tests
@@ -109,4 +112,6 @@ PYTHONPATH=../../shared:../../shared/proto_generated python3 -m pytest tests/
 The suite runs the real SQL against in-memory SQLite with `ATTACH`ed
 `auth_db`/`archive_db`/`mail_db` schemas (the queries are portable SQL —
 the same statements MySQL executes), plus middleware/serialization edge
-cases; the send-worker HTTP call is the only mock.
+cases; the SMTP driver is the only mock (`mailer.set_mailer`, with the
+mailer module's own port/TLS semantics asserted against mocked
+`smtplib` in `test_mailer.py`).

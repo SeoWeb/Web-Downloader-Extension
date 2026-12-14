@@ -66,6 +66,11 @@ SCRATCH_ENV = {
     "DB_PASSWORD_SHARE": "ci-share-db-password",
     "DB_PASSWORD_ADMIN": "ci-admin-db-password",
     "ADMIN_API_TOKEN": "ci-admin-api-token",
+    # admin mail inbox (admin-mail-inbox): the prod overlay hard-requires
+    # the ingest token and the SMTP submission credentials (:? guards).
+    "MAIL_INGEST_TOKEN": "ci-mail-ingest-token",
+    "SMTP_HOST": "smtp.mx.cloudflare.net",
+    "SMTP_PASSWORD": "ci-smtp-password",
 }
 
 GRPC_SERVICES = {

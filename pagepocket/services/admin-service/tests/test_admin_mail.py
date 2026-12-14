@@ -2,9 +2,9 @@
 
 Same conventions as test_admin_service.py: the SQL runs for real against
 the in-memory SQLite engine (conftest ATTACHes mail_db and mirrors the
-emails table contract), HTTP via TestClient, and the outbound send-worker
-call is the only thing mocked (httpx.post, the way test_google_auth.py
-mocks the servicer's httpx calls).
+emails table contract), HTTP via TestClient, and the outbound SMTP
+driver is the only thing mocked (mailer.set_mailer — the way auth's
+test_mailer.py mocks smtplib at the module boundary).
 
 Key contracts under test:
 - ingest authenticates by X-Mail-Ingest-Token ALONE — the dashboard's
@@ -15,16 +15,18 @@ Key contracts under test:
   filter-matching unread count;
 - reading an inbound mail IS the read side effect (read_at stamped by
   UTC_TIMESTAMP());
-- sending relays through CF_MAIL_SENDER_URL and records the outcome
-  ('sent' / 'failed' + error) either way.
+- sending goes DIRECT to SMTP (no relay worker) and records the outcome
+  ('sent' with a UUID provider_message_id / 'failed' + error + 502)
+  either way.
 """
 
 import json
+import smtplib
 import unittest
 import unittest.mock
 import uuid
 
-import httpx
+import mailer as _mailer_mod
 import main as _main_mod
 import queries as _queries_mod
 from conftest import make_admin_engine, sql
@@ -32,8 +34,13 @@ from fastapi.testclient import TestClient
 
 _TOKEN = "test-admin-token"
 _INGEST_TOKEN = "test-ingest-token"
-_SENDER_TOKEN = "test-sender-token"
-_SENDER_URL = "https://send-worker.example.com/send"
+_SMTP_ENV = {
+    "SMTP_HOST": "smtp.mx.cloudflare.net",
+    "SMTP_PORT": "465",
+    "SMTP_USER": "api_token",
+    "SMTP_PASSWORD": "test-cf-token",
+    "MAIL_FROM": "hello@pagepocket.app",
+}
 
 _LIST_KEYS = {"id", "direction", "counterparty", "subject", "preview", "read_at", "created_at"}
 _FULL_KEYS = {
@@ -43,14 +50,13 @@ _FULL_KEYS = {
 
 
 def _make_client(engine, **kwargs):
-    """TestClient with the injected admin + ingest secrets; mail-sending
-    config comes from kwargs (send tests) or the defaults below."""
+    """TestClient with the injected admin + ingest secrets; the send
+    route's SMTP gate resolves from the environment unless
+    ``smtp_host_value`` is injected (send tests)."""
     params = {
         "engine": engine,
         "expected_token": _TOKEN,
         "ingest_token": _INGEST_TOKEN,
-        "mail_sender_url": _SENDER_URL,
-        "mail_sender_token": _SENDER_TOKEN,
     }
     params.update(kwargs)
     return TestClient(_main_mod.create_app(**params))
@@ -488,7 +494,7 @@ class TestMailDetail(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Send — validation, worker relay, outcome recording.
+# Send — validation, direct SMTP submission, outcome recording.
 # ---------------------------------------------------------------------------
 
 
@@ -502,33 +508,38 @@ class TestMailSend(unittest.TestCase):
             "subject": "Re: Question",
             "text": "Here is the answer.",
         }
+        # The SMTP driver is mocked process-wide (the route resolves it
+        # via mailer.get_mailer at request time); each configured test
+        # also patches the SMTP env the 503 gate reads.
+        self.driver = unittest.mock.Mock(spec=_mailer_mod.Mailer)
+        _mailer_mod.set_mailer(self.driver)
+        self.addCleanup(_mailer_mod.set_mailer, None)
 
-    def _mock_response(self, status_code=200, payload=None, text="{}"):
-        response = unittest.mock.Mock()
-        response.status_code = status_code
-        response.text = text
-        if payload is None:
-            response.json.side_effect = ValueError("no json")
-        else:
-            response.json.return_value = payload
-        return response
+    def _post(self, body=None, smtp_env=None):
+        env = dict(smtp_env if smtp_env is not None else _SMTP_ENV)
+        with unittest.mock.patch.dict(_main_mod.os.environ, env):
+            return self.client.post(
+                "/api/admin/mail/send", headers=self.headers, json=body or self.body
+            )
 
-    def test_unset_sender_url_is_503_and_writes_nothing(self):
-        client = _make_client(self.engine, mail_sender_url="")
-        resp = client.post("/api/admin/mail/send", headers=self.headers, json=self.body)
+    def test_unset_smtp_host_is_503_and_writes_nothing(self):
+        client = _make_client(self.engine, smtp_host_value="")
+        with unittest.mock.patch.dict(_main_mod.os.environ, {}):
+            resp = client.post("/api/admin/mail/send", headers=self.headers, json=self.body)
         self.assertEqual(resp.status_code, 503)
         self.assertEqual(resp.json(), {"detail": "mail sending not configured"})
+        self.driver.send.assert_not_called()
         self.assertEqual(_rows(self.engine), [])
 
-    def test_unset_sender_url_resolved_from_env_is_503(self):
-        """Production resolution path: create_app without an injected URL
-        reads CF_MAIL_SENDER_URL from the environment."""
-        with unittest.mock.patch.dict(_main_mod.os.environ, {"CF_MAIL_SENDER_URL": ""}):
-            client = _make_client(self.engine, mail_sender_url=None, mail_sender_token=None)
-            resp = client.post(
-                "/api/admin/mail/send", headers=self.headers, json=self.body
-            )
+    def test_unset_smtp_host_resolved_from_env_is_503(self):
+        """Production resolution path: create_app without an injected host
+        reads SMTP_HOST from the environment."""
+        client = _make_client(self.engine)
+        with unittest.mock.patch.dict(_main_mod.os.environ, {"SMTP_HOST": ""}):
+            resp = client.post("/api/admin/mail/send", headers=self.headers, json=self.body)
         self.assertEqual(resp.status_code, 503)
+        self.driver.send.assert_not_called()
+        self.assertEqual(_rows(self.engine), [])
 
     def test_validation_errors_are_400(self):
         cases = [
@@ -542,116 +553,87 @@ class TestMailSend(unittest.TestCase):
             {"subject": "s", "text": "t"},
         ]
         for bad in cases:
-            resp = self.client.post("/api/admin/mail/send", headers=self.headers, json=bad)
+            resp = self._post(bad)
             self.assertEqual(resp.status_code, 400, bad)
+        self.driver.send.assert_not_called()
         self.assertEqual(_rows(self.engine), [])
 
-    def test_success_posts_contract_payload_and_stores_sent_row(self):
-        with unittest.mock.patch.object(
-            _main_mod.httpx, "post", return_value=self._mock_response(200, {"id": "cf-msg-1"})
-        ) as post:
-            resp = self.client.post(
-                "/api/admin/mail/send", headers=self.headers, json=self.body
-            )
+    def test_success_submits_smtp_and_stores_sent_row(self):
+        resp = self._post()
         self.assertEqual(resp.status_code, 200)
-        post.assert_called_once()
-        args, kwargs = post.call_args
-        self.assertEqual(args[0], _SENDER_URL)
-        self.assertEqual(
-            kwargs["json"],
-            {
-                "from": "PagePocket <hello@pagepocket.app>",  # display-name header
-                "to": "writer@example.com",
-                "subject": "Re: Question",
-                "text": "Here is the answer.",
-            },
+        # The mailer received the validated contract fields (html absent).
+        self.driver.send.assert_called_once_with(
+            "writer@example.com", "Re: Question", "Here is the answer.", html=None
         )
-        self.assertEqual(kwargs["timeout"], 15.0)
-        self.assertEqual(kwargs["headers"]["X-Mail-Sender-Token"], _SENDER_TOKEN)
         body = resp.json()
         self.assertEqual(body["status"], "sent")
         row = _rows(self.engine)[0]
         self.assertEqual(row["id"], body["id"])  # response id is the ROW id
         self.assertEqual(row["direction"], "out")
         self.assertEqual(row["status"], "sent")
-        self.assertEqual(row["provider_message_id"], "cf-msg-1")
+        # SMTP exposes no provider id — a fresh UUID stands in (and is not
+        # the row id).
+        parsed = uuid.UUID(row["provider_message_id"])
+        self.assertEqual(row["provider_message_id"], str(parsed))
+        self.assertNotEqual(row["provider_message_id"], row["id"])
         self.assertEqual(row["from_addr"], "hello@pagepocket.app")  # bare address
         self.assertEqual(row["to_addr"], "writer@example.com")
         self.assertIsNone(row["error"])
         self.assertIsNone(row["read_at"])
 
-    def test_html_is_forwarded_when_present(self):
+    def test_html_is_forwarded_to_the_mailer(self):
         body = dict(self.body, html="<p>Here is the answer.</p>")
-        with unittest.mock.patch.object(
-            _main_mod.httpx, "post", return_value=self._mock_response(200, {"id": "cf-2"})
-        ) as post:
-            self.client.post("/api/admin/mail/send", headers=self.headers, json=body)
-        self.assertEqual(post.call_args.kwargs["json"]["html"], "<p>Here is the answer.</p>")
+        resp = self._post(body)
+        self.assertEqual(resp.status_code, 200)
+        self.driver.send.assert_called_once_with(
+            "writer@example.com", "Re: Question", "Here is the answer.",
+            html="<p>Here is the answer.</p>",
+        )
+        self.assertEqual(_rows(self.engine)[0]["html_body"], "<p>Here is the answer.</p>")
 
-    def test_mail_from_env_overrides_the_full_header_verbatim(self):
+    def test_injected_mail_from_value_feeds_the_from_addr_column(self):
         client = _make_client(
             self.engine, mail_from_value="Support Desk <desk@pagepocket.app>"
         )
-        with unittest.mock.patch.object(
-            _main_mod.httpx, "post", return_value=self._mock_response(200, {"id": "cf-3"})
-        ) as post:
+        with unittest.mock.patch.dict(_main_mod.os.environ, _SMTP_ENV):
             resp = client.post("/api/admin/mail/send", headers=self.headers, json=self.body)
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(
-            post.call_args.kwargs["json"]["from"], "Support Desk <desk@pagepocket.app>"
-        )
-        row = _rows(self.engine)[0]
-        self.assertEqual(row["from_addr"], "Support Desk <desk@pagepocket.app>")
+        # The display-name header itself is the mailer's business (built by
+        # SmtpMailer._from_header, asserted in test_mailer.py); the DB row
+        # carries the configured From value verbatim.
+        self.assertEqual(_rows(self.engine)[0]["from_addr"], "Support Desk <desk@pagepocket.app>")
 
-    def test_worker_500_records_failed_row_and_answers_502(self):
-        with unittest.mock.patch.object(
-            _main_mod.httpx, "post", return_value=self._mock_response(500, {}, text="boom")
-        ):
-            resp = self.client.post(
-                "/api/admin/mail/send", headers=self.headers, json=self.body
-            )
+    def test_smtp_failure_records_failed_row_and_answers_502(self):
+        self.driver.send.side_effect = smtplib.SMTPRecipientsRefused(
+            {"writer@example.com": (450, "4.2.1 mailbox unavailable")}
+        )
+        resp = self._post()
         self.assertEqual(resp.status_code, 502)
         self.assertEqual(resp.json(), {"detail": "send failed"})
         row = _rows(self.engine)[0]
+        self.assertEqual(row["direction"], "out")
         self.assertEqual(row["status"], "failed")
-        self.assertIn("send-worker 500", row["error"])
-        self.assertIn("boom", row["error"])
+        self.assertIn("SMTPRecipientsRefused", row["error"])
+        self.assertIn("mailbox unavailable", row["error"])
         self.assertIsNone(row["provider_message_id"])
 
-    def test_worker_timeout_records_failed_row_and_answers_502(self):
-        with unittest.mock.patch.object(
-            _main_mod.httpx, "post", side_effect=httpx.ConnectError("connection refused")
-        ):
-            resp = self.client.post(
-                "/api/admin/mail/send", headers=self.headers, json=self.body
-            )
+    def test_smtp_timeout_records_failed_row_and_answers_502(self):
+        self.driver.send.side_effect = TimeoutError("timed out")
+        resp = self._post()
         self.assertEqual(resp.status_code, 502)
         row = _rows(self.engine)[0]
         self.assertEqual(row["status"], "failed")
-        self.assertIn("send-worker unreachable", row["error"])
-        self.assertIn("connection refused", row["error"])
-
-    def test_worker_2xx_without_json_body_still_counts_as_sent(self):
-        with unittest.mock.patch.object(
-            _main_mod.httpx, "post", return_value=self._mock_response(204)
-        ):
-            resp = self.client.post(
-                "/api/admin/mail/send", headers=self.headers, json=self.body
-            )
-        self.assertEqual(resp.status_code, 200)
-        row = _rows(self.engine)[0]
-        self.assertEqual(row["status"], "sent")
+        self.assertIn("TimeoutError: timed out", row["error"])
         self.assertIsNone(row["provider_message_id"])
 
-    def test_send_requires_admin_token_and_never_calls_the_worker(self):
-        with unittest.mock.patch.object(_main_mod.httpx, "post") as post:
-            resp = self.client.post("/api/admin/mail/send", json=self.body)
-            ingest = self.client.post(
-                "/api/admin/mail/send", headers={"X-Mail-Ingest-Token": _INGEST_TOKEN}, json=self.body
-            )
+    def test_send_requires_admin_token_and_never_sends(self):
+        resp = self.client.post("/api/admin/mail/send", json=self.body)
+        ingest = self.client.post(
+            "/api/admin/mail/send", headers={"X-Mail-Ingest-Token": _INGEST_TOKEN}, json=self.body
+        )
         self.assertEqual(resp.status_code, 401)
         self.assertEqual(ingest.status_code, 401)  # ingest token opens ONLY ingest
-        post.assert_not_called()
+        self.driver.send.assert_not_called()
         self.assertEqual(_rows(self.engine), [])
 
 

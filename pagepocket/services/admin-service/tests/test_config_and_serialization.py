@@ -156,7 +156,10 @@ class TestMigrationUrlBase(unittest.TestCase):
 
 class TestMailConfigGetters(unittest.TestCase):
     """Mail inbox getters (admin-mail-inbox): same strip/empty-means-off
-    conventions as admin_api_token, plus MAIL_FROM's display-name wrapping."""
+    conventions as admin_api_token. The SMTP driver keys beyond SMTP_HOST
+    (port/user/password/timeout/starttls) are read by the service-local
+    mailer module straight from the environment (asserted in
+    test_mailer.py)."""
 
     def test_ingest_token_unset_is_empty(self):
         with unittest.mock.patch.dict(os.environ, {config.MAIL_INGEST_TOKEN: ""}):
@@ -167,14 +170,10 @@ class TestMailConfigGetters(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {config.MAIL_INGEST_TOKEN: " env "}):
             self.assertEqual(config.mail_ingest_token(" raw "), "raw")
 
-    def test_sender_url_unset_is_empty_and_stripped(self):
-        with unittest.mock.patch.dict(os.environ, {config.CF_MAIL_SENDER_URL: ""}):
-            self.assertEqual(config.mail_sender_url(), "")
-        self.assertEqual(config.mail_sender_url(" https://worker.example.com/ "), "https://worker.example.com/")
-
-    def test_sender_token_unset_is_empty(self):
-        with unittest.mock.patch.dict(os.environ, {config.MAIL_SENDER_TOKEN: ""}):
-            self.assertEqual(config.mail_sender_token(), "")
+    def test_smtp_host_unset_is_empty_and_stripped(self):
+        with unittest.mock.patch.dict(os.environ, {config.SMTP_HOST: ""}):
+            self.assertEqual(config.smtp_host(), "")
+        self.assertEqual(config.smtp_host(" smtp.example.test "), "smtp.example.test")
 
     def test_mail_from_unset_falls_back_to_inbox_address(self):
         with unittest.mock.patch.dict(os.environ, {config.MAIL_FROM: ""}):
@@ -185,16 +184,6 @@ class TestMailConfigGetters(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {config.MAIL_FROM: " desk@pagepocket.app "}):
             self.assertEqual(config.mail_from(), "desk@pagepocket.app")
         self.assertEqual(config.mail_from("raw@example.com"), "raw@example.com")
-
-    def test_mail_from_header_wraps_bare_address_with_display_name(self):
-        self.assertEqual(
-            config.mail_from_header("hello@pagepocket.app"),
-            "PagePocket <hello@pagepocket.app>",
-        )
-
-    def test_mail_from_header_uses_full_header_verbatim(self):
-        value = "Support Desk <desk@pagepocket.app>"
-        self.assertEqual(config.mail_from_header(value), value)
 
 
 class TestUtcIso(unittest.TestCase):
