@@ -50,6 +50,11 @@ class User(Base):
     token_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
+    # pro-gift-links: when the granted Pro window ends (UTC); NULL while the
+    # plan was never granted via a gift link (legacy/indefinite 'pro' rows
+    # keep NULL). The lazy fallback to 'free' (see servicer._downgrade_
+    # expired_pro) clears both fields when the window has passed.
+    plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class RefreshToken(Base):
@@ -77,6 +82,32 @@ class MigrationToken(Base):
     """
 
     __tablename__ = "migration_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # NULL = unclaimed; set by the atomic claim UPDATE on first redemption.
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now)
+
+
+class ProGrantToken(Base):
+    """One-time free-Pro-month gift links (pro-gift-links).
+
+    Admin-generated per user (ONE active link at a time — issuance enforces
+    that; this table only stores them): redeeming the raw token activates
+    30 days of Pro instantly, no sign-in required — the raw token IS the
+    credential. Only the SHA-256 hash is stored (the raw token lives in the
+    admin-issued link) — same secret-hygiene as RefreshToken/MigrationToken.
+    Redemption is a conditional UPDATE (used_at IS NULL + unexpired),
+    mirroring the Refresh/Migration single-use claim, so two concurrent
+    presentations cannot both win. When the granted window ends the user
+    falls back to 'free' lazily (servicer._downgrade_expired_pro) — no
+    cron/sweeper.
+    """
+
+    __tablename__ = "pro_grant_tokens"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)

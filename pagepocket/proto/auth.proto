@@ -21,6 +21,12 @@ service AuthService {
   // TTL); ResetPassword consumes it and rotates the password.
   rpc ForgotPassword(ForgotPasswordRequest) returns (ForgotPasswordResponse);
   rpc ResetPassword(ResetPasswordRequest) returns (ResetPasswordResponse);
+  // Free-Pro-month gift links (pro-gift-links): redeem the raw token from an
+  // admin-issued link and activate 30 days of Pro for the link's user.
+  // UNAUTHENTICATED — the raw token IS the credential (256-bit random,
+  // stored only as SHA-256 in auth_db.pro_grant_tokens, single-use,
+  // user-bound, expires 30 days after issue).
+  rpc RedeemProGrant(RedeemProGrantRequest) returns (RedeemProGrantResponse);
 }
 
 message RegisterRequest {
@@ -124,4 +130,21 @@ message VerifyResponse {
   string user_id = 2;
   string email = 3;
   string plan = 4;
+}
+
+message RedeemProGrantRequest {
+  // The raw token from the gift link ({PRO_URL_BASE}/pro?token=...).
+  string token = 1;
+}
+
+// Every dead-token mode (unknown / expired / already consumed / user gone)
+// fails UNAUTHENTICATED with ONE constant detail — never distinguishes them
+// (replay probing learns nothing).
+message RedeemProGrantResponse {
+  string user_id = 1;
+  // For the success page greeting (the redemption page has no session).
+  string user_email = 2;
+  string plan = 3;
+  // RFC3339 UTC instant the granted Pro window ends (redemption + 30 days).
+  string plan_expires_at = 4;
 }

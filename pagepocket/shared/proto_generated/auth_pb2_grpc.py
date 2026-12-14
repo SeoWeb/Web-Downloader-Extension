@@ -85,6 +85,11 @@ class AuthServiceStub:
                 request_serializer=auth__pb2.ResetPasswordRequest.SerializeToString,
                 response_deserializer=auth__pb2.ResetPasswordResponse.FromString,
                 _registered_method=True)
+        self.RedeemProGrant = channel.unary_unary(
+                '/auth.AuthService/RedeemProGrant',
+                request_serializer=auth__pb2.RedeemProGrantRequest.SerializeToString,
+                response_deserializer=auth__pb2.RedeemProGrantResponse.FromString,
+                _registered_method=True)
 
 
 class AuthServiceServicer:
@@ -156,6 +161,17 @@ class AuthServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def RedeemProGrant(self, request, context):
+        """Free-Pro-month gift links (pro-gift-links): redeem the raw token from an
+        admin-issued link and activate 30 days of Pro for the link's user.
+        UNAUTHENTICATED — the raw token IS the credential (256-bit random,
+        stored only as SHA-256 in auth_db.pro_grant_tokens, single-use,
+        user-bound, expires 30 days after issue).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_AuthServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -208,6 +224,11 @@ def add_AuthServiceServicer_to_server(servicer, server):
                     servicer.ResetPassword,
                     request_deserializer=auth__pb2.ResetPasswordRequest.FromString,
                     response_serializer=auth__pb2.ResetPasswordResponse.SerializeToString,
+            ),
+            'RedeemProGrant': grpc.unary_unary_rpc_method_handler(
+                    servicer.RedeemProGrant,
+                    request_deserializer=auth__pb2.RedeemProGrantRequest.FromString,
+                    response_serializer=auth__pb2.RedeemProGrantResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -480,6 +501,33 @@ class AuthService:
             '/auth.AuthService/ResetPassword',
             auth__pb2.ResetPasswordRequest.SerializeToString,
             auth__pb2.ResetPasswordResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RedeemProGrant(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/auth.AuthService/RedeemProGrant',
+            auth__pb2.RedeemProGrantRequest.SerializeToString,
+            auth__pb2.RedeemProGrantResponse.FromString,
             options,
             channel_credentials,
             insecure,

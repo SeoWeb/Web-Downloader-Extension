@@ -8,7 +8,7 @@ import secrets
 import sys
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import grpc
 import httpx
@@ -30,7 +30,7 @@ from config import app_base_url, google_credentials, password_auth_disabled
 from db import db_session, get_engine
 from jwt_utils import issue_access_token, issue_refresh_token, verify_access_token
 from mailer import email_fingerprint, mask_email, send_best_effort
-from models import MigrationToken, RefreshToken, User, _now
+from models import MigrationToken, ProGrantToken, RefreshToken, User, _now
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,14 @@ _MIGRATION_DEAD_DETAIL = "migration link is invalid or expired"
 _MIGRATION_SUB_CONFLICT_DETAIL = "account is already linked to a different Google account"
 _MIGRATION_SUB_TAKEN_DETAIL = "google account is already linked to another account"
 _MIGRATION_EMAIL_TAKEN_DETAIL = "that email is already in use"
+
+# Free-Pro-month gift links (pro-gift-links): ONE failure detail for EVERY
+# dead-token mode (unknown / expired / already consumed / user gone), same
+# discipline as _MIGRATION_DEAD_DETAIL — tokens are 256-bit random, so there
+# is no enumeration surface and replay probing learns nothing.
+_PRO_GRANT_DEAD_DETAIL = "pro grant link is invalid or expired"
+# How long a redeemed gift keeps the user on Pro.
+_PRO_GRANT_DAYS = 30
 
 # --- Google sign-in (easier-auth D4/D5) -------------------------------------
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -257,6 +265,32 @@ def _queue_reset_email(email: str, token: str) -> threading.Thread:
     return thread
 
 
+# --- Free-Pro-month gift links (pro-gift-links) ------------------------------
+
+def _downgrade_expired_pro(user) -> None:
+    """Lazy fallback when a granted Pro window has ended — ONE helper for
+    every plan-consuming path.
+
+    When `user.plan` is 'pro' AND `plan_expires_at` is in the past, persist
+    the fallback (plan='free', plan_expires_at=NULL — mutated on the
+    session-attached instance; the caller's db_session commits on exit) and
+    leave `user` carrying 'free', so no token-issuing or Verify path needs
+    its own expiry logic. Unexpired windows and never-granted rows
+    (plan_expires_at NULL — legacy/indefinite 'pro') are untouched, and a
+    non-'pro' plan is never modified. Naive/aware DATETIME values are
+    normalized before comparing (MySQL DATETIME round-trips naive).
+    """
+    expires_at = user.plan_expires_at
+    if user.plan != "pro" or expires_at is None:
+        return
+    if expires_at.tzinfo is not None:
+        expires_at = expires_at.replace(tzinfo=None)
+    if expires_at > datetime.now(UTC).replace(tzinfo=None):
+        return
+    user.plan = "free"
+    user.plan_expires_at = None
+
+
 class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
     def __init__(self):
         self.engine = get_engine()
@@ -283,6 +317,11 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         issuance path shared with Register/Login/Refresh (jwt_utils access
         JWT + persisted rotating refresh token), factored so GoogleAuth
         cannot drift from it and the existing RPCs stay untouched."""
+        # pro-gift-links: a gift window that ended since the last issue time
+        # falls back to free HERE — every token-issuing RPC (Login,
+        # GoogleAuth, Refresh, ChangePassword) funnels through this method,
+        # so a stale 'pro' can never be minted into a fresh token pair.
+        _downgrade_expired_pro(user)
         access_token, expires_at = issue_access_token(
             user.id, user.email, user.plan, user.token_version or 1
         )
@@ -871,6 +910,10 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     select(User).where(User.id == payload["sub"])
                 ).scalar_one_or_none()
                 if user is not None:
+                    # pro-gift-links: an expired gift window falls back to
+                    # free before the plan is served (lazy — persisted here,
+                    # no sweeper; see _downgrade_expired_pro).
+                    _downgrade_expired_pro(user)
                     plan = user.plan
                     # A token stamped with an older token_version was revoked
                     # (logout / password change / takeover). Version-less
@@ -1129,6 +1172,84 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
             self._bump_token_version(session, user)
         logger.info("audit event=password_reset_completed user_id=%s", user_id)
         return auth_pb2.ResetPasswordResponse(success=True)
+
+    # -- Free-Pro-month gift links (pro-gift-links) --------------------------
+    #    UNAUTHENTICATED by design: the raw token IS the credential (256-bit
+    #    random, stored SHA-256-hashed, single-use, user-bound, expires 30
+    #    days after issue). Redemption activates Pro instantly — no sign-in,
+    #    no token pair issued here (the user's next Login/Refresh/Verify
+    #    picks the plan up; Verify re-reads it live already).
+
+    def RedeemProGrant(self, request, context):
+        """Consume a gift link and activate 30 days of Pro for its user.
+
+        The claim is the same atomic conditional UPDATE as Refresh /
+        migration-link redemption: only an unclaimed, unexpired row updates
+        (rowcount 1), so two concurrent presentations of the same link
+        cannot both win. Every dead-token mode (unknown / expired / already
+        consumed / user gone — the link rolled back unconsumed in each)
+        answers the ONE constant UNAUTHENTICATED detail. Success stamps
+        plan='pro', plan_expires_at=now+30d and returns the user identity
+        for the success page.
+        """
+        token_hash = hashlib.sha256(request.token.encode()).hexdigest()
+
+        with db_session(self.engine) as session:
+            # 1. Atomic single-use claim: only an unclaimed, unexpired row
+            # updates (rowcount 1); every dead-token mode shares one detail.
+            claimed = session.execute(
+                update(ProGrantToken)
+                .where(ProGrantToken.token_hash == token_hash)
+                .where(ProGrantToken.used_at.is_(None))
+                .where(ProGrantToken.expires_at > _now())
+                .values(used_at=_now())
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if claimed != 1:
+                session.rollback()
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details(_PRO_GRANT_DEAD_DETAIL)
+                return auth_pb2.RedeemProGrantResponse()
+
+            # 2. The link's user. Gone (deleted while the link was
+            # outstanding): same dead-token detail — and the rollback means
+            # the link stayed unconsumed.
+            token_user_id = session.execute(
+                select(ProGrantToken.user_id).where(ProGrantToken.token_hash == token_hash)
+            ).scalar_one_or_none()
+            user = (
+                session.execute(select(User).where(User.id == token_user_id)).scalar_one_or_none()
+                if token_user_id is not None
+                else None
+            )
+            if user is None:
+                session.rollback()
+                context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+                context.set_details(_PRO_GRANT_DEAD_DETAIL)
+                return auth_pb2.RedeemProGrantResponse()
+
+            # 3. Activate the window: redemption time + 30 days (UTC). The
+            # open session commits on exit; the plan change reaches existing
+            # sessions through Verify's live re-read / the next token issue.
+            user.plan = "pro"
+            user.plan_expires_at = _now() + timedelta(days=_PRO_GRANT_DAYS)
+            # Read the response fields INSIDE the session: the commit on
+            # exit expires every loaded instance (see _redeem_migration_token
+            # for the same pattern).
+            user_id, user_email, plan_expires_at = user.id, user.email, user.plan_expires_at
+
+        logger.info(
+            "audit event=pro_grant_redeemed user_id=%s email=%s email_fp=%s",
+            user_id,
+            mask_email(user_email),
+            email_fingerprint(user_email),
+        )
+        return auth_pb2.RedeemProGrantResponse(
+            user_id=user_id,
+            user_email=user_email,
+            plan="pro",
+            plan_expires_at=plan_expires_at.isoformat(),
+        )
 
     def GetTokenVersion(self, request, context):
         with db_session(self.engine) as session:
