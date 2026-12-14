@@ -1,10 +1,11 @@
 # wrangler.toml — pagepocket-mail-worker (runbook §19, deploy steps in the
-# README.md next to this file).
+# README.md next to this file). The worker is INBOUND-only (Email Routing
+# ingest); outbound mail is sent by the backend (admin-service) via
+# Cloudflare Email Service SMTP — no send binding here.
 #
-# Secrets are NEVER set here — they are host-side values shared with
+# The one secret is NEVER set here — it is a host-side value shared with
 # pagepocket/.env and installed with `wrangler secret put`:
 #   npx wrangler secret put INGEST_TOKEN   # == MAIL_INGEST_TOKEN in pagepocket/.env
-#   npx wrangler secret put SENDER_TOKEN   # == MAIL_SENDER_TOKEN in pagepocket/.env
 
 name = "pagepocket-mail-worker"
 main = "worker.js"
@@ -16,16 +17,3 @@ compatibility_date = "2026-11-01"
 INGEST_URL = "https://admin.pagepocket.app/api/admin/mail/ingest"
 # the routed inbound address (Email Routing rule: hello → this worker):
 MAIL_TO = "hello@pagepocket.app"
-# outbound From address — pagepocket.app must be onboarded to Email Sending
-# (README step 2); the worker always sends as this address:
-MAIL_FROM = "hello@pagepocket.app"
-
-# Native Email Service send binding (https://developers.cloudflare.com/
-# email-service/api/send-emails/workers-api/): the worker calls
-# env.EMAIL.send({...}) — the binding NAME must stay "EMAIL".
-[[send_email]]
-name = "EMAIL"
-# OPTIONAL hardening (https://developers.cloudflare.com/email-service/
-# configuration/send-bindings/): pin the sender the binding may use.
-# Enable AFTER MAIL_FROM is final:
-# allowed_sender_addresses = [ "hello@pagepocket.app" ]

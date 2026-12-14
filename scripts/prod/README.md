@@ -1180,7 +1180,7 @@ the repo and on the host together.
 | `roll-redis-password.sh`               | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `setup-admin-page.sh`                  | provision the admin dashboard vhost inputs (§18): generate-if-missing `ADMIN_API_TOKEN` + `DB_PASSWORD_ADMIN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated), stage the nginx token conf as a 0600 file, print the exact sudo bundle (rsync UI → `/var/www/admin.pagepocket.app/`, token conf install, INTERACTIVE htpasswd, port-80 edit, §15b cert expand, 443 site, reload, Cloudflare DNS). Runs as siim, never calls sudo (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `create-admin-db-user.sh`              | one-time admin DB user (§18/§18a): `pagepocket_admin`@`%` with SELECT ONLY on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas` plus SELECT,INSERT,UPDATE on `auth_db.migration_tokens` (REVOKE-first convergence), evidence via SHOW GRANTS + a live probe (SELECT-ok ×5, migration_tokens INSERT/UPDATE-ok rolled back, users UPDATE-denied); no container restarts (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `setup-mail-inbox.sh`                  | provision the admin mail inbox env keys (§19): generate-if-missing `MAIL_INGEST_TOKEN` + `MAIL_SENDER_TOKEN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated; values never printed, only masked lengths), print the post-steps checklist (create-mail-db.sh → Cloudflare worker deploy per `cloudflare/email-worker/README.md` → operator-set `CF_MAIL_SENDER_URL`/`MAIL_FROM` + admin-service restart → sudo vhost edit for the ingest location → probes). Runs as siim, never calls sudo (dry-run by default)
+| `setup-mail-inbox.sh`                  | provision the admin mail inbox env keys (§19): generate-if-missing `MAIL_INGEST_TOKEN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated; values never printed, only masked lengths), WARN loudly if the owner-provided `SMTP_PASSWORD` is missing (never generated; outbound is backend → Cloudflare Email Service SMTP — no relay keys), print the post-steps checklist (create-mail-db.sh → Cloudflare worker deploy per `cloudflare/email-worker/README.md` → operator-ensure `SMTP_*`/`MAIL_FROM` + admin-service restart → sudo vhost edit for the ingest location → probes). Runs as siim, never calls sudo (dry-run by default)
 | `create-mail-db.sh`                    | one-time mail inbox schema (§19): `mail_db` (utf8mb4, init.sql-style) + `mail_db.emails` (§19 schema, `provider_message_id` UNIQUE dedupe key) + `pagepocket_admin` grant convergence — SELECT,INSERT,UPDATE on `mail_db.*` plus the re-granted §18/§18a tables (REVOKE ALL first; NO DELETE/DDL), evidence via SHOW GRANTS + rolled-back INSERT/UPDATE/SELECT probe (zero residue) + DELETE-denied probe; no container restarts (dry-run by default)
 | `archive-maintenance/loop.py`          | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
@@ -2192,13 +2192,17 @@ Status: **repo artifacts landed; ROLLOUT PENDING (operator + Cloudflare
 dashboard steps)** — same shape as §18. A real admin mailbox lives at
 `hello@pagepocket.app`: inbound mail lands in `mail_db.emails` and shows in
 the admin dashboard (unread badge); the dashboard can reply, and outbound
-mail is sent from `hello@pagepocket.app` via Cloudflare's Email Service.
-No mail server on the Contabo host — everything Cloudflare-native.
+mail is sent from `hello@pagepocket.app` by the backend (admin-service)
+directly via Cloudflare Email Service SMTP (`smtp.mx.cloudflare.net`, the
+`SMTP_*` keys in `pagepocket/.env` — §2 table). The Cloudflare worker is
+INBOUND-only; no mail server on the Contabo host — everything
+Cloudflare-native.
 
 Artifacts:
 
-- `scripts/prod/cloudflare/email-worker/` — `worker.js` (inbound + outbound
-  handlers), `wrangler.toml`, `README.md` (**THE Cloudflare-side runbook,
+- `scripts/prod/cloudflare/email-worker/` — `worker.js` (inbound-only:
+  `email()` ingest handler + a `/healthz` probe route; NO send relay),
+  `wrangler.toml`, `README.md` (**THE Cloudflare-side runbook,
   written against the live docs 2026-12** — onboarding, deploy, routing
   rule, SPF/DKIM/DMARC, tests, rollback; read it before any Cloudflare step)
 - `scripts/prod/create-mail-db.sh` — `mail_db` schema (utf8mb4, same as
@@ -2206,9 +2210,10 @@ Artifacts:
   `mail_db.*` + re-granted §18/§18a set; REVOKE-first, probes, dry-run
   default)
 - `scripts/prod/setup-mail-inbox.sh` — generates-if-missing
-  `MAIL_INGEST_TOKEN` + `MAIL_SENDER_TOKEN` into `pagepocket/.env` (0600,
-  `.bak-<ts>`, reuse-on-rerun, never rotated; values never printed) and
-  prints the post-steps checklist
+  `MAIL_INGEST_TOKEN` into `pagepocket/.env` (0600, `.bak-<ts>`,
+  reuse-on-rerun, never rotated; values never printed) and WARNS loudly if
+  the owner-provided `SMTP_PASSWORD` is missing (never generated — see the
+  outbound note below); prints the post-steps checklist
 - `scripts/prod/nginx/site-admin-example.conf` — the exact-match ingest
   location (basic auth OFF for that one path)
 
@@ -2226,10 +2231,13 @@ inbound:   user → hello@pagepocket.app → Cloudflare Email Routing (MX)
              → dashboard unread badge
 
 outbound:  dashboard reply → admin-service
-             → POST $CF_MAIL_SENDER_URL/send (X-Mail-Sender-Token ==
-               MAIL_SENDER_TOKEN) → worker fetch() handler
-             → env.EMAIL.send({...}) [send_email binding, Email Service]
+             → SMTP direct: smtp.mx.cloudflare.net:465 (implicit TLS)
+               (SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASSWORD in
+               pagepocket/.env — same mailer as auth-service, §2)
              → "PagePocket <hello@pagepocket.app>" → recipient
+
+           (the worker carries NO outbound path: no send binding, no
+           relay route, no sender secret)
 ```
 
 ### Env keys (`pagepocket/.env`, 0600 — never committed)
@@ -2237,33 +2245,46 @@ outbound:  dashboard reply → admin-service
 | Key | Set by | Notes |
 | --- | --- | --- |
 | `MAIL_INGEST_TOKEN` | `setup-mail-inbox.sh` (reuse-on-rerun) | == worker secret `INGEST_TOKEN`; the only auth on the ingest endpoint |
-| `MAIL_SENDER_TOKEN` | `setup-mail-inbox.sh` (reuse-on-rerun) | == worker secret `SENDER_TOKEN`; relay auth for `/send` |
-| `CF_MAIL_SENDER_URL` | **operator** after the worker deploy | worker URL (e.g. `https://pagepocket-mail-worker.<account>.workers.dev`); **admin-service reads it at startup → restart needed when set/changed**: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d admin-service` |
-| `MAIL_FROM` | **operator** (optional) | outbound From address, default `hello@pagepocket.app` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` | **operator** | outbound SMTP endpoint — Cloudflare reference: `smtp.mx.cloudflare.net`, `465`, user literally `api_token` (§2 table) |
+| `SMTP_PASSWORD` | **owner-provided** (never generated by scripts) | Cloudflare API token with "Email Sending: Edit"; `setup-mail-inbox.sh` WARNS loudly when it is missing |
+| `MAIL_FROM` | **operator** | outbound From address, `hello@pagepocket.app` |
 
-Worker-side names differ by design: `INGEST_URL` / `MAIL_TO` / `MAIL_FROM`
-(vars) and `INGEST_TOKEN` / `SENDER_TOKEN` (secrets) — exact mapping table
-in `scripts/prod/cloudflare/email-worker/README.md`.
+Outbound reuses the SAME `SMTP_*` keys as the auth-service mailer (§2) —
+one set of credentials for both senders. Sending-domain onboarding
+(Compute → Email Service → Email Sending → Onboard Domain) is required
+once for `pagepocket.app`; note Workers Free plan limits sending to
+verified destination addresses — check plan before relying on arbitrary
+recipients (worker README, architecture note).
+
+Worker-side names differ by design: `INGEST_URL` / `MAIL_TO` (vars) and
+`INGEST_TOKEN` (secret) — exact mapping table in
+`scripts/prod/cloudflare/email-worker/README.md`. `SMTP_*` changes are
+read by admin-service at startup → restart admin-service after ANY change
+(`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+admin-service`).
 
 ### Deploy checklist (ordered)
 
 0. Precondition: admin-service (with `POST /api/admin/mail/ingest` +
-   outbound relay via the worker) is deployed — backend change.
+   the outbound SMTP mailer) is deployed — backend change.
 1. **siim, no sudo** — `bash scripts/prod/create-mail-db.sh` (dry-run,
    review) → `--yes`: `mail_db.emails` + grant convergence (incl. the
    rolled-back INSERT/UPDATE/SELECT probe and the DELETE-denied probe).
 2. **siim, no sudo** — `bash scripts/prod/setup-mail-inbox.sh` (dry-run) →
-   `--yes`: writes the two tokens into `pagepocket/.env` (0600, backed up).
-3. **Cloudflare (operator, per the worker README)** — Email Routing +
-   Email Sending onboarding for `pagepocket.app` (auto MX/SPF/DKIM/DMARC
-   records), deploy `pagepocket-mail-worker`, `wrangler secret put`
-   INGEST_TOKEN + SENDER_TOKEN (paste the env values), routing rule
-   `hello@pagepocket.app` → worker.
-4. **siim** — set `CF_MAIL_SENDER_URL` (+ optional
-   `MAIL_FROM`) in `pagepocket/.env`, then **restart admin-service**
+   `--yes`: writes the ingest token into `pagepocket/.env` (0600, backed
+   up); heed its loud WARNING if `SMTP_PASSWORD` is still missing.
+3. **Cloudflare (operator, per the worker README)** — Email Routing
+   onboarding for `pagepocket.app` (auto MX/SPF/DKIM records), deploy
+   `pagepocket-mail-worker`, `wrangler secret put` INGEST_TOKEN (paste the
+   env value), routing rule `hello@pagepocket.app` → worker. (Sending-domain
+   onboarding — see the env-key section above — is required once too, for
+   the outbound SMTP path.)
+4. **siim** — ensure `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` /
+   `SMTP_PASSWORD` (owner-provided) + `MAIL_FROM=hello@pagepocket.app` in
+   `pagepocket/.env`, then **restart admin-service**
    (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
    admin-service`; siim runs docker, no sudo). Skip if already set — but
-   repeat on ANY change to that key.
+   repeat on ANY change to those keys (they are read at startup).
 5. **sudo** — vhost edit: add the exact-match ingest location below to the
    LIVE `/etc/nginx/sites-available/admin.pagepocket.app` (repo file is
    reference-only), then `sudo nginx -t && sudo systemctl reload nginx`.
@@ -2309,18 +2330,27 @@ curl -si https://admin.pagepocket.app/api/admin/mail/ingest \
   -d '{"from":"probe@example.com","to":"hello@pagepocket.app","subject":"probe","text":"probe","message_id":"probe-delete-me"}'
 # EXPECT: 200/2xx JSON; a mail_db row appears (clean up: that row is
 # identifiable by message_id probe-delete-me)
-# 3) relay auth + happy path (after step 4 of the checklist):
-curl -s "$CF_MAIL_SENDER_URL/healthz"    # {"ok":true}
-curl -si "$CF_MAIL_SENDER_URL/send" -H 'content-type: application/json' -d '{"to":"x@y.z","subject":"t","text":"t"}'
-# EXPECT: 401 {"error":"unauthorized"}
-curl -si "$CF_MAIL_SENDER_URL/send" -H "X-Mail-Sender-Token: $MAIL_SENDER_TOKEN" -H 'content-type: application/json' \
-  -d '{"from":"ignored","to":"<real-recipient>","subject":"PagePocket probe","text":"probe"}'
-# EXPECT: 200 {"id":"..."} + delivery (Free-plan Workers: verified
-# destination addresses only — see worker README step 3 caveat)
+# 3) worker probe + SMTP auth probe (outbound is backend → SMTP direct,
+#    NO relay — the worker answers only /healthz, everything else 404):
+curl -s https://pagepocket-mail-worker.<account>.workers.dev/healthz    # EXPECT: {"ok":true}
+curl -si https://pagepocket-mail-worker.<account>.workers.dev/send -H 'content-type: application/json' -d '{}'
+# EXPECT: 404 {"error":"not found"} (inbound-only worker; no relay route)
+python3 - <<'PY'   # SMTP auth probe — credentials from pagepocket/.env
+import smtplib, ssl
+env = dict(l.split("=", 1) for l in open("pagepocket/.env") if "=" in l and not l.startswith("#"))
+with smtplib.SMTP_SSL(env.get("SMTP_HOST", "smtp.mx.cloudflare.net"),
+                      int(env.get("SMTP_PORT", "465")),
+                      context=ssl.create_default_context(), timeout=10) as s:
+    s.login(env["SMTP_USER"], env["SMTP_PASSWORD"])
+    print("SMTP auth OK")
+PY
+# EXPECT: "SMTP auth OK" (Free-plan caveat: sending limited to verified
+# destination addresses — see the env-key section + worker README)
 # 4) end-to-end inbound: personal mailbox → hello@pagepocket.app → row in
 #    mail_db.emails (direction='in') + unread badge on admin.pagepocket.app
-# 5) end-to-end outbound: dashboard reply → direction='out' row with the
-#    provider id → delivery; check SPF/DKIM/DMARC = pass (worker README §6)
+# 5) end-to-end outbound: dashboard compose/reply → REAL send by the
+#    backend over SMTP → direction='out' row → delivery (check spam
+#    folder); SPF/DKIM/DMARC = pass (worker README step 5)
 # 6) regression: dashboard UI + /api/admin/* still basic-auth protected:
 curl -sI https://admin.pagepocket.app/          # EXPECT: 401 (no creds)
 curl -sI https://admin.pagepocket.app/api/admin/overview   # EXPECT: 401
@@ -2331,11 +2361,12 @@ curl -sI https://admin.pagepocket.app/api/admin/overview   # EXPECT: 401
 1. **Inbound off**: Cloudflare → Email Routing → Routing Rules → delete the
    `hello` rule (senders bounce at Cloudflare's MX). Worker README has the
    detail + optional domain offboarding.
-2. **Outbound off (backend keeps running)**: remove `CF_MAIL_SENDER_URL`
-   from `pagepocket/.env` → restart admin-service (see the table above —
-   the key is read at startup, so removal needs the same recreate).
-3. Optional: `npx wrangler delete` (worker + its secrets), revert the vhost
-   edit (`sudo nginx -t` + reload), drop the two `MAIL_*` keys from
+2. **Outbound off (backend keeps running)**: remove/disable the `SMTP_*`
+   keys in `pagepocket/.env` → restart admin-service (they are read at
+   startup, so removal needs the same recreate; without `SMTP_HOST` the
+   mailer is log-only per its own docs — §2).
+3. Optional: `npx wrangler delete` (worker + its secret), revert the vhost
+   edit (`sudo nginx -t` + reload), drop the `MAIL_INGEST_TOKEN` key from
    `pagepocket/.env` (inert if left).
 4. `mail_db` is untouched by all of the above; `DROP DATABASE mail_db;`
    only if decommissioning the feature entirely (data loss), and

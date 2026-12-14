@@ -2,7 +2,10 @@
  * pagepocket-mail-worker — Cloudflare Email Service Worker for the admin
  * mail inbox hello@pagepocket.app (runbook §19).
  *
- * ONE worker, TWO handlers (module syntax, ExportedHandler object):
+ * INBOUND-ONLY (module syntax, ExportedHandler object). Outbound mail does
+ * NOT go through this worker: the backend (admin-service) sends directly
+ * via Cloudflare Email Service SMTP (smtp.mx.cloudflare.net) using the
+ * SMTP_* keys in pagepocket/.env (runbook §19; §2 table).
  *
  *   email(message, env, ctx)  INBOUND  hello@pagepocket.app → parse the raw
  *       MIME with postal-mime, extract metadata + bodies (attachment contents
@@ -10,18 +13,14 @@
  *       ingest endpoint on the origin (env.INGEST_URL) authenticated by
  *       X-Mail-Ingest-Token (env.INGEST_TOKEN).
  *
- *   fetch(request, env, ctx)  OUTBOUND relay  admin-service → POST /send with
- *       X-Mail-Sender-Token (env.SENDER_TOKEN); the worker sends via the
- *       native `send_email` binding (env.EMAIL) and returns {"id": ...}.
+ *   fetch(request, env, ctx)  minimal HTTP surface for probing only:
+ *       GET /healthz → 200 {"ok":true}; everything else → 404.
  *
  * Env/bindings (wrangler.toml in this directory):
  *   vars    INGEST_URL   admin-service ingest endpoint (prod:
  *                        https://admin.pagepocket.app/api/admin/mail/ingest)
  *           MAIL_TO      the routed inbox address (hello@pagepocket.app)
- *           MAIL_FROM    the outbound sender address (hello@pagepocket.app)
  *   secrets INGEST_TOKEN  == host pagepocket/.env MAIL_INGEST_TOKEN
- *           SENDER_TOKEN  == host pagepocket/.env MAIL_SENDER_TOKEN
- *   binding EMAIL         send_email binding (Cloudflare Email Service)
  *
  * Reject/error policy (per https://developers.cloudflare.com/email-service/
  * api/route-emails/email-handler/ as of 2026-12):
@@ -43,7 +42,6 @@ const MAX_SUBJECT_LEN = 998;
 const MAX_BODY_LEN = 500000;
 const MAX_ATTACHMENT_ENTRIES = 10; // metadata entries kept; contents always dropped
 const INGEST_TIMEOUT_MS = 15000;   // admin-service must answer within 15 s
-const OUTBOUND_BODY_MAX_BYTES = 1000000; // sanity cap on the relay JSON body
 
 function truncate(value, max) {
   return typeof value === "string" && value.length > max ? value.slice(0, max) : value;
@@ -139,97 +137,19 @@ async function handleInboundEmail(message, env) {
 }
 
 /* ------------------------------------------------------------------ */
-/* OUTBOUND: admin-service POST /send → env.EMAIL.send()              */
+/* HTTP: probing only — /healthz answers 200, everything else 404      */
 /* ------------------------------------------------------------------ */
-
-async function handleOutboundSend(request, env) {
-  const token = request.headers.get("x-mail-sender-token") || "";
-  if (!env.SENDER_TOKEN || token !== env.SENDER_TOKEN) {
-    // constant detail — never reveal whether the header, the secret, or both
-    // were wrong
-    return json({ error: "unauthorized" }, 401);
-  }
-
-  const raw = await request.text();
-  if (raw.length > OUTBOUND_BODY_MAX_BYTES) {
-    return json({ error: "payload too large" }, 413);
-  }
-
-  let body;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return json({ error: "invalid JSON body" }, 400);
-  }
-
-  const to = body.to;
-  const subject = body.subject;
-  const text = body.text;
-  const html = body.html;
-  if (typeof to !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
-    return json({ error: "field 'to' must be a valid email address string" }, 400);
-  }
-  if (typeof subject !== "string" || subject.length === 0) {
-    return json({ error: "field 'subject' must be a non-empty string" }, 400);
-  }
-  if (typeof text !== "string" || text.length === 0) {
-    return json({ error: "field 'text' must be a non-empty string" }, 400);
-  }
-  if (html !== undefined && html !== null && typeof html !== "string") {
-    return json({ error: "field 'html' must be a string when present" }, 400);
-  }
-  if (!env.MAIL_FROM) {
-    return json({ error: "worker misconfigured: MAIL_FROM unset" }, 500);
-  }
-
-  // body.from is accepted-and-ignored: this relay sends AS env.MAIL_FROM
-  // only (display name "PagePocket") — the sender domain must be onboarded
-  // to Email Sending, and allowing callers to pick arbitrary senders would
-  // widen the abuse surface for a leaked SENDER_TOKEN.
-  try {
-    const result = await env.EMAIL.send({
-      to,
-      from: { email: env.MAIL_FROM, name: "PagePocket" },
-      subject: truncate(subject, MAX_SUBJECT_LEN),
-      text: truncate(text, MAX_BODY_LEN),
-      ...(html ? { html: truncate(html, MAX_BODY_LEN) } : {}),
-    });
-    // EmailSendResult = { messageId }; synthesize when the binding returns
-    // nothing (contract requires a non-empty id for mail_db bookkeeping).
-    const id = (result && result.messageId) || crypto.randomUUID();
-    return json({ id }, 200);
-  } catch (error) {
-    // TypeError (no .code) = our own send() argument was malformed → 400.
-    // Coded Email Service errors (E_*) are upstream/provider failures → 502.
-    if (error instanceof TypeError) {
-      return json({ error: `send rejected payload: ${error.message}` }, 400);
-    }
-    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error(`mail-worker: EMAIL.send failed (${code || "no-code"}): ${detail}`);
-    return json({ error: "email send failed", code: code || null, detail }, 502);
-  }
-}
 
 export default {
   async email(message, env /*, ctx */) {
     await handleInboundEmail(message, env);
   },
 
-  async fetch(request, env /*, ctx */) {
+  async fetch(request /*, env, ctx */) {
     const url = new URL(request.url);
-
     if (request.method === "GET" && url.pathname === "/healthz") {
       return json({ ok: true }, 200);
     }
-
-    if (url.pathname === "/send") {
-      if (request.method !== "POST") {
-        return json({ error: "method not allowed" }, 405);
-      }
-      return handleOutboundSend(request, env);
-    }
-
     return json({ error: "not found" }, 404);
   },
 };
