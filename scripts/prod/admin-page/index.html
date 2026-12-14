@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <title>PagePocket Admin</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="brand">PagePocket <span class="brand-muted">Admin</span></span>
+      <span class="topbar-note">read-only · all times UTC</span>
+    </div>
+  </header>
+
+  <main id="app">
+    <noscript><p class="errorbox">This admin console requires JavaScript.</p></noscript>
+
+    <!-- Users list (#/) -->
+    <section id="view-list" hidden>
+      <div class="list-head">
+        <h1>Users</h1>
+        <div id="list-summary" class="summary" aria-live="polite"></div>
+        <button id="refresh-btn" type="button" class="btn">Refresh</button>
+      </div>
+
+      <div id="list-error" class="errorbox" hidden></div>
+
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Filter by email or name…"
+               autocomplete="off" spellcheck="false" aria-label="Filter users by email or name">
+      </div>
+
+      <div class="table-wrap">
+        <table class="data" id="users-table">
+          <thead id="users-thead"></thead>
+          <tbody id="users-tbody"></tbody>
+        </table>
+        <div id="list-empty" class="empty" hidden></div>
+        <div id="list-loading" class="loading">Loading users…</div>
+      </div>
+    </section>
+
+    <!-- User detail (#/user/{id}) — fully rendered by app.js -->
+    <section id="view-detail" hidden></section>
+  </main>
+
+  <footer class="foot">PagePocket admin console — static page, no external assets</footer>
+</body>
+</html>
