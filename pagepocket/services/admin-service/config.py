@@ -16,7 +16,13 @@ Two values matter:
 - ``DB_URL`` — the SQLAlchemy URL for the shared MySQL server. The service
   owns NO tables: the URL only names a default schema for pymysql; every
   statement uses fully qualified ``auth_db.*`` / ``archive_db.*`` names
-  and runs as the SELECT-only ``pagepocket_admin`` user.
+  and runs as the ``pagepocket_admin`` user (SELECT-only on four tables,
+  plus SELECT/INSERT/UPDATE on ``auth_db.migration_tokens`` for one-time
+  Google migration links).
+- ``MIGRATION_URL_BASE`` — scheme+host the one-time migration links point
+  at (``<base>/migrate?token=...``). OPTIONAL with a production default
+  (https://app.pagepocket.app); like the token it is stripped, and a
+  trailing slash is normalized away so the route always joins cleanly.
 """
 
 import os
@@ -24,6 +30,7 @@ import os
 ENVIRONMENT = "ENVIRONMENT"
 ADMIN_API_TOKEN = "ADMIN_API_TOKEN"
 DB_URL = "DB_URL"
+MIGRATION_URL_BASE = "MIGRATION_URL_BASE"
 
 # The development default baked into docker-compose.yml — a well-known
 # secret must never guard a production admin dashboard, so production
@@ -51,6 +58,23 @@ def admin_api_token(raw: str | None = None) -> str:
     """
     source = os.environ.get(ADMIN_API_TOKEN) if raw is None else raw
     return (source or "").strip()
+
+
+# Where one-time migration links send the user (no trailing slash; the
+# route appends "/migrate?token=..."). Deliberately NOT fail-fast: there is
+# a safe production default, and a wrong value only mislabels links — the
+# same "dev keeps working" stance as the token outside production.
+MIGRATION_URL_BASE_DEFAULT = "https://app.pagepocket.app"
+
+
+def migration_url_base(raw: str | None = None) -> str:
+    """Read MIGRATION_URL_BASE, stripped and slash-normalized, or the default.
+
+    Blank/unset -> the production default (app.pagepocket.app, where the
+    auth-service serves /migrate). A raw argument overrides env (tests).
+    """
+    source = os.environ.get(MIGRATION_URL_BASE) if raw is None else raw
+    return ((source or "").strip().rstrip("/")) or MIGRATION_URL_BASE_DEFAULT
 
 
 def validate_db_url(db_url: str | None) -> None:

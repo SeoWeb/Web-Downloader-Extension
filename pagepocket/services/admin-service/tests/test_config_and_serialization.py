@@ -140,6 +140,20 @@ class TestAdminApiToken(unittest.TestCase):
         self.assertEqual(admin_api_token(" raw "), "raw")
 
 
+class TestMigrationUrlBase(unittest.TestCase):
+    def test_unset_falls_back_to_production_default(self):
+        with unittest.mock.patch.dict(os.environ, {config.MIGRATION_URL_BASE: ""}):
+            self.assertEqual(config.migration_url_base(), "https://app.pagepocket.app")
+
+    def test_value_is_stripped_and_trailing_slash_removed(self):
+        self.assertEqual(config.migration_url_base(" https://x.example.com/ "), "https://x.example.com")
+
+    def test_blank_env_falls_back_but_explicit_empty_wins_fallback(self):
+        with unittest.mock.patch.dict(os.environ, {config.MIGRATION_URL_BASE: "   "}):
+            self.assertEqual(config.migration_url_base(), "https://app.pagepocket.app")
+        self.assertEqual(config.migration_url_base(""), "https://app.pagepocket.app")
+
+
 class TestUtcIso(unittest.TestCase):
     def test_none_stays_none(self):
         self.assertIsNone(queries.utc_iso(None))

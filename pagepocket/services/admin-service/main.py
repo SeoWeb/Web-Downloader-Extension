@@ -10,11 +10,14 @@ compose healthcheck and operators probe it from inside the host/container,
 and it must never leak or depend on the token.
 """
 
+import hashlib
 import hmac
 import logging
 import os
+import secrets
 import sys
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
@@ -27,13 +30,21 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared",
 
 # Fail fast BEFORE building the app: a clean configuration error beats a
 # KeyError traceback at first request (same pattern as the api-gateway).
-from config import DEV_ADMIN_TOKEN_DEFAULT, admin_api_token, enforce_startup_config
+from config import (
+    DEV_ADMIN_TOKEN_DEFAULT,
+    admin_api_token,
+    enforce_startup_config,
+    migration_url_base,
+)
 from logging_config import configure_logging
 from queries import (
     fetch_user_detail,
     fetch_user_pages,
     fetch_users_overview,
     get_admin_engine,
+    insert_migration_token,
+    invalidate_pending_migration_tokens,
+    user_email,
     user_exists,
     utc_iso,
 )
@@ -91,8 +102,9 @@ def create_app(engine=None, expected_token: str | None = None) -> FastAPI:
         """401 {"detail":"unauthorized"} for /api/admin/* without the secret.
 
         /healthz stays public (compose healthcheck + operator probes); the
-        OpenAPI docs routes are disabled above so the read-only surface is
-        exactly the three admin routes plus health.
+        OpenAPI docs routes are disabled above so the surface is exactly
+        the three read routes + the one write route (migration-link) plus
+        health.
         """
         if request.url.path.startswith(ADMIN_PREFIX):
             provided = request.headers.get(ADMIN_TOKEN_HEADER, "")
@@ -121,6 +133,36 @@ def create_app(engine=None, expected_token: str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="not found")
         pages = fetch_user_pages(engine, user_id)
         return {"pages": pages, "count": len(pages)}
+
+    # One-time Google migration link (google-only-auth): the ONLY write the
+    # admin API exposes. Raw token is generated here, returned in the URL,
+    # and never persisted — the DB keeps only its sha256 hexdigest. The
+    # middleware above already required X-Admin-Token for this path.
+    @app.post("/api/admin/users/{user_id}/migration-link")
+    def create_migration_link(user_id: str):
+        engine = _engine()
+        if not user_exists(engine, user_id):
+            raise HTTPException(status_code=404, detail="user not found")
+        raw = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        # DB stores naive UTC; the response carries the Z-suffixed ISO form.
+        expires = (datetime.now(UTC) + timedelta(days=30)).astimezone(UTC)
+        # Single active token per user: expire any still-unclaimed link
+        # FIRST, then insert the new one (each helper commits; worst case
+        # between the two is "no active link", never two).
+        invalidate_pending_migration_tokens(engine, user_id)
+        insert_migration_token(
+            engine,
+            user_id,
+            token_hash,
+            expires,
+            token_id=str(uuid.uuid4()),  # id column convention: refresh_tokens/migration_tokens default
+        )
+        return {
+            "url": f"{migration_url_base()}/migrate?token={raw}",
+            "expires_at": utc_iso(expires),
+            "user_email": user_email(engine, user_id),
+        }
 
     @app.get("/healthz")
     def healthz():

@@ -1,11 +1,20 @@
-"""Read-only aggregation queries + serialization for the admin API.
+"""Admin aggregation queries + serialization for the admin API.
 
-admin-service owns NO tables: every statement here is a SELECT against the
-shared MySQL server using fully qualified schema names (``auth_db.*`` /
-``archive_db.*``), so one connection bound to ``auth_db`` (only because
-pymysql needs a default schema in the URL) may read both schemas. The
-``pagepocket_admin`` MySQL user carries SELECT grants on exactly the four
-tables touched here — anything else fails at the database, not in code.
+admin-service owns NO tables: every statement here uses fully qualified
+schema names (``auth_db.*`` / ``archive_db.*``) against the shared MySQL
+server, so one connection bound to ``auth_db`` (only because pymysql needs
+a default schema in the URL) may reach both schemas. The
+``pagepocket_admin`` MySQL user carries SELECT grants on exactly four
+tables plus ONE tightly scoped write surface — SELECT/INSERT/UPDATE on
+``auth_db.migration_tokens`` (one-time Google migration links,
+google-only-auth). Anything else fails at the database, not in code.
+
+The write helpers below serve POST /api/admin/users/{id}/migration-link:
+``invalidate_pending_migration_tokens`` enforces the single-active-token
+policy (older unclaimed links die by expiry, NOT by used_at — redemption
+is the only thing that may stamp used_at), and
+``insert_migration_token`` stores ONLY the sha256 hexdigest of the raw
+link token (the raw value lives in the admin-issued URL, never in the DB).
 
 SQL aggregation rules (admin dashboard contract):
 - ``total_downloads`` = COUNT(archive_db.pages rows for the user)
@@ -50,6 +59,7 @@ _USERS_OVERVIEW_SQL = text(
         u.created_at,
         u.last_login_at,
         u.created_via,
+        (u.password_hash IS NOT NULL AND u.google_sub IS NULL) AS needs_migration,
         COUNT(p.id)                AS total_downloads,
         MAX(p.archived_at)         AS last_download_at,
         COALESCE(SUM(p.size_bytes), 0) AS stored_bytes,
@@ -59,7 +69,8 @@ _USERS_OVERVIEW_SQL = text(
     LEFT JOIN archive_db.user_quotas q ON q.user_id = u.id
     GROUP BY
         u.id, u.email, u.name, u.plan, u.is_verified, u.created_at,
-        u.last_login_at, u.created_via, q.total_bytes
+        u.last_login_at, u.created_via,
+        (u.password_hash IS NOT NULL AND u.google_sub IS NULL), q.total_bytes
     ORDER BY u.created_at ASC, {_ADMIN_ORDER_TIEBREAK}
     """
 )
@@ -77,6 +88,7 @@ _USER_DETAIL_SQL = text(
         u.token_version,
         (u.password_hash IS NOT NULL) AS has_password,
         (u.google_sub IS NOT NULL)    AS has_google,
+        (u.password_hash IS NOT NULL AND u.google_sub IS NULL) AS needs_migration,
         u.created_via,
         q.pages_this_month            AS pages_this_month,
         q.quota_reset_at              AS quota_reset_at,
@@ -92,12 +104,39 @@ _USER_DETAIL_SQL = text(
         u.id, u.email, u.name, u.plan, u.is_verified, u.created_at,
         u.last_login_at, u.token_version,
         (u.password_hash IS NOT NULL), (u.google_sub IS NOT NULL),
+        (u.password_hash IS NOT NULL AND u.google_sub IS NULL),
         u.created_via,
         q.pages_this_month, q.quota_reset_at, q.total_bytes
     """
 )
 
 _USER_EXISTS_SQL = text("SELECT u.id FROM auth_db.users u WHERE u.id = :user_id")
+
+_USER_EMAIL_SQL = text("SELECT u.email FROM auth_db.users u WHERE u.id = :user_id")
+
+# Single-active-token policy: an admin-issued regeneration kills every still
+# unclaimed link for the user by expiring it NOW. used_at is deliberately NOT
+# touched — redemption is the only writer of used_at (auth-service claim).
+# UTC_TIMESTAMP() (not NOW()) keeps the statement independent of the session
+# time zone — every stored datetime in this codebase is naive UTC.
+_INVALIDATE_PENDING_MIGRATION_TOKENS_SQL = text(
+    """
+    UPDATE auth_db.migration_tokens
+    SET expires_at = UTC_TIMESTAMP()
+    WHERE user_id = :user_id AND used_at IS NULL
+    """
+)
+
+# Only the sha256 hexdigest of the raw link token is stored (64 hex chars);
+# the raw value exists solely in the admin-issued URL.
+_INSERT_MIGRATION_TOKEN_SQL = text(
+    """
+    INSERT INTO auth_db.migration_tokens
+        (id, user_id, token_hash, expires_at, used_at, created_at)
+    VALUES
+        (:token_id, :user_id, :token_hash, :expires_at, NULL, :created_at)
+    """
+)
 
 _USER_PAGES_SQL = text(
     """
@@ -177,6 +216,7 @@ def fetch_users_overview(engine) -> list[dict]:
             "created_at": utc_iso(r["created_at"]),
             "last_login_at": utc_iso(r["last_login_at"]),
             "created_via": r["created_via"],
+            "needs_migration": bool(r["needs_migration"]),
             "last_download_at": utc_iso(r["last_download_at"]),
             "total_downloads": int(r["total_downloads"] or 0),
             "total_bytes": int(r["total_bytes"] or 0),
@@ -207,6 +247,9 @@ def fetch_user_detail(engine, user_id: str) -> dict | None:
             "token_version": int(r["token_version"] or 1),
             "has_password": bool(r["has_password"]),
             "has_google": bool(r["has_google"]),
+            # Password-only account (password_hash set, no google_sub):
+            # eligible for a one-time Google migration link.
+            "needs_migration": bool(r["needs_migration"]),
             # Sign-up origin: "password" | "google" | None (legacy/unknown).
             "created_via": r["created_via"],
         },
@@ -229,6 +272,54 @@ def user_exists(engine, user_id: str) -> bool:
     """Whether ``user_id`` names a real account (pages endpoint 404 gate)."""
     with engine.connect() as conn:
         return conn.execute(_USER_EXISTS_SQL, {"user_id": user_id}).first() is not None
+
+
+def user_email(engine, user_id: str) -> str | None:
+    """The account's current email (migration-link response confirmation)."""
+    with engine.connect() as conn:
+        row = conn.execute(_USER_EMAIL_SQL, {"user_id": user_id}).first()
+    return None if row is None else row[0]
+
+
+def invalidate_pending_migration_tokens(engine, user_id: str) -> None:
+    """Expire every still-unclaimed migration link for ``user_id`` (NOW).
+
+    Single-active-token policy: regenerating a link kills the previous one.
+    Commits on its own connection — see insert_migration_token for the
+    ordering contract with the insert below.
+    """
+    with engine.begin() as conn:
+        conn.execute(_INVALIDATE_PENDING_MIGRATION_TOKENS_SQL, {"user_id": user_id})
+
+
+def insert_migration_token(
+    engine,
+    user_id: str,
+    token_hash: str,
+    expires_at: datetime,
+    token_id: str,
+) -> None:
+    """Store one migration link (sha256 hexdigest only — never the raw token).
+
+    ``expires_at`` may be aware (UTC expected); it is normalized to naive
+    UTC per the storage convention before hitting the DATETIME column.
+    Callers run invalidate_pending_migration_tokens FIRST so a crash between
+    the two statements leaves at most "no active token" — never two active
+    ones (each helper commits its own transaction).
+    """
+    with engine.begin() as conn:
+        conn.execute(
+            _INSERT_MIGRATION_TOKEN_SQL,
+            {
+                "token_id": token_id,
+                "user_id": user_id,
+                "token_hash": token_hash,
+                "expires_at": expires_at.astimezone(UTC).replace(tzinfo=None)
+                if expires_at.tzinfo is not None
+                else expires_at,
+                "created_at": datetime.now(UTC).replace(tzinfo=None),
+            },
+        )
 
 
 def fetch_user_pages(engine, user_id: str) -> list[dict]:

@@ -286,6 +286,62 @@ dl.meta .meter { flex: 0 1 auto; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn-sm { padding: 1px 8px; font-size: 11px; }
 
+/* ---------- migration link modal (google-only-auth) ---------- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(29, 39, 51, 0.45);
+}
+.modal-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(29, 39, 51, 0.18);
+  max-width: 640px;
+  width: 100%;
+  padding: 16px 18px;
+}
+.modal-title { font-size: 15px; margin: 0 0 10px; }
+.modal-context { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.migration-url-row { display: flex; align-items: center; gap: 8px; }
+.migration-url-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--head-bg);
+  color: var(--text);
+}
+.modal-meta { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+.modal-note {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid #f2dfa9;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.modal-error {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  background: var(--hot-bg);
+  color: var(--hot-text);
+  border: 1px solid #f1c7c7;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.modal-actions { margin-top: 14px; display: flex; justify-content: flex-end; }
+
 /* ---------- responsive (laptop) ---------- */
 
 @media (max-width: 900px) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# create-admin-db-user.sh — READ-ONLY admin dashboard MySQL user (§18)
+# create-admin-db-user.sh — admin dashboard MySQL user (§18)
 #
 # Creates the admin page's DB user inside the pagepocket MySQL container:
 #
@@ -9,6 +9,9 @@
 #       auth_db.refresh_tokens
 #       archive_db.pages
 #       archive_db.user_quotas
+#     + SELECT,INSERT,UPDATE on ONE write-scoped table:
+#       auth_db.migration_tokens   (one-time Google migration links,
+#                                   google-only-auth)
 #
 # password: DB_PASSWORD_ADMIN in pagepocket/.env (generated + written back
 # 0600 there if missing — same pattern as rotate-db-users.sh).
@@ -16,19 +19,28 @@
 # Host pattern is '%' — it mirrors the pagepocket_<svc>@'%' service users
 # (rotate-db-users.sh): reachability is bounded by the container network, not
 # the grant host (the mysql port is not published in prod; §1/§7 confinement).
-# NO write/DDL/global grants: the admin page is read-only by design, so even a
-# compromised admin-service or leaked X-Admin-Token cannot mutate user data.
+# NO DELETE/DDL/global grants: the admin page stays read-only everywhere
+# EXCEPT the one new table, where it may only INSERT a link row and expire
+# (UPDATE the expires_at of) unclaimed ones — so even a compromised
+# admin-service or leaked X-Admin-Token cannot mutate user data; the widest
+# damage is dead/unusable migration tokens. The auth-service still OWNS the
+# table (DDL + the used_at redemption UPDATE stay with it — note the admin
+# UPDATE grant covers it too, but redemption only ever runs inside
+# auth-service's GoogleAuth flow).
 #
 # What it does, in order:
 #   1. read DB_PASSWORD_ADMIN from pagepocket/.env; missing = generated
 #      (openssl rand -hex 24) and written back (0600, .bak-<ts>)
 #   2. CREATE USER IF NOT EXISTS + ALTER USER (rotate) + REVOKE ALL (converge:
-#      any stray grant from elsewhere is stripped) + GRANT SELECT on the four
-#      tables + FLUSH PRIVILEGES, inside the running mysql container
+#      any stray grant from elsewhere is stripped) + GRANT per
+#      GRANT_TABLES below (privileges parameterized per table) +
+#      FLUSH PRIVILEGES, inside the running mysql container
 #      (credentials via a short-lived 0600 defaults file — never in argv,
 #      never in the host process list)
 #   3. evidence: SHOW GRANTS + a live least-privilege probe AS the new user
-#      (SELECT succeeds on all four tables; an UPDATE is DENIED)
+#      (SELECT succeeds on all five tables; INSERT+UPDATE succeed on
+#      auth_db.migration_tokens inside a ROLLED-BACK transaction — the probe
+#      leaves NO rows; an UPDATE on auth_db.users is DENIED)
 #   4. print a summary WITHOUT secrets
 #
 # No container recreates are needed: no service runs as this user (nginx
@@ -37,7 +49,7 @@
 # Rollback: pagepocket/.env.bak-<ts> holds the pre-run env; the grants vanish
 # with the user — DROP USER 'pagepocket_admin'@'%'; removes everything at once.
 #
-# Idempotent: re-running re-grants the same SELECT set and REVOKEs anything
+# Idempotent: re-running re-grants the same privilege set and REVOKEs anything
 # else, converging to least privilege. Safe by default: without --yes it
 # prints the plan (dry-run) and changes NOTHING.
 #
@@ -55,8 +67,25 @@ TS="$(date +%Y%m%d_%H%M%S)"
 
 ADMIN_USER="pagepocket_admin"
 ADMIN_KEY="DB_PASSWORD_ADMIN"
-# table -> the SELECT grant list (kept in one place; §18 documents it too)
-GRANT_TABLES=(auth_db.users auth_db.refresh_tokens archive_db.pages archive_db.user_quotas)
+# table -> privilege list, "schema.table:PRIVS" per entry (kept in one place;
+# §18 documents it too). SELECT-only on the four read tables;
+# SELECT,INSERT,UPDATE on the ONE write-scoped table (migration links).
+GRANT_TABLES=(
+  "auth_db.users:SELECT"
+  "auth_db.refresh_tokens:SELECT"
+  "archive_db.pages:SELECT"
+  "archive_db.user_quotas:SELECT"
+  "auth_db.migration_tokens:SELECT,INSERT,UPDATE"
+)
+# human-readable grant summary for the plan/summary output
+grants_summary() {
+  local out="" e t p
+  for e in "${GRANT_TABLES[@]}"; do
+    t="${e%%:*}"; p="${e#*:}"
+    out+="${out:+; }${p} on ${t}"
+  done
+  printf '%s' "$out"
+}
 
 MODE="dry-run"
 [ "${1:-}" = "--yes" ] && MODE="yes"
@@ -124,7 +153,7 @@ admin_exec() { # admin_exec SQL_TEXT
 
 # --- plan -------------------------------------------------------------------
 
-log "read-only admin DB user plan (${MODE}):"
+log "admin DB user plan (${MODE}):"
 log "  container: $PP_CONTAINER"
 log "  env file : $PP_ENV"
 pw="$(env_var "$PP_ENV" "$ADMIN_KEY")"
@@ -133,9 +162,11 @@ if [ -z "$pw" ]; then
 else
   log "  password : reuse existing $ADMIN_KEY ($(mask "$pw"))"
 fi
-log "  user     : ${ADMIN_USER}@'%', SELECT-only on: ${GRANT_TABLES[*]}"
-log "  converge : REVOKE ALL PRIVILEGES, GRANT OPTION before the SELECT grants"
-log "  evidence : SHOW GRANTS + SELECT-ok/UPDATE-denied probe as the new user"
+log "  user     : ${ADMIN_USER}@'%', grants: $(grants_summary)"
+log "  converge : REVOKE ALL PRIVILEGES, GRANT OPTION before the grants"
+log "  evidence : SHOW GRANTS + SELECT-ok (5 tables), INSERT/UPDATE-ok on"
+log "             migration_tokens (rolled back — no probe rows left),"
+log "             UPDATE-denied on auth_db.users, AS the new user"
 log "  restarts : NONE (no service runs as this user)"
 
 if [ "$MODE" != "yes" ]; then
@@ -155,13 +186,15 @@ fi
 ADMIN_PW="$(env_var "$PP_ENV" "$ADMIN_KEY")"
 
 # --- 2. CREATE/REVOKE/GRANT inside the container -------------------------------
-log "provisioning ${ADMIN_USER} (SELECT-only) ..."
-# REVOKE first so a re-run (or a stray manual grant) CONVERGES to the four
-# SELECTs below; on a fresh user it is a no-op. REVOKE ALL PRIVILEGES, GRANT
-# OPTION strips every level (global/schema/table) in one statement.
+log "provisioning ${ADMIN_USER} (read-only + migration_tokens writes) ..."
+# REVOKE first so a re-run (or a stray manual grant) CONVERGES to the grants
+# below; on a fresh user it is a no-op. REVOKE ALL PRIVILEGES, GRANT OPTION
+# strips every level (global/schema/table) in one statement.
 grant_lines=""
-for t in "${GRANT_TABLES[@]}"; do
-  grant_lines+="GRANT SELECT ON \`${t%%.*}\`.\`${t#*.}\` TO '${ADMIN_USER}'@'%';"$'\n'
+for entry in "${GRANT_TABLES[@]}"; do
+  tbl="${entry%%:*}"; privs="${entry#*:}"
+  # Quote schema and table separately (fff61e6: never the whole dotted name).
+  grant_lines+="GRANT ${privs} ON \`${tbl%%.*}\`.\`${tbl#*.}\` TO '${ADMIN_USER}'@'%';"$'\n'
 done
 grants_sql="CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
@@ -179,21 +212,43 @@ log "grants for ${ADMIN_USER}:"
 printf '%s\n' "$grants" | sed 's/^/    /'
 
 # --- 3. least-privilege probe AS the new user ----------------------------------
-log "probing AS ${ADMIN_USER} (SELECT must succeed, UPDATE must be denied) ..."
-for t in "${GRANT_TABLES[@]}"; do
-  if ! admin_exec "SELECT COUNT(*) FROM \`${t%%.*}\`.\`${t#*.}\`;" >/dev/null; then
-    log "ERROR: SELECT on $t failed — grants or ${ADMIN_KEY} are wrong"
+log "probing AS ${ADMIN_USER} (SELECT must succeed on all five tables,"
+log "  INSERT+UPDATE must succeed on migration_tokens, UPDATE on users denied) ..."
+fail=0
+for entry in "${GRANT_TABLES[@]}"; do
+  tbl="${entry%%:*}"
+  if ! admin_exec "SELECT COUNT(*) FROM \`${tbl%%.*}\`.\`${tbl#*.}\`;" >/dev/null; then
+    log "ERROR: SELECT on $tbl failed — grants or ${ADMIN_KEY} are wrong"
     fail=1
   fi
 done
-# Denied-write probe: UPDATE a row to itself. With correct SELECT-only grants
-# this fails at the privilege check (nothing touched); if grants were ever too
-# broad it would still be a semantic no-op (every row written back unchanged).
-if admin_exec "UPDATE auth_db.users SET email = email;" >/dev/null 2>&1; then
-  log "ERROR: UPDATE on auth_db.users SUCCEEDED — ${ADMIN_USER} is NOT read-only, investigate immediately"
+# Write probe on the ONE granted table, inside a ROLLED-BACK transaction so
+# the probe leaves NO rows behind (the sentinel token_hash can never collide:
+# it is rolled back even on success). Exercises both granted privileges:
+# INSERT a link row + UPDATE (expire) it — the exact writes admin-service does.
+# user_id picks a real account to satisfy the FK to auth_db.users (probe fails
+# loudly on an empty users table — a greenfield DB has nobody to migrate).
+PROBE_HASH="$(printf '0%.0s' {1..64})"
+if ! admin_exec "START TRANSACTION;
+SET @probe_uid = (SELECT u.id FROM auth_db.users u LIMIT 1);
+INSERT INTO auth_db.migration_tokens (id, user_id, token_hash, expires_at, used_at, created_at)
+  VALUES ('00000000-0000-0000-0000-000000000000', @probe_uid, '${PROBE_HASH}', UTC_TIMESTAMP(), NULL, UTC_TIMESTAMP());
+UPDATE auth_db.migration_tokens SET expires_at = UTC_TIMESTAMP() WHERE token_hash = '${PROBE_HASH}' AND used_at IS NULL;
+ROLLBACK;" >/dev/null 2>&1; then
+  log "ERROR: INSERT/UPDATE on auth_db.migration_tokens failed — grants or ${ADMIN_KEY} are wrong"
   fail=1
 else
-  log "UPDATE denied as expected — ${ADMIN_USER} is read-only"
+  log "INSERT+UPDATE on auth_db.migration_tokens OK (probe transaction rolled back)"
+fi
+# Denied-write probe: UPDATE a row to itself. With the least-privilege grants
+# this fails at the privilege check on the READ tables (nothing touched); if
+# grants were ever too broad it would still be a semantic no-op (every row
+# written back unchanged).
+if admin_exec "UPDATE auth_db.users SET email = email;" >/dev/null 2>&1; then
+  log "ERROR: UPDATE on auth_db.users SUCCEEDED — ${ADMIN_USER} is NOT read-only on user data, investigate immediately"
+  fail=1
+else
+  log "UPDATE denied as expected — ${ADMIN_USER} cannot mutate user data"
 fi
 if [ "${fail:-0}" -ne 0 ]; then
   log "RESULT  : FAILED (see ERROR lines)"
@@ -203,9 +258,11 @@ fi
 
 # --- 4. summary (no secrets) ----------------------------------------------------
 log "==================== admin db user summary ===================="
-log "  user    : ${ADMIN_USER}@'%' — SELECT only on: ${GRANT_TABLES[*]}"
+log "  user    : ${ADMIN_USER}@'%'"
+log "  grants  : $(grants_summary)"
 log "  env     : $PP_ENV ($ADMIN_KEY; backup: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
-log "  evidence: SHOW GRANTS + SELECT-ok/UPDATE-denied probe output above"
+log "  evidence: SHOW GRANTS + SELECT-ok / migration_tokens-INSERT+UPDATE-ok /"
+log "            users-UPDATE-denied probe output above"
 log "RESULT  : OK"
 log "next    : admin-service reads DB_PASSWORD_ADMIN from pagepocket/.env; the token path is ADMIN_API_TOKEN (setup-admin-page.sh)."

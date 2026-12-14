@@ -8,9 +8,12 @@ aggregation queries execute as written (they are portable SQL; MySQL runs
 the same statements in prod via the SELECT-only pagepocket_admin user).
 """
 
+import hashlib
 import hmac
 import unittest
 import unittest.mock
+import urllib.parse
+from datetime import UTC, datetime
 
 import main as _main_mod
 import queries as _queries_mod
@@ -188,7 +191,8 @@ class TestUsersOverview(unittest.TestCase):
         self.assertTrue(self.body["generated_at"].endswith("Z"))
         user_keys = {
             "id", "email", "name", "plan", "is_verified", "created_at",
-            "last_login_at", "created_via", "last_download_at",
+            "last_login_at", "created_via", "needs_migration",
+            "last_download_at",
             "total_downloads", "total_bytes", "total_mb", "stored_bytes",
             "stored_mb",
         }
@@ -256,7 +260,7 @@ class TestUserDetail(unittest.TestCase):
             {
                 "id", "email", "name", "plan", "is_verified", "created_at",
                 "last_login_at", "token_version", "has_password", "has_google",
-                "created_via",
+                "needs_migration", "created_via",
             },
         )
         user = body["user"]
@@ -317,6 +321,166 @@ class TestUserDetail(unittest.TestCase):
         resp = self.client.get("/api/admin/users/ghost", headers={"X-Admin-Token": _TOKEN})
         self.assertEqual(resp.status_code, 404)
         self.assertEqual(resp.json(), {"detail": "not found"})
+
+
+class TestNeedsMigrationField(unittest.TestCase):
+    """Derived needs_migration = password_hash IS NOT NULL AND google_sub IS NULL
+    (password-only accounts are the migration-link targets)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = make_admin_engine()
+        _seed(cls.engine)
+        cls.client = TestClient(_main_mod.create_app(engine=cls.engine, expected_token=_TOKEN))
+
+    def test_serialized_in_list_and_detail_as_booleans(self):
+        users = self.client.get("/api/admin/users", headers={"X-Admin-Token": _TOKEN}).json()["users"]
+        by_id = {u["id"]: u for u in users}
+        # Alice: password_hash set, no google_sub -> needs migration.
+        self.assertIs(by_id[_USER_A["id"]]["needs_migration"], True)
+        # Bob: google_sub set (password_hash NULL) -> does NOT.
+        self.assertIs(by_id[_USER_B["id"]]["needs_migration"], False)
+        for uid, expected in ((_USER_A["id"], True), (_USER_B["id"], False)):
+            detail = self.client.get(f"/api/admin/users/{uid}", headers={"X-Admin-Token": _TOKEN})
+            self.assertEqual(detail.status_code, 200)
+            self.assertIs(detail.json()["user"]["needs_migration"], expected)
+
+    def test_google_linked_password_account_needs_no_migration(self):
+        """has_password AND has_google (auto-linked account) -> false, even
+        though the password hash is still present."""
+        row = {
+            "id": "44444444-4444-4444-4444-444444444444",
+            "email": "linked@example.com",
+            "name": "Linked",
+            "plan": "free",
+            "is_verified": 1,
+            "password_hash": "hash",
+            "google_sub": "google-sub-linked",
+            "created_via": "password",
+            "created_at": "2026-03-03T00:00:00",
+            "last_login_at": None,
+        }
+        cols = ", ".join(row)
+        binds = ", ".join(f":{k}" for k in row)
+        sql(self.engine, f"INSERT INTO auth_db.users ({cols}) VALUES ({binds})", row)
+        detail = self.client.get(f"/api/admin/users/{row['id']}", headers={"X-Admin-Token": _TOKEN})
+        self.assertEqual(detail.status_code, 200)
+        user = detail.json()["user"]
+        self.assertTrue(user["has_password"])
+        self.assertTrue(user["has_google"])
+        self.assertIs(user["needs_migration"], False)
+
+
+class TestMigrationLink(unittest.TestCase):
+    """POST /api/admin/users/{user_id}/migration-link — the admin API's only
+    write: sha256 of a raw token stored, raw value returned in the URL only.
+
+    These tests WRITE, so unlike the read-only suites above each test gets
+    its own engine (no cross-test row leakage).
+    """
+
+    def setUp(self):
+        self.engine = make_admin_engine()
+        _seed(self.engine)
+        self.client = TestClient(_main_mod.create_app(engine=self.engine, expected_token=_TOKEN))
+
+    def _tokens(self):
+        with self.engine.connect() as conn:
+            rows = conn.execute(_queries_mod.text(
+                "SELECT id, user_id, token_hash, expires_at, used_at, created_at "
+                "FROM auth_db.migration_tokens ORDER BY created_at ASC, id ASC"
+            )).all()
+        return [dict(r._mapping) for r in rows]
+
+    def test_shape_url_expiry_email(self):
+        before = datetime.now(UTC)
+        resp = self.client.post(
+            f"/api/admin/users/{_USER_A['id']}/migration-link",
+            headers={"X-Admin-Token": _TOKEN},
+        )
+        after = datetime.now(UTC)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(set(body.keys()), {"url", "expires_at", "user_email"})
+        self.assertEqual(body["user_email"], _USER_A["email"])
+        # URL: default MIGRATION_URL_BASE + raw token in the query string.
+        self.assertTrue(body["url"].startswith("https://app.pagepocket.app/migrate?token="), body["url"])
+        parsed = urllib.parse.urlparse(body["url"])
+        raw = urllib.parse.parse_qs(parsed.query)["token"][0]
+        self.assertGreaterEqual(len(raw), 32)
+        # Only the sha256 hexdigest is stored — never the raw value.
+        rows = self._tokens()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["token_hash"], hashlib.sha256(raw.encode()).hexdigest())
+        self.assertEqual(len(rows[0]["token_hash"]), 64)
+        self.assertNotEqual(rows[0]["token_hash"], raw)
+        self.assertIsNone(rows[0]["used_at"])
+        # expires_at ~30 days out (clock taken around the request).
+        exp = datetime.fromisoformat(body["expires_at"].replace("Z", ""))
+        delta = exp.replace(tzinfo=UTC) - before
+        self.assertAlmostEqual(delta.total_seconds(), 30 * 86400, delta=5)
+        self.assertTrue(body["expires_at"].endswith("Z"))
+
+    def test_unknown_user_is_404(self):
+        resp = self.client.post(
+            "/api/admin/users/ghost/migration-link", headers={"X-Admin-Token": _TOKEN}
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json(), {"detail": "user not found"})
+        self.assertEqual(self._tokens(), [])
+
+    def test_missing_token_is_unauthorized(self):
+        resp = self.client.post(f"/api/admin/users/{_USER_A['id']}/migration-link")
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.json(), {"detail": "unauthorized"})
+        self.assertEqual(self._tokens(), [])
+
+    def test_non_post_is_405(self):
+        resp = self.client.get(
+            f"/api/admin/users/{_USER_A['id']}/migration-link",
+            headers={"X-Admin-Token": _TOKEN},
+        )
+        self.assertEqual(resp.status_code, 405)
+
+    def test_regeneration_invalidates_the_previous_token(self):
+        """Single-active-token policy: the old unclaimed link dies by expiry
+        (expires_at <= now, used_at still NULL), only the new one stays live."""
+        first = self.client.post(
+            f"/api/admin/users/{_USER_A['id']}/migration-link", headers={"X-Admin-Token": _TOKEN}
+        ).json()
+        first_raw = urllib.parse.parse_qs(urllib.parse.urlparse(first["url"]).query)["token"][0]
+        second = self.client.post(
+            f"/api/admin/users/{_USER_A['id']}/migration-link", headers={"X-Admin-Token": _TOKEN}
+        )
+        self.assertEqual(second.status_code, 200)
+        second_raw = urllib.parse.parse_qs(urllib.parse.urlparse(second.json()["url"]).query)["token"][0]
+        self.assertNotEqual(first_raw, second_raw)
+        now = datetime.now(UTC)
+        rows = self._tokens()
+        self.assertEqual(len(rows), 2)
+        by_hash = {r["token_hash"]: r for r in rows}
+        old = by_hash[hashlib.sha256(first_raw.encode()).hexdigest()]
+        new = by_hash[hashlib.sha256(second_raw.encode()).hexdigest()]
+        self.assertIsNotNone(old["expires_at"])
+        old_exp = old["expires_at"] if not isinstance(old["expires_at"], str) \
+            else datetime.fromisoformat(old["expires_at"])
+        self.assertLessEqual(old_exp.replace(tzinfo=UTC), now)  # invalidated
+        self.assertIsNone(old["used_at"])  # expiry, never a redemption
+        new_exp = new["expires_at"] if not isinstance(new["expires_at"], str) \
+            else datetime.fromisoformat(new["expires_at"])
+        self.assertGreater(new_exp.replace(tzinfo=UTC), now)  # still live
+        self.assertIsNone(new["used_at"])
+
+    def test_migration_url_base_env_override(self):
+        """MIGRATION_URL_BASE replaces the default prefix (slash-normalized)."""
+        env = {"MIGRATION_URL_BASE": "https://admin.pagepocket.app///"}
+        with unittest.mock.patch.dict(_main_mod.os.environ, env):
+            resp = self.client.post(
+                f"/api/admin/users/{_USER_A['id']}/migration-link",
+                headers={"X-Admin-Token": _TOKEN},
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["url"].startswith("https://admin.pagepocket.app/migrate?token="))
 
 
 class TestUserPages(unittest.TestCase):

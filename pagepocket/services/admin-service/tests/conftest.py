@@ -64,9 +64,10 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 
-# Mirror of the prod schema admin-service reads (SELECT-only): auth_db.users,
-# archive_db.pages, archive_db.user_quotas. Column order matches the
-# respective ORM models in auth-/archive-service.
+# Mirror of the prod schema admin-service reads (and, for migration_tokens,
+# writes): auth_db.users, auth_db.migration_tokens, archive_db.pages,
+# archive_db.user_quotas. Column order mirrors the respective ORM models in
+# auth-/archive-service (migration_tokens = auth-service MigrationToken).
 _DDL = (
     """
     CREATE TABLE auth_db.users (
@@ -81,6 +82,16 @@ _DDL = (
         created_at DATETIME NOT NULL,
         last_login_at DATETIME,
         token_version INTEGER NOT NULL DEFAULT 1
+    )
+    """,
+    """
+    CREATE TABLE auth_db.migration_tokens (
+        id VARCHAR(36) PRIMARY KEY,
+        user_id VARCHAR(36) NOT NULL,
+        token_hash VARCHAR(64) UNIQUE NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME,
+        created_at DATETIME NOT NULL
     )
     """,
     """
@@ -106,21 +117,35 @@ _DDL = (
 )
 
 
+def _sqlite_utc_timestamp() -> str:
+    """MySQL UTC_TIMESTAMP() stand-in for SQLite: naive-UTC 'YYYY-MM-DD HH:MM:SS'."""
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def make_admin_engine():
     """In-memory SQLite with ATTACHed auth_db/archive_db schemas.
 
     StaticPool pins ONE connection (ATTACH is per-connection, so a pooled
     engine would scatter the schemas across connections); the single
     connection is shared across TestClient's threads via
-    check_same_thread=False.
+    check_same_thread=False. The connect-time hook registers the MySQL
+    UTC_TIMESTAMP() function the migration-token SQL uses, so prod
+    statements run verbatim on the test driver.
     """
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, event
 
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def _register_mysql_functions(dbapi_conn, _record):
+        dbapi_conn.create_function("UTC_TIMESTAMP", 0, _sqlite_utc_timestamp)
+
     with engine.connect() as conn:
         conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS auth_db")
         conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS archive_db")
