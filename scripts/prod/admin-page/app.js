@@ -205,14 +205,18 @@ export const TEMPLATE_VARIABLES = [
   "migration_expires_at",
 ];
 
-/** The SAME replacement rules as admin-service: `{{var}}` is replaced when the
- *  context carries a non-null value; unknown/absent placeholders stay as-is. */
+/** The SAME replacement rules as admin-service: `{{var}}` is replaced when
+ *  the context carries a non-null value — matched case-insensitively (the
+ *  server lowercases placeholder names AND context keys, so `{{Name}}`
+ *  renders exactly like `{{name}}`); unknown/absent placeholders stay as-is. */
 export function renderTemplate(str, ctx) {
-  const context = ctx && typeof ctx === "object" ? ctx : {};
+  const raw = ctx && typeof ctx === "object" ? ctx : {};
+  const context = {};
+  for (const [k, v] of Object.entries(raw)) context[String(k).toLowerCase()] = v;
   return String(str ?? "").replace(
     /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g,
     (m, key) => {
-      const v = context[key];
+      const v = context[key.toLowerCase()];
       return v === null || v === undefined ? m : String(v);
     },
   );
