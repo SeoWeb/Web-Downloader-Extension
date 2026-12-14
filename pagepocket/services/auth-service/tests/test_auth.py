@@ -668,6 +668,27 @@ class TestAuthServicer(unittest.TestCase):
         self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
         self.assertIsNone(self._last_login_at())
 
+    # -- created_via sign-up origin (admin-dashboard) --
+
+    def _created_via(self, email="alice@example.com"):
+        """Plain value read INSIDE the session — ORM instances go stale
+        (expired + detached) once db_session closes."""
+        with db_session(self.engine) as s:
+            user = s.query(User).filter(User.email == email).one_or_none()
+            return None if user is None else user.created_via
+
+    def test_register_stamps_created_via_password(self):
+        """The password form is an account origin: Register stamps it."""
+        self._register_raw()
+        self.assertEqual(self._created_via(), "password")
+
+    def test_login_does_not_overwrite_created_via(self):
+        """Sign-ins are not sign-ups: Login must leave the origin stamp."""
+        self._register_raw()
+        _resp, ctx = self._login()
+        self.assertIsNone(ctx.code)
+        self.assertEqual(self._created_via(), "password")
+
 
 class TestConcurrentRefresh(unittest.TestCase):
     """Rotation must be atomic: two simultaneous presentations of the SAME

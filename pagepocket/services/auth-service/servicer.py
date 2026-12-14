@@ -561,6 +561,9 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     user.google_sub = sub
             if user is None:
                 # (c) New user: no password, verified (Google did), free plan.
+                # created_via records the Google-button origin here ONLY —
+                # the returning-user and auto-link branches above must never
+                # stamp it (autolink attaches Google to an EXISTING account).
                 user = User(
                     email=email,
                     password_hash=None,
@@ -568,6 +571,7 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     plan="free",
                     is_verified=True,
                     google_sub=sub,
+                    created_via="google",
                 )
                 session.add(user)
                 try:
@@ -646,6 +650,7 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     name=name,
                     plan="free",
                     is_verified=False,
+                    created_via="password",
                     token_version=1,
                 )
                 session.add(user)

@@ -28,6 +28,7 @@ _USER_A = {
     "is_verified": 1,
     "password_hash": "hash",
     "google_sub": None,
+    "created_via": "password",
     "created_at": "2026-01-05T08:00:00",
     "last_login_at": "2026-12-14T09:30:00",
 }
@@ -39,6 +40,7 @@ _USER_B = {
     "is_verified": 0,
     "password_hash": None,
     "google_sub": "google-sub-bob",
+    "created_via": "google",
     "created_at": "2026-06-01T10:00:00",
     "last_login_at": None,
 }
@@ -186,8 +188,9 @@ class TestUsersOverview(unittest.TestCase):
         self.assertTrue(self.body["generated_at"].endswith("Z"))
         user_keys = {
             "id", "email", "name", "plan", "is_verified", "created_at",
-            "last_login_at", "last_download_at", "total_downloads",
-            "total_bytes", "total_mb", "stored_bytes", "stored_mb",
+            "last_login_at", "created_via", "last_download_at",
+            "total_downloads", "total_bytes", "total_mb", "stored_bytes",
+            "stored_mb",
         }
         for user in self.body["users"]:
             self.assertEqual(set(user.keys()), user_keys)
@@ -209,6 +212,7 @@ class TestUsersOverview(unittest.TestCase):
         self.assertEqual(alice["last_download_at"], "2026-12-10T12:00:00Z")
         self.assertEqual(alice["last_login_at"], "2026-12-14T09:30:00Z")
         self.assertEqual(alice["created_at"], "2026-01-05T08:00:00Z")
+        self.assertEqual(alice["created_via"], "password")
         self.assertTrue(alice["is_verified"])
         self.assertEqual(alice["plan"], "pro")
 
@@ -222,6 +226,7 @@ class TestUsersOverview(unittest.TestCase):
         self.assertEqual(bob["total_bytes"], 0)
         self.assertEqual(bob["total_mb"], 0.0)
         self.assertIsNone(bob["last_login_at"])
+        self.assertEqual(bob["created_via"], "google")
         self.assertFalse(bob["is_verified"])
 
     def test_empty_db_returns_empty_list_not_error(self):
@@ -251,12 +256,14 @@ class TestUserDetail(unittest.TestCase):
             {
                 "id", "email", "name", "plan", "is_verified", "created_at",
                 "last_login_at", "token_version", "has_password", "has_google",
+                "created_via",
             },
         )
         user = body["user"]
         self.assertEqual(user["id"], _USER_A["id"])
         self.assertTrue(user["has_password"])
         self.assertFalse(user["has_google"])
+        self.assertEqual(user["created_via"], "password")
         self.assertEqual(user["token_version"], 1)
         self.assertEqual(body["stats"]["total_downloads"], 3)
         self.assertEqual(body["stats"]["stored_bytes"], 7291456)
@@ -273,12 +280,38 @@ class TestUserDetail(unittest.TestCase):
         user = resp.json()["user"]
         self.assertFalse(user["has_password"])
         self.assertTrue(user["has_google"])
+        self.assertEqual(user["created_via"], "google")
         self.assertIsNone(user["last_login_at"])
         stats = resp.json()["stats"]
         self.assertIsNone(stats["pages_this_month"])
         self.assertIsNone(stats["quota_reset_at"])
         self.assertIsNone(stats["last_download_at"])
         self.assertEqual(stats["stored_bytes"], 0)
+
+    def test_legacy_user_created_via_serializes_as_null(self):
+        """Accounts created before origin tracking keep created_via NULL —
+        it must reach both payloads as JSON null, never a string."""
+        row = {
+            "id": "33333333-3333-3333-3333-333333333333",
+            "email": "legacy@example.com",
+            "name": "Legacy",
+            "plan": "free",
+            "is_verified": 1,
+            "password_hash": "hash",
+            "google_sub": None,
+            "created_at": "2020-01-01T00:00:00",
+            "last_login_at": None,
+        }
+        cols = ", ".join(row)
+        binds = ", ".join(f":{k}" for k in row)
+        sql(self.engine, f"INSERT INTO auth_db.users ({cols}) VALUES ({binds})", row)
+        client = TestClient(_main_mod.create_app(engine=self.engine, expected_token=_TOKEN))
+        listed = client.get("/api/admin/users", headers={"X-Admin-Token": _TOKEN}).json()["users"]
+        legacy = next(u for u in listed if u["id"] == row["id"])
+        self.assertIsNone(legacy["created_via"])
+        detail = client.get(f"/api/admin/users/{row['id']}", headers={"X-Admin-Token": _TOKEN})
+        self.assertEqual(detail.status_code, 200)
+        self.assertIsNone(detail.json()["user"]["created_via"])
 
     def test_unknown_user_is_404_not_found(self):
         resp = self.client.get("/api/admin/users/ghost", headers={"X-Admin-Token": _TOKEN})

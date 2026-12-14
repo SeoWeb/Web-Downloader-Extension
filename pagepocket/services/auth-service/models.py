@@ -30,6 +30,12 @@ class User(Base):
     # Google subject (id_token `sub`), unique when present. Nullable: password
     # accounts keep NULL until a first Google sign-in auto-links them.
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
+    # Explicit sign-up origin for the admin dashboard: "password" (Register)
+    # or "google" (GoogleAuth's NEW-user branch only). Nullable: accounts
+    # created before this column keep NULL (unknown/legacy). google_sub
+    # presence alone does NOT imply created-with-Google — GoogleAuth
+    # auto-links Google identities onto EXISTING password accounts.
+    created_via: Mapped[str | None] = mapped_column(String(20), nullable=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     plan: Mapped[str] = mapped_column(String(50), nullable=False, default="free")
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

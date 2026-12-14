@@ -141,6 +141,10 @@ tr.user-row:hover { background: var(--accent-soft); }
 .badge-ok { background: #e7f6ec; color: #15803d; border-color: #bfe8cd; }
 .badge-warn { background: var(--warn-bg); color: var(--warn-text); border-color: #f2dfa9; }
 
+/* sign-up origin badges (users.created_via) — cell badges, no inline offset */
+.badge.origin-google { background: #e7efff; color: #1d4ed8; border-color: #c7d8fb; margin-left: 0; }
+.badge.origin-password { background: #eef2f6; color: #4b5563; margin-left: 0; }
+
 .dot {
   display: inline-block;
   margin-left: 7px;

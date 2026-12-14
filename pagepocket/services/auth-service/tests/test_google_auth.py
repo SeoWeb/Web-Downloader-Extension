@@ -302,6 +302,7 @@ class TestGoogleAuth(unittest.TestCase):
                 email=user.email,
                 google_sub=user.google_sub,
                 password_hash=user.password_hash,
+                created_via=user.created_via,
                 plan=user.plan,
                 is_verified=user.is_verified,
             )
@@ -401,6 +402,53 @@ class TestGoogleAuth(unittest.TestCase):
         with db_session(self.engine) as s:
             after = s.query(User).filter(User.email == "alice@example.com").one().last_login_at
         self.assertEqual(after, before)
+
+    # -- created_via sign-up origin (admin-dashboard) --
+    # google_sub presence alone ≠ created-with-Google: the auto-link branch
+    # attaches a Google identity to an EXISTING password account, so only
+    # branch (c) (new user) may stamp created_via="google".
+
+    def test_new_google_user_stamps_created_via_google(self):
+        self._google(self._id_token())
+        user = self._user_by_email("guser@example.com")
+        self.assertEqual(user.google_sub, "google-sub-1")
+        self.assertEqual(user.created_via, "google")
+
+    def test_autolink_keeps_created_via_password(self):
+        """Auto-link to a verified password account: the account was created
+        by the password form — linking Google must NOT stamp/overwrite the
+        origin."""
+        self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
+        _resp, ctx = self._google(
+            self._id_token(sub="sub-alice", email="alice@example.com", name="Alice G")
+        )
+        self.assertIsNone(ctx.code)
+        user = self._user_by_email("alice@example.com")
+        self.assertEqual(user.google_sub, "sub-alice")
+        self.assertIsNotNone(user.password_hash)
+        self.assertEqual(user.created_via, "password")
+
+    def test_takeover_link_keeps_created_via_password(self):
+        """Unverified-account takeover: the password is dropped and Google is
+        linked, but the row was still ORIGINALLY created via Register — the
+        origin stamp is historical fact and must survive."""
+        self._register(email="victim@example.com", password="attacker-pass")
+        _resp, ctx = self._google(self._id_token(sub="sub-victim", email="victim@example.com"))
+        self.assertIsNone(ctx.code)
+        user = self._user_by_email("victim@example.com")
+        self.assertIsNone(user.password_hash)
+        self.assertEqual(user.google_sub, "sub-victim")
+        self.assertEqual(user.created_via, "password")
+
+    def test_returning_google_user_keeps_created_via(self):
+        """Branch (a): the google_sub match must not re-stamp anything."""
+        self._google(self._id_token(sub="stable-sub", email="original@example.com"))
+        second, ctx2 = self._google(self._id_token(sub="stable-sub", email="original@example.com"))
+        self.assertIsNone(ctx2.code)
+        self.assertEqual(second.user.id, self._user_by_email("original@example.com").id)
+        self.assertEqual(self._user_by_email("original@example.com").created_via, "google")
+        self.assertEqual(self._user_count(), 1)
 
     # -- Scenario: Google sign-in links an existing password account --
 

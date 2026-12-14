@@ -104,6 +104,14 @@ export function matchesFilter(u, q) {
   return [u?.email, u?.name].some((f) => String(f ?? '').toLowerCase().includes(needle));
 }
 
+/** Sign-up origin (users.created_via) → badge spec { label, cls, title },
+ *  or null for null/unknown values (legacy accounts) — rendered as "—". */
+export function originBadgeSpec(v) {
+  if (v === 'google') return { label: 'Google', cls: 'origin-google', title: 'Account created via Google sign-in' };
+  if (v === 'password') return { label: 'Password', cls: 'origin-password', title: 'Account created via the password form' };
+  return null;
+}
+
 /* ================= 2. API ================= */
 
 class ApiError extends Error {
@@ -141,10 +149,13 @@ const api = {
 const FREE_QUOTA_MB = 500;
 const HOT_MB = 400; // ≥80% of the free quota
 const DRIFT_MB = 1; // meter vs actual tolerance
+// users.created_via → detail-panel wording (null/unknown → "Unknown").
+const CREATED_VIA_LABELS = { google: 'Google login', password: 'Password form' };
 
 const USER_COLS = [
   { key: 'email', label: 'Email', type: 'string' },
   { key: 'name', label: 'Name', type: 'string' },
+  { key: 'created_via', label: 'Sign-up', type: 'string' },
   { key: 'created_at', label: 'Created', type: 'date' },
   { key: 'last_login_at', label: 'Last Login', type: 'date' },
   { key: 'last_download_at', label: 'Last Download', type: 'date' },
@@ -257,6 +268,12 @@ function planBadge(plan) {
   return el('span', { class: `badge plan-${p.toLowerCase()}`, title: `Plan: ${p}` }, p);
 }
 
+function originBadge(createdVia) {
+  const spec = originBadgeSpec(createdVia);
+  if (!spec) return el('span', { class: 'muted', title: 'Unknown sign-up origin (legacy account)' }, '—');
+  return el('span', { class: `badge ${spec.cls}`, title: spec.title }, spec.label);
+}
+
 function meter(mb) {
   const n = Number(mb);
   const pct = Number.isFinite(n) ? Math.max(0, Math.min(100, (n / FREE_QUOTA_MB) * 100)) : 0;
@@ -320,6 +337,7 @@ function userRow(u) {
   const tr = el('tr', { class: 'user-row' },
     emailCell,
     nameCell,
+    el('td', {}, originBadge(u.created_via)),
     el('td', { class: 'mono' }, fmtDateTime(u.created_at)),
     el('td', { class: 'mono' }, fmtDateTime(u.last_login_at)),
     el('td', { class: 'mono' }, fmtDateTime(u.last_download_at)),
@@ -451,6 +469,7 @@ function metaPanel(user, stats) {
 
   const dl = el('dl', { class: 'meta' },
     ...dd('User ID', el('span', { class: 'mono' }, id), copyBtn(id)),
+    ...dd('Created via', CREATED_VIA_LABELS[user.created_via] ?? 'Unknown'),
     ...dd('Created', ...utc(user.created_at)),
     ...dd('Last login', ...utc(user.last_login_at)),
     ...dd('Token version', el('span', { class: 'mono' }, String(user.token_version ?? '—'))),

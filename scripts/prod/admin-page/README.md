@@ -23,11 +23,18 @@ assets** — works fully offline. Hash-based routing (`#/` = users list,
 
 ## API contract (consumed here, implemented by the admin API service)
 
-- `GET /api/admin/users` — all users + `generated_at`
-- `GET /api/admin/users/{id}` — user + auth flags + usage stats
+- `GET /api/admin/users` — all users + `generated_at`; each user carries
+  `created_via` (`"google"` | `"password"` | `null` = legacy/unknown)
+- `GET /api/admin/users/{id}` — user + auth flags (incl. `created_via`) + usage stats
 - `GET /api/admin/users/{id}/pages` — downloaded pages
 - Errors are JSON `{"detail": "..."}` with 401/404/500; datetimes are UTC ISO-8601
   `Z` strings or null. All UI timestamps are rendered as `YYYY-MM-DD HH:MM` UTC.
+
+`created_via` is the explicit sign-up origin stamped at account creation
+(password form vs Google button). It is NOT derived from `google_sub`:
+Google sign-in auto-links onto existing password accounts, so those stay
+`"password"` (legacy accounts are `null`). The list shows it as a Sign-up
+badge; the detail panel as "Created via".
 
 ## Deployment
 

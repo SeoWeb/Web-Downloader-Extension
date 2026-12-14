@@ -74,6 +74,7 @@ _DDL = (
         email VARCHAR(255) UNIQUE NOT NULL,
         password_hash VARCHAR(255),
         google_sub VARCHAR(255),
+        created_via VARCHAR(20),
         name VARCHAR(255) NOT NULL,
         plan VARCHAR(50) NOT NULL,
         is_verified BOOLEAN NOT NULL,

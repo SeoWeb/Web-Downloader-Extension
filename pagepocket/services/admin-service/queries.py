@@ -49,6 +49,7 @@ _USERS_OVERVIEW_SQL = text(
         u.is_verified,
         u.created_at,
         u.last_login_at,
+        u.created_via,
         COUNT(p.id)                AS total_downloads,
         MAX(p.archived_at)         AS last_download_at,
         COALESCE(SUM(p.size_bytes), 0) AS stored_bytes,
@@ -58,7 +59,7 @@ _USERS_OVERVIEW_SQL = text(
     LEFT JOIN archive_db.user_quotas q ON q.user_id = u.id
     GROUP BY
         u.id, u.email, u.name, u.plan, u.is_verified, u.created_at,
-        u.last_login_at, q.total_bytes
+        u.last_login_at, u.created_via, q.total_bytes
     ORDER BY u.created_at ASC, {_ADMIN_ORDER_TIEBREAK}
     """
 )
@@ -76,6 +77,7 @@ _USER_DETAIL_SQL = text(
         u.token_version,
         (u.password_hash IS NOT NULL) AS has_password,
         (u.google_sub IS NOT NULL)    AS has_google,
+        u.created_via,
         q.pages_this_month            AS pages_this_month,
         q.quota_reset_at              AS quota_reset_at,
         COALESCE(q.total_bytes, 0)     AS total_bytes,
@@ -90,6 +92,7 @@ _USER_DETAIL_SQL = text(
         u.id, u.email, u.name, u.plan, u.is_verified, u.created_at,
         u.last_login_at, u.token_version,
         (u.password_hash IS NOT NULL), (u.google_sub IS NOT NULL),
+        u.created_via,
         q.pages_this_month, q.quota_reset_at, q.total_bytes
     """
 )
@@ -173,6 +176,7 @@ def fetch_users_overview(engine) -> list[dict]:
             "is_verified": bool(r["is_verified"]),
             "created_at": utc_iso(r["created_at"]),
             "last_login_at": utc_iso(r["last_login_at"]),
+            "created_via": r["created_via"],
             "last_download_at": utc_iso(r["last_download_at"]),
             "total_downloads": int(r["total_downloads"] or 0),
             "total_bytes": int(r["total_bytes"] or 0),
@@ -203,6 +207,8 @@ def fetch_user_detail(engine, user_id: str) -> dict | None:
             "token_version": int(r["token_version"] or 1),
             "has_password": bool(r["has_password"]),
             "has_google": bool(r["has_google"]),
+            # Sign-up origin: "password" | "google" | None (legacy/unknown).
+            "created_via": r["created_via"],
         },
         "stats": {
             "total_downloads": int(r["total_downloads"] or 0),
