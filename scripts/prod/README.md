@@ -1181,7 +1181,7 @@ the repo and on the host together.
 | `setup-admin-page.sh`                  | provision the admin dashboard vhost inputs (§18): generate-if-missing `ADMIN_API_TOKEN` + `DB_PASSWORD_ADMIN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated), stage the nginx token conf as a 0600 file, print the exact sudo bundle (rsync UI → `/var/www/admin.pagepocket.app/`, token conf install, INTERACTIVE htpasswd, port-80 edit, §15b cert expand, 443 site, reload, Cloudflare DNS). Runs as siim, never calls sudo (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `create-admin-db-user.sh`              | one-time admin DB user (§18/§18a): `pagepocket_admin`@`%` with SELECT ONLY on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas` plus SELECT,INSERT,UPDATE on `auth_db.migration_tokens` (REVOKE-first convergence), evidence via SHOW GRANTS + a live probe (SELECT-ok ×5, migration_tokens INSERT/UPDATE-ok rolled back, users UPDATE-denied); no container restarts (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `setup-mail-inbox.sh`                  | provision the admin mail inbox env keys (§19): generate-if-missing `MAIL_INGEST_TOKEN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated; values never printed, only masked lengths), WARN loudly if the owner-provided `SMTP_PASSWORD` is missing (never generated; outbound is backend → Cloudflare Email Service SMTP — no relay keys), print the post-steps checklist (create-mail-db.sh → Cloudflare worker deploy per `cloudflare/email-worker/README.md` → operator-ensure `SMTP_*`/`MAIL_FROM` + admin-service restart → sudo vhost edit for the ingest location → probes). Runs as siim, never calls sudo (dry-run by default)
-| `create-mail-db.sh`                    | one-time mail inbox schema (§19): `mail_db` (utf8mb4, init.sql-style) + `mail_db.emails` (§19 schema, `provider_message_id` UNIQUE dedupe key) + `pagepocket_admin` grant convergence — SELECT,INSERT,UPDATE on `mail_db.*` plus the re-granted §18/§18a tables (REVOKE ALL first; NO DELETE/DDL), evidence via SHOW GRANTS + rolled-back INSERT/UPDATE/SELECT probe (zero residue) + DELETE-denied probe; no container restarts (dry-run by default)
+| `create-mail-db.sh`                    | one-time mail inbox schema (§19): `mail_db` (utf8mb4, init.sql-style) + `mail_db.emails` (§19 schema, `provider_message_id` UNIQUE dedupe key, template-send columns `user_id`/`template_id`/`template_name` with `idx_user`/`idx_template`) + `mail_db.email_templates` (reusable outbound templates; the "Google login switch" seed is INSERT IGNORE with a fixed id — re-runs never overwrite owner edits) + `pagepocket_admin` grant convergence — SELECT,INSERT,UPDATE on `mail_db.*` plus the re-granted §18/§18a tables (REVOKE ALL first; NO DELETE/DDL), evidence via SHOW GRANTS + rolled-back INSERT/UPDATE/SELECT probe (zero residue) + DELETE-denied probe; no container restarts (dry-run by default)
 | `archive-maintenance/loop.py`          | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ## 13. close-cloud-lifecycle-gaps deploy record (2026-10-16)
@@ -2206,7 +2206,10 @@ Artifacts:
   written against the live docs 2026-12** — onboarding, deploy, routing
   rule, SPF/DKIM/DMARC, tests, rollback; read it before any Cloudflare step)
 - `scripts/prod/create-mail-db.sh` — `mail_db` schema (utf8mb4, same as
-  init.sql) + `pagepocket_admin` grant convergence (SELECT,INSERT,UPDATE on
+  init.sql): `emails` (incl. the template-send columns `user_id` /
+  `template_id` / `template_name`) + `email_templates` with the seeded
+  "Google login switch" template (INSERT IGNORE + fixed id — see Templates
+  below) + `pagepocket_admin` grant convergence (SELECT,INSERT,UPDATE on
   `mail_db.*` + re-granted §18/§18a set; REVOKE-first, probes, dry-run
   default)
 - `scripts/prod/setup-mail-inbox.sh` — generates-if-missing
@@ -2240,6 +2243,36 @@ outbound:  dashboard reply → admin-service
            relay route, no sender secret)
 ```
 
+### Templates
+
+Reusable outbound templates live in `mail_db.email_templates` (name,
+`subject_template`, `body_template` MEDIUMTEXT with `{{placeholder}}`
+variables, `created_at`/`updated_at`). A send that used a template records
+it on the mail row itself — `emails.user_id` / `template_id` /
+`template_name` (indexed `idx_user` / `idx_template`) — so the per-user
+template history lives in the **dashboard user page**, not in the template
+table.
+
+`create-mail-db.sh` seeds ONE template with `INSERT IGNORE` and a FIXED id
+(`00000000-0000-4000-8000-000000000001`) — **idempotent**: re-running the
+script NEVER overwrites edits an owner made to the template. Seeded:
+"Google login switch" (`Switch PagePocket to Google sign-in`) — the
+Google-only sign-in migration notice; the body uses plain hyphens instead
+of em/en-dashes deliberately (email-client safety).
+
+Template variables (unknown placeholders render as-is — they are NOT
+stripped):
+
+| Variable | Replaced with |
+| --- | --- |
+| `{{email}}` | recipient's email address |
+| `{{name}}` | recipient's display name |
+| `{{migration_link}}` | the one-time personal migration link |
+| `{{migration_expires_at}}` | when that link expires |
+
+(The admin-service/UI siblings on this branch own the rendering; this list
+is the placeholder contract.)
+
 ### Env keys (`pagepocket/.env`, 0600 — never committed)
 
 | Key | Set by | Notes |
@@ -2268,8 +2301,9 @@ admin-service`).
 0. Precondition: admin-service (with `POST /api/admin/mail/ingest` +
    the outbound SMTP mailer) is deployed — backend change.
 1. **siim, no sudo** — `bash scripts/prod/create-mail-db.sh` (dry-run,
-   review) → `--yes`: `mail_db.emails` + grant convergence (incl. the
-   rolled-back INSERT/UPDATE/SELECT probe and the DELETE-denied probe).
+   review) → `--yes`: `mail_db.emails` + `mail_db.email_templates` (incl.
+   the INSERT IGNORE "Google login switch" seed) + grant convergence (incl.
+   the rolled-back INSERT/UPDATE/SELECT probe and the DELETE-denied probe).
 2. **siim, no sudo** — `bash scripts/prod/setup-mail-inbox.sh` (dry-run) →
    `--yes`: writes the ingest token into `pagepocket/.env` (0600, backed
    up); heed its loud WARNING if `SMTP_PASSWORD` is still missing.

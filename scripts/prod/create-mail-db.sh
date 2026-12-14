@@ -9,7 +9,18 @@
 #                     direction ('in'/'out'), from/to/subject, text/html
 #                     bodies, attachment METADATA (JSON — names+sizes only,
 #                     contents never stored), status/error, the provider
-#                     message id (UNIQUE — inbound dedupe key), read_at.
+#                     message id (UNIQUE — inbound dedupe key), read_at,
+#                     plus the template-send columns user_id/template_id/
+#                     template_name (WHICH user got WHICH template — the
+#                     per-user send history lives in the dashboard user
+#                     page, not here).
+#
+#   mail_db.email_templates — reusable outbound mail templates: name,
+#                     subject_template, body_template (MEDIUMTEXT with
+#                     {{placeholder}} variables; unknown placeholders
+#                     render as-is). Seeded ONCE with the "Google login
+#                     switch" template via INSERT IGNORE + a FIXED id:
+#                     idempotent — re-runs NEVER overwrite owner edits.
 #
 #   pagepocket_admin@'%' — SELECT,INSERT,UPDATE on mail_db.* (schema-level).
 #     This is the SAME user §18 provisioned (DB_PASSWORD_ADMIN); it keeps
@@ -36,14 +47,17 @@
 #   1. read DB_PASSWORD_ADMIN from pagepocket/.env; missing = generated
 #      (openssl rand -hex 24) and written back (0600, .bak-<ts>)
 #   2. CREATE DATABASE IF NOT EXISTS mail_db (utf8mb4) + CREATE TABLE IF
-#      NOT EXISTS mail_db.emails (coordinator-fixed schema, below), then
+#      NOT EXISTS mail_db.emails + mail_db.email_templates (coordinator-
+#      fixed schemas, below) + the INSERT IGNORE seed template ("Google
+#      login switch", fixed id — idempotent, owner-edit-safe), then
 #      CREATE USER IF NOT EXISTS + ALTER USER (rotate) + REVOKE ALL
 #      PRIVILEGES, GRANT OPTION (converge: strip strays at every level)
 #      + the FULL grant set + FLUSH PRIVILEGES, inside the running mysql
 #      container (credentials via a short-lived 0600 defaults file — never
 #      in argv, never in the host process list)
 #   3. evidence: SHOW GRANTS + a live probe AS pagepocket_admin (SELECT ok
-#      on mail_db.emails; INSERT + UPDATE + SELECT inside a ROLLED-BACK
+#      on mail_db.emails + mail_db.email_templates; INSERT + UPDATE +
+#      SELECT inside a ROLLED-BACK
 #      transaction — the probe leaves NO rows; a final COUNT proves 0 rows
 #      remained; DELETE is DENIED — least-privilege proof)
 #   4. print a summary WITHOUT secrets
@@ -120,11 +134,27 @@ EMAILS_DDL="CREATE TABLE IF NOT EXISTS \`mail_db\`.\`emails\` (
   status VARCHAR(20) NULL,
   error TEXT NULL,
   provider_message_id VARCHAR(255) NULL,
+  user_id CHAR(36) NULL,
+  template_id CHAR(36) NULL,
+  template_name VARCHAR(255) NULL,
   read_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_provider_message_id (provider_message_id),
+  KEY idx_user (user_id),
+  KEY idx_template (template_id),
   KEY idx_created (created_at),
   KEY idx_from (from_addr)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+
+# Reusable outbound templates (same ENGINE/charset convention as emails;
+# do not change here and in admin-service independently).
+TEMPLATES_DDL="CREATE TABLE IF NOT EXISTS \`mail_db\`.\`email_templates\` (
+  id CHAR(36) PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  subject_template VARCHAR(998) NOT NULL,
+  body_template MEDIUMTEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 
 MODE="dry-run"
@@ -162,6 +192,34 @@ ROOT_PW="$(env_var "$PP_ENV" MYSQL_ROOT_PASSWORD)"; ROOT_PW="${ROOT_PW:-pagepock
 
 # sql_quote VALUE — single SQL literal (doubles embedded quotes).
 sql_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
+
+# Seed template body — single-quoted heredoc so nothing expands (the
+# {{placeholders}} must reach SQL verbatim). Plain hyphens instead of
+# em/en-dashes DELIBERATELY (email-client safety). Multi-line literal is
+# passed through sql_quote like every other statement's literals.
+SEED_TEMPLATE_BODY="$(cat <<'PP_SEED_BODY'
+Hi {{name}},
+
+PagePocket now signs in with Google only. Open your personal link below and choose "Continue with Google" - your account and all your saved pages stay exactly as they are. If your Google email is different from your current one, your account will simply switch to the Google email.
+
+{{migration_link}}
+
+The link works once and expires on {{migration_expires_at}}.
+
+Any questions? Just reply to this email.
+
+- The PagePocket team
+PP_SEED_BODY
+)"
+# INSERT IGNORE + FIXED id: a re-run (or any later create-mail-db.sh run)
+# can never overwrite edits an owner made to the template in the dashboard
+# — idempotent seeding, owner-edit-safe.
+SEED_TEMPLATE_SQL="INSERT IGNORE INTO \`mail_db\`.\`email_templates\`
+  (id, name, subject_template, body_template)
+  VALUES ('00000000-0000-4000-8000-000000000001',
+          'Google login switch',
+          'Switch PagePocket to Google sign-in',
+          $(sql_quote "$SEED_TEMPLATE_BODY"));"
 
 # Execute SQL inside the mysql container as root; credentials via a short-lived
 # 0600 defaults file created INSIDE the container (never in argv, never in the
@@ -207,11 +265,19 @@ log "  schema   : CREATE DATABASE IF NOT EXISTS $MAIL_DB"
 log "             (utf8mb4/utf8mb4_unicode_ci — same as init.sql schemas)"
 log "             CREATE TABLE IF NOT EXISTS ${MAIL_DB}.emails (§19 schema:"
 log "             direction/from/to/subject/text/html/attachments-JSON-"
-log "             metadata/status/error/provider_message_id UNIQUE/read_at)"
+log "             metadata/status/error/provider_message_id UNIQUE/"
+log "             user_id/template_id/template_name/read_at + idx_user/"
+log "             idx_template indexes)"
+log "             CREATE TABLE IF NOT EXISTS ${MAIL_DB}.email_templates"
+log "             (reusable outbound templates: name/subject_template/"
+log "             body_template with {{placeholder}} variables)"
+log "             seed: INSERT IGNORE 'Google login switch' (fixed id —"
+log "             idempotent: re-runs NEVER overwrite owner edits)"
 log "  grants   : ${ADMIN_USER}@'%': $(grants_summary)"
 log "  converge : REVOKE ALL PRIVILEGES, GRANT OPTION, then re-grant the"
 log "             COMPLETE set above (mail_db.* + the §18/§18a tables)"
-log "  evidence : SHOW GRANTS + SELECT-ok on ${MAIL_DB}.emails,"
+log "  evidence : SHOW GRANTS + SELECT-ok on ${MAIL_DB}.emails +"
+log "             ${MAIL_DB}.email_templates (seed present),"
 log "             INSERT+UPDATE+SELECT-ok inside a ROLLED-BACK transaction"
 log "             (no probe rows left), DELETE-denied probe AS the user"
 log "  restarts : NONE (admin-service already runs as this user)"
@@ -234,9 +300,11 @@ fi
 ADMIN_PW="$(env_var "$PP_ENV" "$ADMIN_KEY")"
 
 # --- 2. schema + CREATE/REVOKE/GRANT inside the container ----------------------
-log "creating schema ${MAIL_DB}.emails (IF NOT EXISTS — idempotent) ..."
+log "creating schema ${MAIL_DB}.emails + ${MAIL_DB}.email_templates + seed (IF NOT EXISTS / INSERT IGNORE — idempotent) ..."
 if ! sql_exec "CREATE DATABASE IF NOT EXISTS \`$MAIL_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-$EMAILS_DDL"; then
+$EMAILS_DDL
+$TEMPLATES_DDL
+$SEED_TEMPLATE_SQL"; then
   log "ERROR: schema pass FAILED — see mysql output above"
   log "  rollback: DROP DATABASE $MAIL_DB; (deletes mail data!) or fix the mysql error; re-run."
   exit 1
@@ -275,9 +343,12 @@ log "  INSERT+UPDATE+SELECT must succeed inside a rolled-back transaction,"
 log "  DELETE must be denied) ..."
 fail=0
 
-# SELECT probe (also proves the table exists + credentials work).
-if ! admin_exec "SELECT COUNT(*) FROM \`$MAIL_DB\`.\`emails\`;" >/dev/null; then
-  log "ERROR: SELECT on ${MAIL_DB}.emails failed — grants, schema, or ${ADMIN_KEY} are wrong"
+# SELECT probe (also proves the tables exist + credentials work; the
+# templates SELECT doubles as the seed check — the seeded template must be
+# readable AS the admin user).
+if ! admin_exec "SELECT COUNT(*) FROM \`$MAIL_DB\`.\`emails\`;
+SELECT COUNT(*) AS seeded_templates FROM \`$MAIL_DB\`.\`email_templates\`;" >/dev/null; then
+  log "ERROR: SELECT on ${MAIL_DB}.emails / ${MAIL_DB}.email_templates failed — grants, schema, or ${ADMIN_KEY} are wrong"
   fail=1
 fi
 
@@ -300,8 +371,13 @@ SELECT COUNT(*) AS residue FROM \`$MAIL_DB\`.\`emails\` WHERE provider_message_i
   fail=1
 else
   log "INSERT+UPDATE+SELECT on ${MAIL_DB}.emails OK (probe transaction rolled back)"
-  if printf '%s' "$probe_out" | grep -qv 'residue[[:space:]]*0'; then
-    log "ERROR: probe row SURVIVED the rollback — investigate ${MAIL_DB}.emails"
+  # residue = the value line following the "residue" column header in the
+  # probe output (NOT grep -v: every other line — e.g. the probe_rows
+  # header — would trip an inverted per-line match). Unreadable output
+  # FAILS the check (fail-closed), it never silently passes.
+  residue="$(printf '%s' "$probe_out" | awk '/^residue[[:space:]]*$/{getline; print; exit}')"
+  if [ "${residue:-unreadable}" != "0" ]; then
+    log "ERROR: probe row SURVIVED the rollback (residue=${residue:-unreadable}) — investigate ${MAIL_DB}.emails"
     fail=1
   else
     log "residue check OK — zero probe rows left in ${MAIL_DB}.emails"
@@ -326,7 +402,9 @@ fi
 
 # --- 4. summary (no secrets) ----------------------------------------------------
 log "==================== mail db summary ===================="
-log "  schema  : $MAIL_DB.emails (utf8mb4/utf8mb4_unicode_ci, §19 schema)"
+log "  schema  : $MAIL_DB.emails + $MAIL_DB.email_templates"
+log "            (utf8mb4/utf8mb4_unicode_ci, §19 schemas; 'Google login"
+log "            switch' seed via INSERT IGNORE — owner-edit-safe)"
 log "  grants  : $(grants_summary)"
 log "  env     : $PP_ENV ($ADMIN_KEY; backup: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
