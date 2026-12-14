@@ -231,15 +231,16 @@ export const TEMPLATE_SAMPLE_CONTEXT = {
 };
 
 /** Real-data context for the per-user live preview: the name falls back to the
- *  email local-part; the migration link/expiry only materialise on send. */
+ *  email local-part. {{migration_link}} / {{migration_expires_at}} are
+ *  deliberately NOT in the context — renderTemplate leaves absent variables
+ *  visible as-is (a fresh one-time link is minted on send; the link note under
+ *  the send panel explains that). */
 export function userTemplateContext(user) {
   const email = String(user?.email ?? "");
   const local = email.includes("@") ? email.slice(0, email.indexOf("@")) : email;
   return {
     email,
     name: user?.name || local || "user",
-    migration_link: "(a fresh one-time link will be generated on send)",
-    migration_expires_at: "(stamped when the mail is sent)",
   };
 }
 
@@ -490,6 +491,7 @@ const state = {
     error: null,
     loadedAt: null,
     seq: 0, // guards against stale list responses
+    full: new Map(), // template id → full row (GET /templates/{id}); list rows omit body_template — send-panel preview cache, kept fresh at the save/delete sites
   },
   mail: {
     emails: [], // accumulated list rows, newest first (incl. "Load more")
@@ -1234,14 +1236,37 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
     list.find((t) => String(t?.id ?? "") === String(select.value ?? "")) ??
     null;
 
-  /** Live preview of subject + body rendered against the REAL user data. */
-  function renderPreview() {
-    const t = currentTemplate();
-    if (!t) {
-      previewBox.hidden = true;
-      linkNote.hidden = true;
-      return;
-    }
+  /** FULL row for a template. List rows omit body_template by design, so the
+   *  body preview (and the migration-link note) must come from
+   *  GET /api/admin/mail/templates/{id}: rows that already carry a body
+   *  resolve immediately, otherwise the per-id cache in state.templates.full
+   *  serves repeats and dedups concurrent fetches (the in-flight promise is
+   *  stored until it settles). Failures are never cached — re-selecting
+   *  retries. */
+  function fullTemplate(t) {
+    if (t && typeof t.body_template === "string") return Promise.resolve(t);
+    const id = String(t?.id ?? "");
+    const hit = state.templates.full.get(id);
+    if (hit) return Promise.resolve(hit); // cached row or shared in-flight fetch
+    const p = api.template(id).then((full) => {
+      state.templates.full.set(id, full); // resolved row replaces the promise
+      return full;
+    });
+    p.catch(() => {
+      if (state.templates.full.get(id) === p) state.templates.full.delete(id);
+    });
+    state.templates.full.set(id, p);
+    return p;
+  }
+
+  /** Live preview of subject + body rendered against the REAL user data.
+   *  Paints synchronously when the row already carries a body_template; list
+   *  rows fetch the full row first (Send stays disabled until it lands).
+   *  Migration placeholders stay visible as-is — they are minted on send,
+   *  which the link note under the panel covers. */
+  let previewSeq = 0; // stale-guard: only the latest selection may paint
+
+  function paintPreview(full) {
     const ctx = userTemplateContext(user);
     previewBox.hidden = false;
     previewBox.replaceChildren(
@@ -1252,12 +1277,53 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
         el(
           "span",
           { class: "send-preview-subject" },
-          renderTemplate(t.subject_template, ctx),
+          renderTemplate(full.subject_template, ctx),
         ),
       ),
-      el("pre", { class: "send-preview-body" }, renderTemplate(t.body_template, ctx)),
+      el(
+        "pre",
+        { class: "send-preview-body" },
+        renderTemplate(full.body_template, ctx),
+      ),
     );
-    linkNote.hidden = !templateUsesMigrationLink(t);
+    linkNote.hidden = !templateUsesMigrationLink(full);
+    sendBtn.disabled = false; // resolved — sending is possible again
+  }
+
+  function renderPreview() {
+    const t = currentTemplate();
+    if (!t) {
+      previewBox.hidden = true;
+      linkNote.hidden = true;
+      sendBtn.disabled = false; // back to the initial "no choice" state
+      return;
+    }
+    if (typeof t.body_template === "string") {
+      paintPreview(t); // already a full row — nothing to fetch
+      return;
+    }
+    const seq = ++previewSeq;
+    const id = String(t.id);
+    sendBtn.disabled = true; // unresolved — nothing to send yet
+    previewBox.hidden = false;
+    linkNote.hidden = true;
+    previewBox.replaceChildren(
+      el("p", { class: "muted" }, "Loading template…"),
+    );
+    fullTemplate(t).then(
+      (full) => {
+        if (seq !== previewSeq || String(select.value ?? "") !== id) return; // stale selection
+        err.hidden = true;
+        paintPreview(full);
+      },
+      (e) => {
+        if (seq !== previewSeq || String(select.value ?? "") !== id) return;
+        err.textContent = e?.message || "Could not load the template.";
+        err.hidden = false;
+        previewBox.hidden = true;
+        // Send stays disabled — the template body never arrived.
+      },
+    );
   }
 
   select.addEventListener("change", () => {
@@ -1276,12 +1342,13 @@ export function buildSendEmailPanel(user, templates, opts = {}) {
     sendBtn.disabled = true; // one send per click — no double POSTs
     sendBtn.textContent = "Sending…";
     try {
-      const payload = await api.sendTemplate(userId, t.id);
-      (opts.onSent ?? onTemplateSent)(payload, t);
+      const full = await fullTemplate(t); // list rows lack body_template — resolve first
+      const payload = await api.sendTemplate(userId, full.id);
+      (opts.onSent ?? onTemplateSent)(payload, full);
     } catch (e) {
       err.textContent = e?.message || "Something went wrong.";
       err.hidden = false;
-      sendBtn.disabled = false;
+      sendBtn.disabled = false; // allow a retry (mirrors the compose modal)
       sendBtn.textContent = "Send";
     }
   }
@@ -2251,6 +2318,7 @@ export async function deleteTemplate(t) {
   if (!askConfirm(deleteConfirmText(t))) return;
   try {
     await api.templateDelete(t.id);
+    state.templates.full.delete(String(t?.id ?? "")); // drop the stale full row
     showToast("Template deleted.");
   } catch (err) {
     showToast(err?.message || "Delete failed.");
@@ -2429,6 +2497,9 @@ export function openTemplateEditor(opts = {}) {
       const row = isEdit
         ? await api.templateUpdate(template.id, payload)
         : await api.templateCreate(payload);
+      if (typeof row?.body_template === "string")
+        state.templates.full.set(String(row.id), row); // keep the send-panel preview cache fresh
+      else if (isEdit) state.templates.full.delete(String(template.id));
       close();
       (opts.onSaved ?? (() => {}))(row);
     } catch (e) {

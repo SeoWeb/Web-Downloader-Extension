@@ -139,9 +139,13 @@ links (the older grant set cannot INSERT).
 - **Send email panel** (user detail, after the account/migration metadata):
   a template `<select>` (options carry name + sent count), a **live preview**
   of the rendered subject/body against the REAL user data (name falls back to
-  the email local-part), the placeholder note "(a fresh one-time link will be
-  generated on send)" for migration templates plus the warning that sending
-  will invalidate any previous link. Send POSTs `{template_id}`; success
+  the email local-part; `{{migration_link}}` / `{{migration_expires_at}}` stay
+  visible as-is — they are minted on send, which the note below the panel
+  covers). List rows omit `body_template`, so selecting a template fetches the
+  full row from `GET /api/admin/mail/templates/{id}` (per-id cache in
+  `state.templates.full`, kept fresh at the template save/delete sites);
+  Send stays disabled until the row resolves, fetch failures render inline
+  (re-selecting retries). Send POSTs `{template_id}`; success
   shows a toast (with a link-generated note when a migration link was
   minted), refreshes the email history panel and the inbox unread badge;
   404/502/503 details render inline and re-enable the button (disabled while
