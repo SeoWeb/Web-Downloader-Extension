@@ -61,3 +61,27 @@ class RefreshToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class MigrationToken(Base):
+    """One-time account-migration links (google-only-auth).
+
+    Admin-generated for password-created users when password auth is
+    disabled server-wide: redeeming the raw token during GoogleAuth attaches
+    the verified Google identity to the token's existing account. Only the
+    SHA-256 hash is stored (the raw token lives in the admin-issued link) —
+    same secret-hygiene as RefreshToken/Redis pwreset tokens. Redemption is
+    a conditional UPDATE (used_at IS NULL + unexpired), mirroring the
+    Refresh single-use claim, so two concurrent presentations cannot both
+    win.
+    """
+
+    __tablename__ = "migration_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # NULL = unclaimed; set by the atomic claim UPDATE on first redemption.
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now)

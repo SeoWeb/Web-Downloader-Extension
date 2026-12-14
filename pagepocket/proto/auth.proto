@@ -42,6 +42,13 @@ message GoogleAuthRequest {
   string code = 1;
   string code_verifier = 2;
   string redirect_uri = 3;
+  // google-only-auth: one-time account-migration token (admin-generated) for
+  // password-created users. Non-empty switches GoogleAuth into redemption
+  // mode: the verified Google identity is attached to the token's EXISTING
+  // account (email switched to the Google email when different, password
+  // login removed, sessions revoked) instead of the normal match/auto-link/
+  // create branches. Empty = normal sign-in.
+  string migration_token = 4;
 }
 
 message VerifyRequest {

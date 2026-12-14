@@ -84,6 +84,13 @@ services:
       # production requires real values via the prod overlay + host .env.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # google-only-auth (HARD CUT): password login + signup are disabled
+      # server-wide; existing password users convert via admin-issued
+      # migration links redeemed during Google sign-in. Deliberately
+      # hardcoded — no ${VAR} interpolation, no .env override. ROLLBACK:
+      # change BOTH compose values (auth-service AND api-gateway) to "false"
+      # and redeploy. See .env.example.
+      PASSWORD_AUTH_DISABLED: "true"
       # fix-register-user-enumeration: optional outbound mail (shared/mailer.py).
       # Passthrough only, no committed secret. With SMTP_HOST unset/empty the
       # mailer is log-only (mail is skipped, nothing fails). In prod the base
@@ -263,6 +270,11 @@ services:
       # disables nothing on the gateway; production requires real values.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # google-only-auth (HARD CUT): mirrors auth-service above — the gateway
+      # answers /register with an honest 403 without an RPC round-trip (the
+      # servicer guard stays the authoritative backstop). ROLLBACK: change
+      # BOTH values (auth-service AND api-gateway) to "false" and redeploy.
+      PASSWORD_AUTH_DISABLED: "true"
       # fix-archived-page-pipeline E: HMAC key for signed asset tokens
       # (credential-less viewer subresource loads). MUST equal the BFF's
       # ASSET_TOKEN_SECRET (host frontend/.env.production.local). Empty =

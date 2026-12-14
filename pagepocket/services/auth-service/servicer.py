@@ -26,17 +26,34 @@ import auth_pb2_grpc
 # StatusResponse lives in common.proto (single source of truth since
 # harden-pagepocket-platform): auth.proto no longer defines its own.
 import common_pb2
-from config import app_base_url, google_credentials
+from config import app_base_url, google_credentials, password_auth_disabled
 from db import db_session, get_engine
 from jwt_utils import issue_access_token, issue_refresh_token, verify_access_token
 from mailer import email_fingerprint, mask_email, send_best_effort
-from models import RefreshToken, User, _now
+from models import MigrationToken, RefreshToken, User, _now
 
 logger = logging.getLogger(__name__)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# --- Google-only auth (hard cut) ---------------------------------------------
+# One constant detail per gated RPC. The guards are unconditional when the
+# flag is on, so these leak nothing (no enumeration surface): every caller
+# gets the same refusal no matter what they sent.
+_REGISTER_DISABLED_DETAIL = "registration is disabled; use Google sign-in"
+_LOGIN_DISABLED_DETAIL = "password sign-in has been disabled; use Google"
+# Migration-link redemption (GoogleAuth + request.migration_token): these
+# are deliberately SPECIFIC — unlike the Google failure detail there is no
+# enumeration risk (tokens are 256-bit random), and the /migrate page must
+# tell the user WHY their link failed. Dead-token modes (unknown / expired /
+# already consumed / user gone) still share ONE detail so replay probing
+# learns nothing.
+_MIGRATION_DEAD_DETAIL = "migration link is invalid or expired"
+_MIGRATION_SUB_CONFLICT_DETAIL = "account is already linked to a different Google account"
+_MIGRATION_SUB_TAKEN_DETAIL = "google account is already linked to another account"
+_MIGRATION_EMAIL_TAKEN_DETAIL = "that email is already in use"
 
 # --- Google sign-in (easier-auth D4/D5) -------------------------------------
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -506,6 +523,13 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
 
         # Verification succeeded — only now is the DB touched.
         with db_session(self.engine) as session:
+            # google-only-auth redemption mode: a non-empty migration_token
+            # NEVER runs the match/auto-link/create branches below — the
+            # admin-issued link is authoritative about WHICH account the
+            # verified Google identity attaches to.
+            if request.migration_token:
+                return self._redeem_migration_token(session, request, context, sub, email)
+
             # (a) Returning Google user: match on google_sub, no email logic.
             removed_password_login = False
             user = session.execute(
@@ -595,6 +619,121 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
             )
 
     @staticmethod
+    def _migration_fail(context, detail: str) -> auth_pb2.AuthResponse:
+        """Answer a failed migration redemption.
+
+        Callers have ALREADY rolled the session back (the conditional claim
+        UPDATE above must never survive a failed redemption — the link stays
+        unconsumed); this only stamps the specific detail the /migrate page
+        needs to tell the user why their link failed. Specificity is safe
+        here: tokens are 256-bit random, so there is no enumeration surface
+        (contrast _GOOGLE_FAIL_DETAIL).
+        """
+        context.set_code(grpc.StatusCode.FAILED_PRECONDITION)
+        context.set_details(detail)
+        return auth_pb2.AuthResponse()
+
+    def _redeem_migration_token(
+        self, session, request, context, sub: str, email: str
+    ) -> auth_pb2.AuthResponse:
+        """google-only-auth redemption: attach a verified Google identity to
+        the migration link's EXISTING account (called INSIDE the open
+        db_session of GoogleAuth, after the ID token verified).
+
+        The link is claimed atomically FIRST (conditional UPDATE — two
+        concurrent presentations cannot both win, mirroring Refresh's
+        single-use claim), then every conflict is checked BEFORE any
+        mutation. Each failure rolls the transaction back — a consumed link
+        must never be lost to a failed redemption — and returns a SPECIFIC
+        FAILED_PRECONDITION detail (see _migration_fail). Success switches
+        the account email to the Google email when different, removes the
+        password, revokes every session (refresh rows deleted + token
+        version bumped) and issues a fresh pair. The unverified-takeover
+        notification flow deliberately does NOT run: the admin-issued link
+        is authoritative — the account owner requested this conversion.
+        """
+        token_hash = hashlib.sha256(request.migration_token.encode()).hexdigest()
+
+        # 1. Atomic single-use claim: only an unclaimed, unexpired row
+        # updates (rowcount 1); every dead-token mode shares one detail.
+        claimed = session.execute(
+            update(MigrationToken)
+            .where(MigrationToken.token_hash == token_hash)
+            .where(MigrationToken.used_at.is_(None))
+            .where(MigrationToken.expires_at > _now())
+            .values(used_at=_now())
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if claimed != 1:
+            session.rollback()
+            return self._migration_fail(context, _MIGRATION_DEAD_DETAIL)
+
+        # 2. The link's user. Gone (deleted while the link was outstanding):
+        # same dead-token detail — and the rollback means the link stayed
+        # unconsumed.
+        token_user_id = session.execute(
+            select(MigrationToken.user_id).where(MigrationToken.token_hash == token_hash)
+        ).scalar_one_or_none()
+        user = (
+            session.execute(select(User).where(User.id == token_user_id)).scalar_one_or_none()
+            if token_user_id is not None
+            else None
+        )
+        if user is None:
+            session.rollback()
+            return self._migration_fail(context, _MIGRATION_DEAD_DETAIL)
+
+        # 3. The target account is already bound to a DIFFERENT Google
+        # identity: refuse without touching anything.
+        if user.google_sub is not None and user.google_sub != sub:
+            session.rollback()
+            return self._migration_fail(context, _MIGRATION_SUB_CONFLICT_DETAIL)
+
+        # 4. Another account already owns the verified Google identity.
+        if user.google_sub != sub:
+            sub_owner = session.execute(
+                select(User).where(User.google_sub == sub)
+            ).scalar_one_or_none()
+            if sub_owner is not None and sub_owner.id != user.id:
+                session.rollback()
+                return self._migration_fail(context, _MIGRATION_SUB_TAKEN_DETAIL)
+
+        # 5. Email: switch to the Google email when it differs — unless a
+        # third account already holds it (refuse, nothing mutated).
+        if email != user.email:
+            holder = session.execute(
+                select(User).where(User.email == email)
+            ).scalar_one_or_none()
+            if holder is not None and holder.id != user.id:
+                session.rollback()
+                return self._migration_fail(context, _MIGRATION_EMAIL_TAKEN_DETAIL)
+            user.email = email
+
+        # 6. Apply the conversion. No takeover notification: the admin link
+        # is authoritative (the owner redeemed it deliberately).
+        user.google_sub = sub
+        user.password_hash = None
+        user.is_verified = True
+
+        # 7. A conversion is a credential event: kill every live session
+        # (refresh rows deleted — gateway AND monolith-bound) and bump
+        # token_version so outstanding access tokens die at the gateway
+        # within its version-cache bound; this response's fresh pair
+        # replaces them.
+        session.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete()
+        self._bump_token_version(session, user)
+
+        # 8. Redemption IS a sign-in — stamp it like Login/GoogleAuth.
+        user.last_login_at = _now()
+        logger.info(
+            "audit event=google_migration_completed user_id=%s email=%s email_fp=%s",
+            user.id,
+            mask_email(user.email),
+            email_fingerprint(user.email),
+        )
+        return self._auth_response_for(session, user, password_login_removed=True)
+
+    @staticmethod
     def _generic_register_response() -> auth_pb2.AuthResponse:
         """The ONE response for every successful-looking Register — new and
         duplicate emails alike (fix-register-user-enumeration D1): no tokens,
@@ -614,6 +753,15 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         _queue_throttled_mail("dupreg", email, _DUPLICATE_REGISTRATION_SUBJECT, body)
 
     def Register(self, request, context):
+        # google-only-auth: password signup is disabled server-wide. The
+        # refusal is unconditional (before any validation/DB/bcrypt work)
+        # and carries one constant detail — nothing about the request body
+        # can change it, so there is no enumeration surface.
+        if password_auth_disabled():
+            context.set_code(grpc.StatusCode.PERMISSION_DENIED)
+            context.set_details(_REGISTER_DISABLED_DETAIL)
+            return auth_pb2.AuthResponse()
+
         email = request.email.strip().lower()
         password = request.password
         name = request.name.strip()
@@ -671,6 +819,15 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         return self._generic_register_response()
 
     def Login(self, request, context):
+        # google-only-auth: password sign-in is disabled server-wide. The
+        # refusal fires BEFORE any DB lookup or hash work — no dummy-bcrypt
+        # timing oracle, no existence probe; every caller gets the same
+        # constant UNAUTHENTICATED detail.
+        if password_auth_disabled():
+            context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+            context.set_details(_LOGIN_DISABLED_DETAIL)
+            return auth_pb2.AuthResponse()
+
         email = request.email.strip().lower()
         password = request.password
 
@@ -880,7 +1037,16 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         {PUBLIC_APP_URL}/reset-password?token=...; a Google-only account
         (password_hash NULL) is treated like any other — the token holder
         proved email control, and setting a password for it is safe.
+
+        google-only-auth: when PASSWORD_AUTH_DISABLED is set this becomes a
+        pure no-op that STILL answers the generic success — no throttle, no
+        DB lookup, no token, no email — so answering (or not answering)
+        cannot leak whether an account exists, and no reset tokens can ever
+        come into existence while password auth is dead.
         """
+        if password_auth_disabled():
+            return self._generic_forgot_response()
+
         email = request.email.strip().lower()
         if not email or not _EMAIL_RE.match(email):
             context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
@@ -925,7 +1091,17 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
         not survive the legitimate owner taking the account back. The token
         is claimed atomically (single-use) and expires after 30 minutes;
         every dead-token mode returns the same UNAUTHENTICATED detail.
+
+        google-only-auth: while PASSWORD_AUTH_DISABLED is set no reset
+        tokens can exist (ForgotPassword stopped issuing them), so this
+        fails immediately with the same generic dead-token detail — before
+        the password policy, Redis or any DB work.
         """
+        if password_auth_disabled():
+            context.set_code(grpc.StatusCode.UNAUTHENTICATED)
+            context.set_details(_RESET_FAIL_DETAIL)
+            return auth_pb2.ResetPasswordResponse()
+
         token = request.token
         new_password = request.new_password
         if not new_password or len(new_password) < 8:

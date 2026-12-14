@@ -16,6 +16,12 @@ ENVIRONMENT = "ENVIRONMENT"
 JWT_SECRET = "JWT_SECRET"
 GOOGLE_CLIENT_ID = "GOOGLE_CLIENT_ID"
 GOOGLE_CLIENT_SECRET = "GOOGLE_CLIENT_SECRET"
+PASSWORD_AUTH_DISABLED = "PASSWORD_AUTH_DISABLED"
+
+# google-only-auth: truthy set for the PASSWORD_AUTH_DISABLED flag (case-
+# insensitive). Unset/empty/any other value = password auth ENABLED, so
+# existing deployments and tests are unaffected until compose flips it on.
+_TRUTHY_FLAGS = {"1", "true", "yes", "on"}
 
 
 class ConfigError(RuntimeError):
@@ -95,6 +101,20 @@ def google_credentials() -> tuple[str, str]:
         (os.environ.get(GOOGLE_CLIENT_ID) or "").strip(),
         (os.environ.get(GOOGLE_CLIENT_SECRET) or "").strip(),
     )
+
+
+def password_auth_disabled() -> bool:
+    """Read the google-only-auth feature flag from the environment.
+
+    PASSWORD_AUTH_DISABLED ("1/true/yes/on", case-insensitive) hard-cuts
+    password auth server-wide: Register/Login are refused, ForgotPassword
+    is a silent no-op and ResetPassword always fails. Unset (or any other
+    value) keeps password auth ENABLED — existing behavior and tests are
+    unaffected. Compose sets it to "true" deliberately (hard cut); setting
+    the compose value to "false" is the documented rollback. Read at call
+    time (never cached) so tests can flip it per-case.
+    """
+    return (os.environ.get(PASSWORD_AUTH_DISABLED) or "").strip().lower() in _TRUTHY_FLAGS
 
 
 def warn_if_google_signin_disabled() -> None:

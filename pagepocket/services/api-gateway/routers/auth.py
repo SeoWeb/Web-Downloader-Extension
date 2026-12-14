@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "..
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "shared", "proto_generated"))
 
 import auth_pb2
+from config import password_auth_disabled
 from grpc_clients import auth_stub
 from jwt_utils import verify_access_token
 from middleware import verify_bearer_token
@@ -26,6 +27,13 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 REGISTER_GENERIC_MESSAGE = (
     "If this email is new, we've created your account. Sign in to continue."
 )
+
+# google-only-auth: the honest answer for a stale client hitting /register
+# while password auth is hard-cut server-wide. Byte-for-byte the same detail
+# the auth-service's PERMISSION_DENIED guard carries (handle_grpc_error maps
+# that to 403 too), so gateway-side and servicer-side refusals are
+# indistinguishable.
+REGISTER_DISABLED_MESSAGE = "registration is disabled; use Google sign-in"
 
 # forgot-password: ONE constant body for every email — known and unknown
 # addresses are indistinguishable (anti-enumeration), and no tokens are
@@ -50,6 +58,15 @@ def _unauthorized() -> HTTPException:
 
 @router.post("/register")
 async def register(body: dict):
+    # google-only-auth: gateway-side enforcement so stale clients get an
+    # honest 403 without burning an RPC round-trip; the servicer's own
+    # PERMISSION_DENIED guard remains the authoritative backstop. The
+    # constant detail mirrors the servicer's exactly.
+    if password_auth_disabled():
+        raise HTTPException(
+            status_code=403,
+            detail={"detail": REGISTER_DISABLED_MESSAGE, "api_version": "v1"},
+        )
     email = require_field(body, "email")
     password = require_field(body, "password")
     name = require_field(body, "name")
@@ -106,10 +123,19 @@ async def google(body: dict):
     auth service exchanges the code server-side, verifies the ID token and
     issues the normal token pair. UNAUTHENTICATED from the service (invalid
     code, unverifiable token, Google outage) maps to 401 via the shared
-    handler — no Google internals leak to the client."""
+    handler — no Google internals leak to the client.
+
+    google-only-auth: an optional `migration_token` (admin-issued one-time
+    account-migration link) is passed through verbatim — its presence
+    switches the auth service into redemption mode (attach the Google
+    identity to the link's existing account). FAILED_PRECONDITION from a
+    dead/conflicting link maps to 403 via the shared handler."""
     code = require_field(body, "code")
     code_verifier = require_field(body, "code_verifier")
     redirect_uri = require_field(body, "redirect_uri")
+    migration_token = body.get("migration_token") or ""
+    if not isinstance(migration_token, str):
+        migration_token = ""
     try:
         resp = await run_in_threadpool(
             auth_stub().GoogleAuth,
@@ -117,6 +143,7 @@ async def google(body: dict):
                 code=code,
                 code_verifier=code_verifier,
                 redirect_uri=redirect_uri,
+                migration_token=migration_token,
             ),
             timeout=30,
         )

@@ -17,6 +17,7 @@ ENVIRONMENT = "ENVIRONMENT"
 JWT_SECRET = "JWT_SECRET"
 GOOGLE_CLIENT_ID = "GOOGLE_CLIENT_ID"
 GOOGLE_CLIENT_SECRET = "GOOGLE_CLIENT_SECRET"
+PASSWORD_AUTH_DISABLED = "PASSWORD_AUTH_DISABLED"
 ASSET_TOKEN_SECRET = "ASSET_TOKEN_SECRET"
 ASSET_TOKEN_TTL_SECONDS = "ASSET_TOKEN_TTL_SECONDS"
 CORS_ALLOW_ORIGINS = "CORS_ALLOW_ORIGINS"
@@ -45,6 +46,10 @@ TRUSTED_PROXY_DRIFT_HINT = (
     "docker network inspect pagepocket_default --format "
     "'{{(index .IPAM.Config 0).Gateway}}'"
 )
+
+# google-only-auth: truthy set for the PASSWORD_AUTH_DISABLED flag (case-
+# insensitive). Unset/empty/any other value = password auth ENABLED.
+_TRUTHY_FLAGS = {"1", "true", "yes", "on"}
 
 
 class ConfigError(RuntimeError):
@@ -133,6 +138,21 @@ def asset_token_secret(raw: str | None = None) -> str:
     """
     source = os.environ.get(ASSET_TOKEN_SECRET) if raw is None else raw
     return (source or "").strip()
+
+
+def password_auth_disabled(raw: str | None = None) -> bool:
+    """Parse PASSWORD_AUTH_DISABLED — the google-only-auth flag.
+
+    Truthy ("1/true/yes/on", case-insensitive) makes /register answer an
+    honest 403 WITHOUT calling the auth-service RPC (stale clients get a
+    real error instead of the constant 202; the servicer's own
+    PERMISSION_DENIED guard remains the authoritative backstop via
+    handle_grpc_error). Unset/any other value keeps password auth ENABLED —
+    existing behavior and tests unaffected. ``raw`` is injectable so tests
+    never touch the process environment (same pattern as asset_token_secret).
+    """
+    source = os.environ.get(PASSWORD_AUTH_DISABLED) if raw is None else raw
+    return bool(source) and source.strip().lower() in _TRUTHY_FLAGS
 
 
 def asset_token_ttl_seconds(raw: str | None = None) -> int:

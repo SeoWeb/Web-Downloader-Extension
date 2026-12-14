@@ -64,6 +64,13 @@ def handle_grpc_error(e: grpc.RpcError):
         grpc.StatusCode.INVALID_ARGUMENT: 400,
         grpc.StatusCode.NOT_FOUND: 404,
         grpc.StatusCode.PERMISSION_DENIED: 403,
+        # google-only-auth: a refused migration-link redemption (dead link,
+        # Google-identity conflict, email collision). The details are
+        # deliberately specific and user-facing (256-bit random tokens — no
+        # enumeration surface; the /migrate page must tell the user WHY).
+        # ChangePassword intercepts its own FAILED_PRECONDITION ("account
+        # has no password" -> 409) before this mapping, so it is unaffected.
+        grpc.StatusCode.FAILED_PRECONDITION: 403,
     }
 
     if code == grpc.StatusCode.DEADLINE_EXCEEDED:
