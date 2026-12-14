@@ -1,9 +1,10 @@
-# Admin page — static admin console (users + mail inbox)
+# Admin page — static admin console (users + mail templates + inbox)
 
 Plain HTML + CSS + vanilla JS (ES module). **No build step, no frameworks, no external
 assets** — works fully offline. Hash-based routing (`#/` = users list,
-`#/user/{id}` = user detail, `#/inbox` = mail inbox, `#/inbox/{id}` = single
-message), so refresh/back/forward and deep links work.
+`#/user/{id}` = user detail, `#/templates` = mail templates, `#/inbox` = mail
+inbox, `#/inbox/{id}` = single message), so refresh/back/forward and deep
+links work.
 
 | File         | Purpose                                                   |
 | ------------ | --------------------------------------------------------- |
@@ -11,9 +12,10 @@ message), so refresh/back/forward and deep links work.
 | `style.css`  | Light, dense admin-console theme (system font stack)      |
 | `app.js`     | State, API calls, hash router, rendering (all logic)      |
 
-The topbar carries the section nav (Users / Inbox) with the unread badge — it
-is built by `app.js`, as is the whole inbox view (`#view-inbox`, `#view-mail`
-sections are appended to `main#app` at init).
+The topbar carries the section nav (Users / Templates / Inbox) with the unread
+badge — it is built by `app.js`, as are the whole templates view
+(`#view-templates`) and inbox view (`#view-inbox`, `#view-mail` sections are
+appended to `main#app` at init).
 
 ## How it's served
 
@@ -43,6 +45,36 @@ Users:
   (google-only-auth): regenerating expires any still-unclaimed previous link
   for that user. 404 `{"detail": "user not found"}` for unknown ids; wrong
   methods answer 405.
+
+Mail templates:
+
+- `GET /api/admin/mail/templates` — list rows `{id, name, subject_template,
+  variables, sent_count, updated_at}` (no `body_template`); `variables` are
+  the `{{…}}` placeholders the template actually uses.
+- `POST /api/admin/mail/templates` — `{name, subject_template, body_template}`
+  → full row (incl. `body_template`).
+- `GET /api/admin/mail/templates/{id}` — full row.
+- `PUT /api/admin/mail/templates/{id}` — `{name, subject_template,
+  body_template}` → full row (`sent_count` is preserved).
+- `DELETE /api/admin/mail/templates/{id}` — `{"status": "deleted"}`; already
+  sent emails keep their history (deleting never rewrites the archive).
+- `POST /api/admin/mail/templates/preview` — `{template_id, context}` →
+  `{subject, body}`. **The page renders previews client-side** and never
+  calls this endpoint; it exists for parity.
+- Placeholder rules (page and service identical): `{{var}}` is replaced when
+  the context carries a non-null value; unknown/absent placeholders stay
+  visible (`{{nope}}` remains `{{nope}}` — a typo should be noticeable).
+  Supported: `{{email}} {{name}} {{migration_link}} {{migration_expires_at}}`.
+- `POST /api/admin/users/{id}/send-template` — `{template_id}` →
+  `{"id", "status": "sent", "migration_link": url|null,
+  "migration_expires_at": iso|null}`; `502 {"detail": "send failed"}` on
+  upstream failure; `503` plain text `mail sending not configured`; `404` for
+  unknown user/template. Sends the rendered mail from the admin mailbox to
+  the user; migration-link templates mint a fresh one-time link (which
+  invalidates any previous link for that user).
+- `GET /api/admin/users/{id}/emails` — the user's email history, newest
+  first: `{emails: [{id, direction, to_addr, subject, status, template_name,
+  read_at, created_at}]}`.
 
 Mail inbox (all scoped to `hello@pagepocket.app`):
 
@@ -85,6 +117,43 @@ DB access behind this UI: `pagepocket_admin` is SELECT-only on
 write surface). Provisioned by `scripts/prod/create-admin-db-user.sh`;
 re-run it with `--yes` after deploying this feature BEFORE generating
 links (the older grant set cannot INSERT).
+
+## Mail templates + send-from-user
+
+- **Templates list** (`#/templates`): one row per template — name, the
+  template's variable chips (`{{email}}` …), `sent N×`, last-updated UTC and
+  Edit/Delete buttons; "New template" in the header; Refresh reloads. Delete
+  is confirm-then-DELETE; for templates with `sent_count > 0` the confirm
+  text notes that **emails already sent keep their history**.
+- **Template editor** (modal, same pattern as the migration-link modal):
+  Name / Subject / Body (monospace textarea), a variable cheat-sheet whose
+  chips **insert `{{var}}` at the body textarea's cursor** (selectionStart
+  splice), and a **Preview toggle** that renders subject + body client-side
+  against sample data (`user@example.com`, `Sample User`, sample migration
+  link, `2027-01-13`) with the same placeholder rules as the server —
+  unknown placeholders stay visible. Save POSTs/PUTs `{name,
+  subject_template, body_template}` with inline validation errors (Name /
+  Subject / Body required); the Save button is disabled while in flight.
+  Closing with unsaved changes asks for confirmation (pristine modals close
+  silently). Edits fetch the full row first — list rows lack `body_template`.
+- **Send email panel** (user detail, after the account/migration metadata):
+  a template `<select>` (options carry name + sent count), a **live preview**
+  of the rendered subject/body against the REAL user data (name falls back to
+  the email local-part), the placeholder note "(a fresh one-time link will be
+  generated on send)" for migration templates plus the warning that sending
+  will invalidate any previous link. Send POSTs `{template_id}`; success
+  shows a toast (with a link-generated note when a migration link was
+  minted), refreshes the email history panel and the inbox unread badge;
+  404/502/503 details render inline and re-enable the button (disabled while
+  in flight — no double POSTs).
+- **Email history panel** (user detail): newest-first rows from
+  `GET /api/admin/users/{id}/emails` — direction arrow, subject, status dot
+  (red for failed sends), template badge when sent from a template, recipient
+  and UTC date; every row links to `#/inbox/{id}`; empty state when the user
+  has received no mail. Refreshed after each send.
+- **Inbox detail**: when the message was sent from a template, a small
+  `Template: X` line appears in the meta area (`template_name` comes with the
+  detail payload).
 
 ## Mail inbox
 
@@ -135,9 +204,11 @@ python3 -m http.server 8080   # in this directory → http://localhost:8080/#/
 ```
 
 `/api/*` will 404 locally; loading/error/401 states are rendered gracefully, so
-the UI shell is still testable. For a full smoke test including the mail
-endpoints, run the `/tmp`-based harness mock server (`mock_server.py`) — it
-serves the same JSON contracts (users, migration links, and an in-memory mail
-store with configurable send failures) plus the static page on port 8619. The
-pure helpers, row builders, body renderer and the compose modal are exported
-from `app.js` and unit-tested in Node (`test.mjs` in that harness).
+the UI shell is still testable. For a full smoke test including the mail and
+template endpoints, run the `/tmp`-based harness mock server (`mock_server.py`)
+— it serves the same JSON contracts (users, migration links, the mail inbox,
+the template store with CRUD + preview, per-user send-template with
+controllable send failures, and email history) plus the static page on port
+8619. The pure helpers, row builders, modal builders, preview renderer and
+panel builders are exported from `app.js` and unit-tested in Node (`test.mjs`
+in that harness).

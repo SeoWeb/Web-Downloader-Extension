@@ -1,6 +1,6 @@
 // PagePocket admin console — dependency-free static page (ES module, vanilla JS).
 // Sections: 1) pure helpers  2) API  3) state & columns  4) rendering
-//           5) mail inbox   6) router/init.
+//           5) mail inbox  5b) mail templates  6) router/init.
 // All user-originated strings (including email content) go through
 // createElement/textContent — never innerHTML.
 
@@ -194,6 +194,96 @@ export function replyPrefill(m) {
   };
 }
 
+/* ----- mail template helpers (exported for unit tests) ----- */
+
+/** The four placeholders a template may use. Unknown `{{…}}` placeholders are
+ *  left visible on purpose — a typo should be noticeable, not silently empty. */
+export const TEMPLATE_VARIABLES = [
+  "email",
+  "name",
+  "migration_link",
+  "migration_expires_at",
+];
+
+/** The SAME replacement rules as admin-service: `{{var}}` is replaced when the
+ *  context carries a non-null value; unknown/absent placeholders stay as-is. */
+export function renderTemplate(str, ctx) {
+  const context = ctx && typeof ctx === "object" ? ctx : {};
+  return String(str ?? "").replace(
+    /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g,
+    (m, key) => {
+      const v = context[key];
+      return v === null || v === undefined ? m : String(v);
+    },
+  );
+}
+
+/** Sample context for the template editor's client-side Preview. */
+export const TEMPLATE_SAMPLE_CONTEXT = {
+  email: "user@example.com",
+  name: "Sample User",
+  migration_link: "https://app.pagepocket.app/migrate?token=sample",
+  migration_expires_at: "2027-01-13",
+};
+
+/** Real-data context for the per-user live preview: the name falls back to the
+ *  email local-part; the migration link/expiry only materialise on send. */
+export function userTemplateContext(user) {
+  const email = String(user?.email ?? "");
+  const local = email.includes("@") ? email.slice(0, email.indexOf("@")) : email;
+  return {
+    email,
+    name: user?.name || local || "user",
+    migration_link: "(a fresh one-time link will be generated on send)",
+    migration_expires_at: "(stamped when the mail is sent)",
+  };
+}
+
+/** Does the template render a migration link (→ send invalidates the old one)? */
+export function templateUsesMigrationLink(t) {
+  const haystack = `${t?.subject_template ?? ""}\n${t?.body_template ?? ""}`;
+  return /\{\{\s*migration_link\s*\}\}/.test(haystack);
+}
+
+/** Splice `text` into a textarea at the cursor (selectionStart), replacing the
+ *  selection when there is one. Node-stub safe: without selection metadata it
+ *  appends at the end. Returns the new value. */
+export function insertVarAtCursor(ta, text) {
+  const value = String(ta?.value ?? "");
+  const start =
+    typeof ta?.selectionStart === "number" ? ta.selectionStart : value.length;
+  const end =
+    typeof ta?.selectionEnd === "number" && ta.selectionEnd >= start
+      ? ta.selectionEnd
+      : start;
+  ta.value = value.slice(0, start) + text + value.slice(end);
+  const caret = start + text.length;
+  if (typeof ta.setSelectionRange === "function") {
+    try {
+      ta.setSelectionRange(caret, caret);
+    } catch {
+      /* stub without setSelectionRange */
+    }
+  }
+  return ta.value;
+}
+
+/** Confirm text for deleting a template. Templates that have already been
+ *  sent note that the sent emails keep their history — deleting the template
+ *  never rewrites the archive. */
+export function deleteConfirmText(t) {
+  const name = String(t?.name ?? "").trim() || "this template";
+  const n = Number(t?.sent_count) || 0;
+  return n > 0
+    ? `Delete template "${name}"? It has been sent ${fmtNumber(n)} time(s) — emails already sent keep their history.`
+    : `Delete template "${name}"?`;
+}
+
+/** window.confirm when available (browser); auto-yes under the Node harness. */
+function askConfirm(msg) {
+  return typeof confirm === "function" ? confirm(msg) === true : true;
+}
+
 /* ================= 2. API ================= */
 
 class ApiError extends Error {
@@ -233,6 +323,44 @@ export async function apiPost(path, body) {
         Accept: "application/json",
       },
       body: JSON.stringify(body ?? {}),
+    });
+  } catch {
+    throw new ApiError("Network error — could not reach the API.", 0);
+  }
+  return parseJsonResponse(res);
+}
+
+/** PUT a JSON body to a relative /api/admin path (template edits). Exported
+ *  for the Node UI harness. Same auth posture as apiPost. */
+export async function apiPut(path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method: "PUT",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(body ?? {}),
+    });
+  } catch {
+    throw new ApiError("Network error — could not reach the API.", 0);
+  }
+  return parseJsonResponse(res);
+}
+
+/** DELETE a relative /api/admin path (template deletion). Exported for the
+ *  Node UI harness. Same auth posture as apiPost; no request body. */
+export async function apiDelete(path) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method: "DELETE",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
     });
   } catch {
     throw new ApiError("Network error — could not reach the API.", 0);
@@ -284,6 +412,22 @@ export const api = {
   mailList: (params) => apiGet(`/api/admin/mail${mailQuery(params)}`),
   mailItem: (id) => apiGet(`/api/admin/mail/${encodeURIComponent(id)}`),
   mailSend: (body) => apiPost("/api/admin/mail/send", body),
+  // Mail templates (admin-service). Preview is computed client-side — the
+  // page never calls the server preview endpoint.
+  templates: () => apiGet("/api/admin/mail/templates"),
+  template: (id) =>
+    apiGet(`/api/admin/mail/templates/${encodeURIComponent(id)}`),
+  templateCreate: (body) => apiPost("/api/admin/mail/templates", body),
+  templateUpdate: (id, body) =>
+    apiPut(`/api/admin/mail/templates/${encodeURIComponent(id)}`, body),
+  templateDelete: (id) =>
+    apiDelete(`/api/admin/mail/templates/${encodeURIComponent(id)}`),
+  sendTemplate: (userId, templateId) =>
+    apiPost(`/api/admin/users/${encodeURIComponent(userId)}/send-template`, {
+      template_id: templateId,
+    }),
+  userEmails: (id) =>
+    apiGet(`/api/admin/users/${encodeURIComponent(id)}/emails`),
 };
 
 /* ================= 3. State & column definitions ================= */
@@ -329,10 +473,19 @@ const state = {
     userId: null,
     user: null, // endpoint 2 body: { user, stats }
     pages: null, // endpoint 3 pages array
+    emails: null, // GET /api/admin/users/{id}/emails rows (email history)
     status: "idle", // idle | loading | ready | error
     error: null,
     pagesError: null,
+    emailsError: null,
     pageSort: { key: "archived_at", dir: -1 }, // default: Archived desc
+  },
+  templates: {
+    list: [], // GET /api/admin/mail/templates rows (shared cache)
+    status: "idle", // idle | loading | ready | error
+    error: null,
+    loadedAt: null,
+    seq: 0, // guards against stale list responses
   },
   mail: {
     emails: [], // accumulated list rows, newest first (incl. "Load more")
@@ -1007,6 +1160,316 @@ function pagesPanel() {
   return panel;
 }
 
+/* ----- send email (template) + email history panels ----- */
+
+/** Interactive "Send email" panel body for a ready user detail. `templates`
+ *  is the already-loaded template list; opts.onSent(payload, template)
+ *  overrides the default post-send wiring (the Node UI harness passes its
+ *  own). Exported for the Node UI harness. */
+export function buildSendEmailPanel(user, templates, opts = {}) {
+  const list = Array.isArray(templates) ? templates : [];
+  const userId = String(user?.id ?? "");
+  const panel = el("section", { class: "panel", "data-panel": "send-email" });
+  panel.append(
+    el("h2", {}, "Send email"),
+    user?.email
+      ? el("p", { class: "muted send-to" }, `To: ${user.email}`)
+      : null,
+  );
+
+  if (!list.length) {
+    panel.append(
+      el(
+        "p",
+        { class: "empty" },
+        "No templates yet — create one on the Templates page.",
+      ),
+    );
+    return panel;
+  }
+
+  const err = el("p", { class: "modal-error", id: "send-error", hidden: true });
+  const previewBox = el("div", { class: "send-preview", hidden: true });
+  const linkNote = el(
+    "p",
+    {
+      class: "modal-note send-link-note",
+      id: "send-link-note",
+      hidden: true,
+    },
+    "A fresh one-time migration link is generated on send — sending will invalidate any previous link.",
+  );
+  const select = el(
+    "select",
+    {
+      class: "send-template-select",
+      id: "send-template-select",
+      "aria-label": "Email template",
+    },
+    el("option", { value: "" }, "Choose a template…"),
+    ...list.map((t) =>
+      el(
+        "option",
+        { value: String(t?.id ?? "") },
+        `${t?.name ?? "(unnamed)"} — sent ${fmtNumber(Number(t?.sent_count) || 0)}×`,
+      ),
+    ),
+  );
+  const sendBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-primary",
+      id: "send-template-btn",
+      title: `Send the selected template to ${user?.email ?? "this user"}`,
+    },
+    "Send",
+  );
+
+  const currentTemplate = () =>
+    list.find((t) => String(t?.id ?? "") === String(select.value ?? "")) ??
+    null;
+
+  /** Live preview of subject + body rendered against the REAL user data. */
+  function renderPreview() {
+    const t = currentTemplate();
+    if (!t) {
+      previewBox.hidden = true;
+      linkNote.hidden = true;
+      return;
+    }
+    const ctx = userTemplateContext(user);
+    previewBox.hidden = false;
+    previewBox.replaceChildren(
+      el(
+        "div",
+        { class: "send-preview-row" },
+        el("span", { class: "muted" }, "Subject: "),
+        el(
+          "span",
+          { class: "send-preview-subject" },
+          renderTemplate(t.subject_template, ctx),
+        ),
+      ),
+      el("pre", { class: "send-preview-body" }, renderTemplate(t.body_template, ctx)),
+    );
+    linkNote.hidden = !templateUsesMigrationLink(t);
+  }
+
+  select.addEventListener("change", () => {
+    err.hidden = true;
+    renderPreview();
+  });
+
+  async function send() {
+    const t = currentTemplate();
+    err.hidden = true;
+    if (!t) {
+      err.textContent = "Choose a template first.";
+      err.hidden = false;
+      return;
+    }
+    sendBtn.disabled = true; // one send per click — no double POSTs
+    sendBtn.textContent = "Sending…";
+    try {
+      const payload = await api.sendTemplate(userId, t.id);
+      (opts.onSent ?? onTemplateSent)(payload, t);
+    } catch (e) {
+      err.textContent = e?.message || "Something went wrong.";
+      err.hidden = false;
+      sendBtn.disabled = false;
+      sendBtn.textContent = "Send";
+    }
+  }
+  sendBtn.addEventListener("click", send);
+
+  panel.append(el("div", { class: "send-row" }, select, sendBtn), err, previewBox, linkNote);
+  return panel;
+}
+
+/** Default post-send wiring for the send panel: status toast (with the
+ *  link-generated note when a migration link was minted), inbox badge and
+ *  email-history refresh (the history reload re-renders the detail). */
+function onTemplateSent(payload, template) {
+  showToast(
+    `Email sent ✓${template?.name ? ` (${template.name})` : ""}${
+      payload?.migration_link ? " — a fresh migration link was generated" : ""
+    }`,
+  );
+  refreshMailBadge();
+  const uid = String(state.detail.userId ?? "");
+  if (uid) loadUserEmails(uid);
+}
+
+/** Page wrapper: reads the shared template cache (state.templates), kicks a
+ *  lazy fetch on first use and re-renders the detail view when it lands. */
+function sendEmailPanel(user) {
+  const cache = state.templates;
+  if (cache.status === "ready") return buildSendEmailPanel(user, cache.list);
+  const userId = String(user?.id ?? "");
+
+  if (cache.status === "error") {
+    return el(
+      "section",
+      { class: "panel", "data-panel": "send-email" },
+      el("h2", {}, "Send email"),
+      el(
+        "div",
+        { class: "errorbox" },
+        errorContent(cache.error, () => {
+          cache.status = "idle";
+          cache.error = null;
+          renderDetail();
+        }),
+      ),
+    );
+  }
+
+  // idle → start the fetch; loading → ride the in-flight one (deduped).
+  const pending = cache.status === "idle" ? loadTemplates() : templatesInFlight;
+  pending?.then(() => {
+    if (state.detail.status === "ready" && state.detail.userId === userId)
+      renderDetail();
+  });
+  return el(
+    "section",
+    { class: "panel", "data-panel": "send-email" },
+    el("h2", {}, "Send email"),
+    el("p", { class: "loading" }, "Loading templates…"),
+  );
+}
+
+/** One email-history row: direction arrow, subject link (→ #/inbox/{id}),
+ *  status dot (red when the send failed), template badge, recipient, date.
+ *  Exported for the Node UI harness. */
+export function historyRow(e) {
+  const outgoing = e?.direction === "out";
+  const href = `#/inbox/${encodeURIComponent(e?.id ?? "")}`;
+  const subject = missing(e?.subject) ? "(no subject)" : String(e.subject);
+  const status = String(e?.status ?? "").toLowerCase();
+  const failed = OUT_FAILED.includes(status);
+  return el(
+    "tr",
+    { class: "history-row" },
+    el(
+      "td",
+      { class: "mail-dir" },
+      el(
+        "span",
+        {
+          class: outgoing ? "mail-arrow out" : "mail-arrow in",
+          title: outgoing
+            ? "Outgoing (sent to the user)"
+            : "Inbound (from the user)",
+        },
+        outgoing ? "→" : "←",
+      ),
+    ),
+    el(
+      "td",
+      { class: "history-subject", title: subject },
+      el("a", { class: "rowlink", href }, subject),
+      el("span", {
+        class: `status-dot${failed ? " failed" : status ? " ok" : ""}`,
+        title: failed
+          ? `Status: ${e?.status} — send failed`
+          : e?.status
+            ? `Status: ${e?.status}`
+            : "Status unknown",
+      }),
+      e?.template_name
+        ? el(
+            "span",
+            { class: "badge tpl-badge", title: "Sent from a mail template" },
+            e.template_name,
+          )
+        : null,
+    ),
+    el(
+      "td",
+      { class: "muted history-to", title: e?.to_addr },
+      e?.to_addr || "—",
+    ),
+    el("td", { class: "mono" }, fmtDateTime(e?.created_at)),
+  );
+}
+
+/** "Email history" panel body from an already-loaded rows array. Exported
+ *  for the Node UI harness. */
+export function buildEmailHistoryPanel(emails) {
+  const list = Array.isArray(emails) ? emails : [];
+  const panel = el("section", {
+    class: "panel",
+    "data-panel": "email-history",
+  });
+  panel.append(el("h2", {}, `Email history (${list.length})`));
+  if (!list.length) {
+    panel.append(el("p", { class: "empty" }, "No emails sent to this user yet."));
+    return panel;
+  }
+  panel.append(
+    el(
+      "table",
+      { class: "data" },
+      el(
+        "thead",
+        {},
+        el(
+          "tr",
+          {},
+          el("th", { scope: "col", class: "mail-dir" }, ""),
+          el("th", { scope: "col" }, "Subject"),
+          el("th", { scope: "col" }, "To"),
+          el("th", { scope: "col" }, "Date (UTC)"),
+        ),
+      ),
+      el("tbody", {}, ...list.map(historyRow)),
+    ),
+  );
+  return panel;
+}
+
+/** State-driven wrapper: renders the history panel from state.detail. */
+function emailHistoryPanel() {
+  const d = state.detail;
+  if (d.emailsError) {
+    return el(
+      "section",
+      { class: "panel", "data-panel": "email-history" },
+      el("h2", {}, "Email history"),
+      el(
+        "div",
+        { class: "errorbox" },
+        errorContent(d.emailsError, () => loadUserEmails(d.userId)),
+      ),
+    );
+  }
+  if (!Array.isArray(d.emails)) {
+    return el(
+      "section",
+      { class: "panel", "data-panel": "email-history" },
+      el("h2", {}, "Email history"),
+      el("p", { class: "loading" }, "Loading email history…"),
+    );
+  }
+  return buildEmailHistoryPanel(d.emails);
+}
+
+/** (Re)fetch the user's email history; re-renders the detail when it lands. */
+async function loadUserEmails(userId) {
+  const d = state.detail;
+  try {
+    const body = await api.userEmails(userId);
+    if (d.userId !== userId) return;
+    d.emails = Array.isArray(body?.emails) ? body.emails : [];
+    d.emailsError = null;
+  } catch (err) {
+    if (d.userId !== userId) return;
+    d.emailsError = err;
+  }
+  if (d.status === "ready") renderDetail();
+}
+
 function renderDetail() {
   const root = $("view-detail");
   const d = state.detail;
@@ -1031,7 +1494,9 @@ function renderDetail() {
   root.replaceChildren(
     detailHeader(user),
     metaPanel(user, stats ?? {}),
+    sendEmailPanel(user),
     pagesPanel(),
+    emailHistoryPanel(),
   );
 }
 
@@ -1042,15 +1507,19 @@ async function loadDetail(userId) {
     status: "loading",
     error: null,
     pagesError: null,
+    emailsError: null,
     user: null,
     pages: null,
+    emails: null,
   });
   renderDetail();
 
-  // Endpoint 2 and 3 in parallel; each failure handled independently.
-  const [userRes, pagesRes] = await Promise.allSettled([
+  // Endpoints 2, 3 and the email history in parallel; each failure handled
+  // independently.
+  const [userRes, pagesRes, emailsRes] = await Promise.allSettled([
     api.user(userId),
     api.userPages(userId),
+    api.userEmails(userId),
   ]);
 
   if (d.userId !== userId) return; // user navigated away meanwhile
@@ -1066,6 +1535,13 @@ async function loadDetail(userId) {
     d.pages = Array.isArray(pagesRes.value?.pages) ? pagesRes.value.pages : [];
   } else {
     d.pagesError = pagesRes.reason;
+  }
+  if (emailsRes.status === "fulfilled") {
+    d.emails = Array.isArray(emailsRes.value?.emails)
+      ? emailsRes.value.emails
+      : [];
+  } else {
+    d.emailsError = emailsRes.reason;
   }
   renderDetail();
 }
@@ -1231,6 +1707,8 @@ export function mailDetailView(m) {
       ),
       metaItem("From", m?.from_addr),
       metaItem("To", m?.to_addr),
+      // Sent from a mail template? Name it in the meta line.
+      m?.template_name ? metaItem("Template", m.template_name) : null,
       el("span", { class: "mono" }, fmtDateTime(m?.created_at)),
       el("span", { class: "tz" }, "UTC"),
     ),
@@ -1686,6 +2164,453 @@ export function openComposeModal(prefill = {}, opts = {}) {
   return overlay;
 }
 
+/* ================= 5b. Mail templates (list + editor) ================= */
+
+let templatesView = null; // buildTemplatesView() refs, set by initTemplates()
+let templatesInFlight = null; // in-flight loadTemplates() promise (deduped)
+
+/** One templates-list row: name, variable chips, sent count, updated date,
+ *  edit/delete actions. Exported for the Node UI harness. */
+export function templateRow(t) {
+  const vars = Array.isArray(t?.variables) ? t.variables : [];
+  const sent = Number(t?.sent_count) || 0;
+  const editBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-sm",
+      title: `Edit ${t?.name ?? "template"}`,
+      onclick: () => editTemplate(t),
+    },
+    "Edit",
+  );
+  const delBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-sm btn-danger",
+      title: `Delete ${t?.name ?? "template"}`,
+      onclick: () => deleteTemplate(t),
+    },
+    "Delete",
+  );
+  return el(
+    "tr",
+    { class: "tpl-row" },
+    el("td", { class: "tpl-name" }, t?.name || "(unnamed)"),
+    el(
+      "td",
+      { class: "tpl-vars" },
+      ...(vars.length
+        ? vars.map((v) =>
+            el("span", { class: "tpl-var", title: `Uses {{${v}}}` }, `{{${v}}}`),
+          )
+        : [el("span", { class: "muted" }, "—")]),
+    ),
+    el(
+      "td",
+      { class: "num" },
+      el(
+        "span",
+        {
+          class: sent > 0 ? null : "muted",
+          title: `Sent ${fmtNumber(sent)} time(s) so far`,
+        },
+        `sent ${fmtNumber(sent)}×`,
+      ),
+    ),
+    el("td", { class: "mono" }, fmtDateTime(t?.updated_at)),
+    el("td", { class: "tpl-actions" }, editBtn, delBtn),
+  );
+}
+
+/** Open the editor with the FULL row (list rows lack body_template), then
+ *  refresh the list on save. Exported for the Node UI harness. */
+export async function editTemplate(t) {
+  try {
+    const full = await api.template(t.id);
+    openTemplateEditor({
+      template: full,
+      onSaved: () => {
+        showToast("Template saved ✓");
+        loadTemplates();
+      },
+    });
+  } catch (err) {
+    showToast(err?.message || "Could not load the template.");
+  }
+}
+
+/** Confirm-then-DELETE; the confirm text notes kept history for templates
+ *  that have already been sent. Exported for the Node UI harness. */
+export async function deleteTemplate(t) {
+  if (!askConfirm(deleteConfirmText(t))) return;
+  try {
+    await api.templateDelete(t.id);
+    showToast("Template deleted.");
+  } catch (err) {
+    showToast(err?.message || "Delete failed.");
+  }
+  await loadTemplates();
+}
+
+/** Create/edit template modal (mirrors openComposeModal). opts: {template
+ *  (full row, for edits), onSaved(row)}. Fields Name / Subject / Body, a
+ *  click-to-insert variable cheat-sheet (splices at the textarea cursor) and
+ *  a client-side Preview toggle rendered against TEMPLATE_SAMPLE_CONTEXT —
+ *  unknown `{{vars}}` stay visible, same rules as the server. Exported for
+ *  the Node UI harness. */
+export function openTemplateEditor(opts = {}) {
+  const template = opts.template ?? null;
+  const isEdit = Boolean(template?.id);
+  const dirty = { v: false };
+  const markDirty = () => {
+    dirty.v = true;
+  };
+
+  const nameInput = el("input", {
+    type: "text",
+    class: "compose-input",
+    id: "tpl-name",
+    placeholder: "e.g. Google login switch",
+    autocomplete: "off",
+    "aria-label": "Template name",
+  });
+  nameInput.value = String(template?.name ?? "");
+  const subjectInput = el("input", {
+    type: "text",
+    class: "compose-input",
+    id: "tpl-subject",
+    placeholder: "Subject line — {{variables}} allowed",
+    autocomplete: "off",
+    "aria-label": "Subject template",
+  });
+  subjectInput.value = String(template?.subject_template ?? "");
+  const bodyInput = el("textarea", {
+    class: "compose-input compose-message tpl-mono",
+    id: "tpl-body",
+    rows: "12",
+    placeholder: "Message body — {{variables}} allowed…",
+    spellcheck: "false",
+    "aria-label": "Body template",
+  });
+  bodyInput.value = String(template?.body_template ?? "");
+  for (const node of [nameInput, subjectInput, bodyInput])
+    node.addEventListener("input", markDirty);
+
+  const err = el("p", { class: "modal-error", id: "tpl-error", hidden: true });
+  const field = (label, forId, input) =>
+    el(
+      "div",
+      { class: "compose-row" },
+      el("label", { class: "compose-label", for: forId }, label),
+      input,
+    );
+
+  const fieldsWrap = el(
+    "div",
+    { class: "tpl-fields", id: "tpl-fields" },
+    field("Name", "tpl-name", nameInput),
+    field("Subject", "tpl-subject", subjectInput),
+    field("Body", "tpl-body", bodyInput),
+    el(
+      "div",
+      { class: "compose-row" },
+      el("span", { class: "compose-label" }, "Variables"),
+      el(
+        "div",
+        { class: "tpl-vars-help" },
+        el("span", { class: "muted tpl-vars-hint" }, "Click to insert at the cursor:"),
+        ...TEMPLATE_VARIABLES.map((v) =>
+          el(
+            "button",
+            {
+              type: "button",
+              class: "tpl-var tpl-var-btn",
+              title: `Insert {{${v}}} into the body`,
+              onclick: () => {
+                insertVarAtCursor(bodyInput, `{{${v}}}`);
+                markDirty();
+                renderPreview();
+              },
+            },
+            `{{${v}}}`,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  const previewWrap = el("div", { class: "tpl-preview", id: "tpl-preview" });
+  previewWrap.hidden = true; // property (not just attribute) so toggle reads work everywhere
+  /** Client-side preview with sample data — same replacement rules as the
+   *  server (unknown placeholders stay visible). */
+  function renderPreview() {
+    previewWrap.replaceChildren(
+      el(
+        "div",
+        { class: "send-preview-row" },
+        el("span", { class: "muted" }, "Subject: "),
+        el(
+          "span",
+          { class: "send-preview-subject" },
+          renderTemplate(subjectInput.value, TEMPLATE_SAMPLE_CONTEXT),
+        ),
+      ),
+      el(
+        "pre",
+        { class: "send-preview-body" },
+        renderTemplate(bodyInput.value, TEMPLATE_SAMPLE_CONTEXT),
+      ),
+      el(
+        "p",
+        { class: "muted tpl-preview-note" },
+        "Sample data — real values are filled in per user when the template is sent.",
+      ),
+    );
+  }
+
+  const toggleBtn = el(
+    "button",
+    { type: "button", class: "btn", id: "tpl-toggle-preview" },
+    "Preview",
+  );
+  toggleBtn.addEventListener("click", () => {
+    const showingPreview = !previewWrap.hidden;
+    if (showingPreview) {
+      previewWrap.hidden = true;
+      fieldsWrap.hidden = false;
+      toggleBtn.textContent = "Preview";
+    } else {
+      renderPreview();
+      previewWrap.hidden = false;
+      fieldsWrap.hidden = true;
+      toggleBtn.textContent = "Edit";
+    }
+  });
+
+  const saveBtn = el(
+    "button",
+    { type: "button", class: "btn btn-primary", id: "tpl-save" },
+    "Save",
+  );
+  const close = () => overlay.remove();
+  const requestClose = () => {
+    if (dirty.v && !askConfirm("Discard unsaved changes?")) return;
+    close();
+  };
+
+  async function save() {
+    err.hidden = true;
+    const payload = {
+      name: String(nameInput.value ?? "").trim(),
+      subject_template: String(subjectInput.value ?? "").trim(),
+      body_template: String(bodyInput.value ?? ""),
+    };
+    const missingField = !payload.name
+      ? "Name"
+      : !payload.subject_template
+        ? "Subject"
+        : !payload.body_template.trim()
+          ? "Body"
+          : null;
+    if (missingField) {
+      err.textContent = `${missingField} is required.`;
+      err.hidden = false;
+      return;
+    }
+    saveBtn.disabled = true; // one save per click
+    saveBtn.textContent = "Saving…";
+    try {
+      const row = isEdit
+        ? await api.templateUpdate(template.id, payload)
+        : await api.templateCreate(payload);
+      close();
+      (opts.onSaved ?? (() => {}))(row);
+    } catch (e) {
+      err.textContent = e?.message || "Something went wrong.";
+      err.hidden = false;
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save";
+    }
+  }
+  saveBtn.addEventListener("click", save);
+
+  const overlay = el(
+    "div",
+    {
+      class: "modal-overlay",
+      onclick: (e) => {
+        if (e.target === overlay) requestClose();
+      },
+    },
+    el(
+      "div",
+      {
+        class: "modal-box compose-box tpl-editor-box",
+        role: "dialog",
+        "aria-label": isEdit ? "Edit template" : "New template",
+      },
+      el("h3", { class: "modal-title" }, isEdit ? "Edit template" : "New template"),
+      fieldsWrap,
+      previewWrap,
+      err,
+      el(
+        "div",
+        { class: "modal-actions modal-actions-split" },
+        el("div", { class: "modal-actions-left" }, toggleBtn),
+        el(
+          "div",
+          { class: "modal-actions-right" },
+          el("button", { type: "button", class: "btn", onclick: requestClose }, "Cancel"),
+          saveBtn,
+        ),
+      ),
+    ),
+  );
+  document.body.append(overlay);
+  if (typeof nameInput.focus === "function") nameInput.focus();
+  return overlay;
+}
+
+/** Templates list skeleton — built in JS (like the inbox view). Exported for
+ *  the Node UI harness. */
+export function buildTemplatesView() {
+  const root = el("section", { id: "view-templates", hidden: true });
+  const summary = el("span", {
+    class: "summary",
+    id: "tpl-summary",
+    "aria-live": "polite",
+  });
+  const newBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-primary",
+      id: "tpl-new-btn",
+      title: "Create a new mail template",
+    },
+    "New template",
+  );
+  const refreshBtn = el(
+    "button",
+    { type: "button", class: "btn", id: "tpl-refresh-btn" },
+    "Refresh",
+  );
+  const errBox = el("div", { class: "errorbox", id: "tpl-error", hidden: true });
+  const thead = el(
+    "thead",
+    { id: "tpl-thead" },
+    el(
+      "tr",
+      {},
+      el("th", { scope: "col" }, "Name"),
+      el("th", { scope: "col" }, "Variables"),
+      el("th", { scope: "col", class: "num" }, "Sent"),
+      el("th", { scope: "col" }, "Updated (UTC)"),
+      el("th", { scope: "col", class: "tpl-actions-head" }, ""),
+    ),
+  );
+  const tbody = el("tbody", { id: "tpl-tbody" });
+  const empty = el("div", { class: "empty", id: "tpl-empty", hidden: true });
+  const loading = el(
+    "div",
+    { class: "loading", id: "tpl-loading" },
+    "Loading templates…",
+  );
+
+  root.append(
+    el(
+      "div",
+      { class: "list-head" },
+      el("h1", {}, "Templates"),
+      summary,
+      newBtn,
+      refreshBtn,
+    ),
+    errBox,
+    el(
+      "div",
+      { class: "table-wrap" },
+      el("table", { class: "data", id: "templates-table" }, thead, tbody),
+      empty,
+      loading,
+    ),
+  );
+  return { root, summary, newBtn, refreshBtn, errBox, tbody, empty, loading };
+}
+
+/** Render the templates list from state.templates into a view (refs object
+ *  from buildTemplatesView). Exported for the Node UI harness. */
+export function renderTemplates(view) {
+  if (!view) return;
+  const c = state.templates;
+  const ready = c.status === "ready";
+
+  view.loading.hidden = c.status !== "loading";
+  view.errBox.hidden = c.status !== "error";
+  view.summary.hidden = !ready;
+  if (!ready) {
+    view.tbody.replaceChildren();
+    view.empty.hidden = true;
+    if (c.status === "error")
+      view.errBox.replaceChildren(errorContent(c.error, () => loadTemplates()));
+    return;
+  }
+
+  const nodes = [`${fmtNumber(c.list.length)} templates`].flatMap((p, i) =>
+    i ? [el("span", { class: "sep" }, "·"), p] : [p],
+  );
+  nodes.push(el("span", { class: "sep" }, "·"), relSpan(c.loadedAt, "updated "));
+  view.summary.replaceChildren(...nodes);
+  view.tbody.replaceChildren(...c.list.map(templateRow));
+  view.empty.hidden = c.list.length > 0;
+  if (!c.list.length)
+    view.empty.replaceChildren(
+      el("p", {}, "No templates yet — create the first one."),
+    );
+}
+
+/** Load (or reload) the template list. Concurrent callers share one fetch. */
+async function loadTemplates() {
+  const c = state.templates;
+  if (templatesInFlight) return templatesInFlight;
+  const seq = ++c.seq;
+  c.status = "loading";
+  renderTemplates(templatesView);
+  templatesInFlight = (async () => {
+    try {
+      const body = await api.templates();
+      if (seq !== c.seq) return; // a newer request is in flight
+      c.list = Array.isArray(body?.templates) ? body.templates : [];
+      c.loadedAt = Date.now();
+      c.status = "ready";
+    } catch (err) {
+      if (seq !== c.seq) return;
+      c.error = err;
+      c.status = "error";
+    } finally {
+      templatesInFlight = null;
+    }
+    renderTemplates(templatesView);
+  })();
+  return templatesInFlight;
+}
+
+function initTemplates() {
+  templatesView = buildTemplatesView();
+  $("app").append(templatesView.root);
+  templatesView.refreshBtn.addEventListener("click", () => loadTemplates());
+  templatesView.newBtn.addEventListener("click", () =>
+    openTemplateEditor({
+      onSaved: () => {
+        showToast("Template created ✓");
+        loadTemplates();
+      },
+    }),
+  );
+}
+
 /* ================= 6. Router & init ================= */
 
 /* ----- topbar nav (Users / Inbox) — index.html has no nav; built here ----- */
@@ -1699,17 +2624,23 @@ function buildNav() {
   if (!inner) return;
   navBadge = unreadBadgeNode(state.mail.unreadCount);
   const usersLink = el("a", { class: "topnav-link", href: "#/" }, "Users");
+  const templatesLink = el(
+    "a",
+    { class: "topnav-link", href: "#/templates" },
+    "Templates",
+  );
   const inboxLink = el(
     "a",
     { class: "topnav-link", href: "#/inbox" },
     "Inbox",
     navBadge,
   );
-  navLinks = { list: usersLink, inbox: inboxLink };
+  navLinks = { list: usersLink, templates: templatesLink, inbox: inboxLink };
   const nav = el(
     "nav",
     { class: "topnav", "aria-label": "Admin sections" },
     usersLink,
+    templatesLink,
     inboxLink,
   );
   const note = inner.querySelector(".topbar-note");
@@ -1719,9 +2650,13 @@ function buildNav() {
 
 function updateNavActive(view) {
   if (!navLinks) return;
-  const active = { list: "list", detail: "list", inbox: "inbox", mail: "inbox" }[
-    view
-  ] ?? null;
+  const active = {
+    list: "list",
+    detail: "list",
+    templates: "templates",
+    inbox: "inbox",
+    mail: "inbox",
+  }[view] ?? null;
   for (const [name, link] of Object.entries(navLinks))
     link.setAttribute(
       "class",
@@ -1750,6 +2685,7 @@ function parseRoute() {
   let m = h.match(/^#\/inbox\/([^/?#]+)\/?$/);
   if (m) return { view: "mail", mailId: decodeURIComponent(m[1]) };
   if (/^#\/inbox\/?$/.test(h)) return { view: "inbox" };
+  if (/^#\/templates\/?$/.test(h)) return { view: "templates" };
   m = h.match(/^#\/user\/([^/?#]+)\/?$/);
   if (m) return { view: "detail", userId: decodeURIComponent(m[1]) };
   return { view: "list" };
@@ -1760,6 +2696,7 @@ function onRouteChange() {
   $("view-list").hidden = r.view !== "list";
   $("view-detail").hidden = r.view !== "detail";
   if (inbox) inbox.root.hidden = r.view !== "inbox";
+  if (templatesView) templatesView.root.hidden = r.view !== "templates";
   $("view-mail").hidden = r.view !== "mail";
   document.title =
     r.view === "detail"
@@ -1768,9 +2705,12 @@ function onRouteChange() {
         ? "Inbox — PagePocket Admin"
         : r.view === "mail"
           ? "Mail — PagePocket Admin"
-          : "PagePocket Admin";
+          : r.view === "templates"
+            ? "Templates — PagePocket Admin"
+            : "PagePocket Admin";
   updateNavActive(r.view);
-  if (r.view === "inbox") loadMailList(); // refresh + badge on every visit
+  if (r.view === "templates") loadTemplates(); // refresh on every visit
+  else if (r.view === "inbox") loadMailList(); // refresh + badge on every visit
   else if (r.view === "mail" && state.mailDetail.id !== r.mailId)
     loadMailDetail(r.mailId);
 }
@@ -1783,6 +2723,7 @@ function init() {
   });
   renderHead($("users-thead"), USER_COLS, state.sort, toggleListSort);
   initMail();
+  initTemplates();
   window.addEventListener("hashchange", onRouteChange);
   setInterval(tickRelTimes, 30000);
   onRouteChange();
