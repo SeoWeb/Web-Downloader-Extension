@@ -22,18 +22,24 @@
 #                     switch" template via INSERT IGNORE + a FIXED id:
 #                     idempotent — re-runs NEVER overwrite owner edits.
 #
-#   pagepocket_admin@'%' — SELECT,INSERT,UPDATE on mail_db.* (schema-level).
+#   pagepocket_admin@'%' — SELECT,INSERT,UPDATE on mail_db.* (schema-level)
+#     PLUS DELETE on the template DEFINITION table ONLY (mail_db.email_
+#     templates): DELETE /api/admin/mail/templates/{id} hard-deletes the
+#     definition while sent rows survive on their denormalized
+#     template_name, so the mail history never needs a DELETE (see
+#     MAIL_TABLE_GRANTS below).
 #     This is the SAME user §18 provisioned (DB_PASSWORD_ADMIN); it keeps
 #     its §18/§18a grants on auth_db/archive_db — this script REVOKEs ALL
-#     first and re-grants the COMPLETE set (see GRANT_TABLES below), exactly
-#     like create-admin-db-user.sh / rotate-db-users.sh converge it. NO
-#     DELETE/DDL/global grants: admin-service may read mail, insert rows
+#     first and re-grants the COMPLETE set (see MAIL_TABLE_GRANTS +
+#     GRANT_TABLES below), exactly like create-admin-db-user.sh /
+#     rotate-db-users.sh converge it. NO DELETE on mail history (emails),
+#     NO DDL/global grants: admin-service may read mail, insert rows
 #     (inbound ingest / outbound send) and UPDATE them (mark read, set
 #     status/provider id — the dedupe path is INSERT..ON DUPLICATE KEY
 #     UPDATE, which is why UPDATE is granted). Mail retention is not the
-#     dashboard's business: no DELETE anywhere, schema changes stay with
-#     root/the init scripts (this script owns the CREATE TABLE IF NOT
-#     EXISTS only).
+#     dashboard's business: emails is never deletable via the service, and
+#     schema changes stay with root/the init scripts (this script owns the
+#     CREATE TABLE IF NOT EXISTS only).
 #
 # password: DB_PASSWORD_ADMIN in pagepocket/.env (generated + written back
 # 0600 there if missing — same pattern as create-admin-db-user.sh; EXISTING
@@ -57,9 +63,11 @@
 #      in argv, never in the host process list)
 #   3. evidence: SHOW GRANTS + a live probe AS pagepocket_admin (SELECT ok
 #      on mail_db.emails + mail_db.email_templates; INSERT + UPDATE +
-#      SELECT inside a ROLLED-BACK
-#      transaction — the probe leaves NO rows; a final COUNT proves 0 rows
-#      remained; DELETE is DENIED — least-privilege proof)
+#      SELECT inside a ROLLED-BACK transaction — the probe leaves NO rows;
+#      a final COUNT proves 0 rows remained; the ONE granted DELETE is
+#      exercised the same rolled-back way on email_templates — insert a
+#      scratch row, DELETE it, ROLLBACK, zero residue; DELETE on the mail
+#      history is DENIED — least-privilege proof)
 #   4. print a summary WITHOUT secrets
 #
 # No container recreates are needed: no service config changes (admin-service
@@ -67,9 +75,10 @@
 #
 # Rollback: pagepocket/.env.bak-<ts> holds the pre-run env; the schema
 # survives `DROP DATABASE mail_db;` (data loss!) and the mail grants vanish
-# with `REVOKE SELECT, INSERT, UPDATE ON mail_db.* FROM
-# 'pagepocket_admin'@'%';` — the §18 grants are re-established by any
-# create-admin-db-user.sh / rotate-db-users.sh run.
+# with `REVOKE SELECT, INSERT, UPDATE ON mail_db.*; REVOKE DELETE ON
+# mail_db.email_templates FROM 'pagepocket_admin'@'%';` — the §18 grants
+# are re-established by any create-admin-db-user.sh / rotate-db-users.sh
+# run.
 #
 # Idempotent: re-running re-creates nothing (IF NOT EXISTS everywhere) and
 # REVOKEs anything else, converging to least privilege. Safe by default:
@@ -95,9 +104,20 @@ ADMIN_USER="pagepocket_admin"
 ADMIN_KEY="DB_PASSWORD_ADMIN"
 MAIL_DB="mail_db"
 
-# schema-level grant on the mail inbox (the ONLY mail_db grant; no DELETE/
-# DROP/ALTER — rationale in the header). "SELECT,INSERT,UPDATE ON mail_db.*"
+# schema-level grant on the mail inbox (read + ingest/send INSERT + mark-
+# read/status UPDATE; NO DROP/ALTER — rationale in the header).
+# "SELECT,INSERT,UPDATE ON mail_db.*"
 MAIL_SCHEMA_GRANT="SELECT,INSERT,UPDATE"
+
+# mail_db per-table grants BEYOND the schema-level set — the same
+# "schema.table:PRIVS" parameterization as GRANT_TABLES below. DELETE
+# exists ONLY on email_templates: the backend hard-deletes template
+# DEFINITIONS (DELETE /api/admin/mail/templates/{id}) while sent rows keep
+# their denormalized template_name — mail history (emails) is never
+# deletable via the service, retention stays with root.
+MAIL_TABLE_GRANTS=(
+  "mail_db.email_templates:SELECT,INSERT,UPDATE,DELETE"
+)
 
 # §18/§18a table grants RE-ESTABLISHED on every run (this script regrants
 # the complete pagepocket_admin set after the REVOKE — kept in one place,
@@ -113,7 +133,7 @@ GRANT_TABLES=(
 grants_summary() {
   local out="SELECT,INSERT,UPDATE on ${MAIL_DB}.*"
   local e t p
-  for e in "${GRANT_TABLES[@]}"; do
+  for e in "${MAIL_TABLE_GRANTS[@]}" "${GRANT_TABLES[@]}"; do
     t="${e%%:*}"; p="${e#*:}"
     out+="${out:+; }${p} on ${t}"
   done
@@ -279,9 +299,14 @@ log "             COMPLETE set above (mail_db.* + the §18/§18a tables)"
 log "  evidence : SHOW GRANTS + SELECT-ok on ${MAIL_DB}.emails +"
 log "             ${MAIL_DB}.email_templates (seed present),"
 log "             INSERT+UPDATE+SELECT-ok inside a ROLLED-BACK transaction"
-log "             (no probe rows left), DELETE-denied probe AS the user"
+log "             (no probe rows left), INSERT+DELETE-ok on"
+log "             ${MAIL_DB}.email_templates inside a ROLLED-BACK"
+log "             transaction (no probe rows left), DELETE-denied probe on"
+log "             ${MAIL_DB}.emails AS the user"
 log "  restarts : NONE (admin-service already runs as this user)"
-log "  NO DELETE/DROP/DDL grants — mail retention and schema stay with root"
+log "  NO DELETE on mail history (${MAIL_DB}.emails), NO DROP/DDL grants —"
+log "             mail retention and schema stay with root (DELETE exists"
+log "             ONLY on the ${MAIL_DB}.email_templates definitions)"
 
 if [ "$MODE" != "yes" ]; then
   log "DRY-RUN — re-run with --yes to execute. Nothing was changed."
@@ -310,14 +335,15 @@ $SEED_TEMPLATE_SQL"; then
   exit 1
 fi
 
-log "provisioning ${ADMIN_USER} grants (mail schema writes + §18 re-grant) ..."
+log "provisioning ${ADMIN_USER} grants (mail schema writes + template DELETE + §18 re-grant) ..."
 # REVOKE first so a re-run (or a stray manual grant) CONVERGES to the grants
 # below; on a fresh user it is a no-op. REVOKE ALL PRIVILEGES, GRANT OPTION
 # strips every level (global/schema/table) in one statement — which is why
-# the §18/§18a table grants are re-issued right after (SYNC WARNING above).
+# the mail table grants + §18/§18a table grants are re-issued right after
+# (SYNC WARNING above).
 # Quote schema and table separately (fff61e6: never the whole dotted name).
 grant_lines="GRANT ${MAIL_SCHEMA_GRANT} ON \`${MAIL_DB}\`.* TO '${ADMIN_USER}'@'%';"$'\n'
-for entry in "${GRANT_TABLES[@]}"; do
+for entry in "${MAIL_TABLE_GRANTS[@]}" "${GRANT_TABLES[@]}"; do
   tbl="${entry%%:*}"; privs="${entry#*:}"
   grant_lines+="GRANT ${privs} ON \`${tbl%%.*}\`.\`${tbl#*.}\` TO '${ADMIN_USER}'@'%';"$'\n'
 done
@@ -340,7 +366,9 @@ printf '%s\n' "$grants" | sed 's/^/    /'
 # --- 3. least-privilege probe AS the user --------------------------------------
 log "probing AS ${ADMIN_USER} (SELECT must succeed on ${MAIL_DB}.emails,"
 log "  INSERT+UPDATE+SELECT must succeed inside a rolled-back transaction,"
-log "  DELETE must be denied) ..."
+log "  INSERT+DELETE must succeed on ${MAIL_DB}.email_templates inside a"
+log "  rolled-back transaction, DELETE on ${MAIL_DB}.emails must be"
+log "  denied) ..."
 fail=0
 
 # SELECT probe (also proves the tables exist + credentials work; the
@@ -384,18 +412,52 @@ else
   fi
 fi
 
+# Template-DELETE probe: the ONE granted DELETE, exercised in the same
+# rolled-back zero-residue style as the emails write probe — insert a
+# scratch definition row, DELETE it, count 0 rows INSIDE the transaction
+# (proves the DELETE executed), ROLLBACK (undoes insert+delete alike),
+# then a final COUNT proves zero residue. The probe id never collides with
+# the seed (fixed id) and, rolled back, can never leave a row behind. If
+# DELETE were NOT granted, mysql aborts the probe with a privilege error
+# and the check fails closed.
+if ! probe_out="$(admin_exec "START TRANSACTION;
+INSERT INTO \`$MAIL_DB\`.\`email_templates\` (id, name, subject_template, body_template)
+  VALUES ('00000000-0000-0000-0000-000000000002', 'create-mail-db probe',
+          'probe subject', 'probe body');
+DELETE FROM \`$MAIL_DB\`.\`email_templates\` WHERE id = '00000000-0000-0000-0000-000000000002';
+SELECT COUNT(*) AS deleted_in_txn FROM \`$MAIL_DB\`.\`email_templates\` WHERE id = '00000000-0000-0000-0000-000000000002';
+ROLLBACK;
+SELECT COUNT(*) AS residue FROM \`$MAIL_DB\`.\`email_templates\` WHERE id = '00000000-0000-0000-0000-000000000002';" 2>/dev/null)"; then
+  log "ERROR: INSERT+DELETE on ${MAIL_DB}.email_templates failed — grants or ${ADMIN_KEY} are wrong"
+  fail=1
+else
+  log "INSERT+DELETE on ${MAIL_DB}.email_templates OK (probe transaction rolled back)"
+  # residue = the value line following the "residue" column header in the
+  # probe output (same awk idiom as the emails probe above). Unreadable
+  # output FAILS the check (fail-closed), it never silently passes.
+  residue="$(printf '%s' "$probe_out" | awk '/^residue[[:space:]]*$/{getline; print; exit}')"
+  if [ "${residue:-unreadable}" != "0" ]; then
+    log "ERROR: probe row SURVIVED the rollback (residue=${residue:-unreadable}) — investigate ${MAIL_DB}.email_templates"
+    fail=1
+  else
+    log "residue check OK — zero probe rows left in ${MAIL_DB}.email_templates"
+  fi
+fi
+
 # Denied-write probe: with the least-privilege grants this fails at the
-# privilege check (no DELETE anywhere on mail_db) and touches nothing.
+# privilege check (DELETE is granted on email_templates ONLY — never on
+# the emails history) and touches nothing.
 if admin_exec "DELETE FROM \`$MAIL_DB\`.\`emails\` WHERE provider_message_id = '__never__';" >/dev/null 2>&1; then
   log "ERROR: DELETE on ${MAIL_DB}.emails SUCCEEDED — ${ADMIN_USER} is NOT least-privilege on mail, investigate immediately"
   fail=1
 else
-  log "DELETE denied as expected — ${ADMIN_USER} cannot delete mail rows"
+  log "DELETE denied as expected — ${ADMIN_USER} cannot delete mail history rows"
 fi
 
 if [ "${fail:-0}" -ne 0 ]; then
   log "RESULT  : FAILED (see ERROR lines)"
   log "  rollback: REVOKE SELECT, INSERT, UPDATE ON ${MAIL_DB}.* FROM '${ADMIN_USER}'@'%';"
+  log "            REVOKE DELETE ON ${MAIL_DB}.email_templates FROM '${ADMIN_USER}'@'%';"
   log "            then re-run create-admin-db-user.sh --yes (restores the §18 set)."
   exit 1
 fi
@@ -409,7 +471,9 @@ log "  grants  : $(grants_summary)"
 log "  env     : $PP_ENV ($ADMIN_KEY; backup: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
 log "  evidence: SHOW GRANTS + SELECT-ok / INSERT+UPDATE+SELECT-ok rolled"
-log "            back with zero residue / DELETE-denied probe output above"
+log "            back with zero residue / email_templates INSERT+DELETE"
+log "            rolled back with zero residue / DELETE-denied probe"
+log "            output above"
 log "RESULT  : OK"
 log "next    : bash scripts/prod/setup-mail-inbox.sh --yes (mail tokens),"
 log "          then the Cloudflare worker deploy per"
