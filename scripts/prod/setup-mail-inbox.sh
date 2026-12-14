@@ -95,7 +95,6 @@ SMTP_PASSWORD="$(env_var "$PP_ENV" SMTP_PASSWORD)"
 SMTP_HOST="$(env_var "$PP_ENV" SMTP_HOST)"
 SMTP_USER="$(env_var "$PP_ENV" SMTP_USER)"
 MAIL_FROM="$(env_var "$PP_ENV" MAIL_FROM)"
-LEFTOVER_SENDER_TOKEN="$(env_var "$PP_ENV" MAIL_SENDER_TOKEN)"
 
 log "mail inbox provisioning plan (${MODE}):"
 log "  env file          : $PP_ENV (0600)"
@@ -125,9 +124,6 @@ if [ -n "$MAIL_FROM" ]; then
   log "    MAIL_FROM       : present ($(mask "$MAIL_FROM")) — should be hello@pagepocket.app"
 else
   log "    MAIL_FROM       : MISSING (set hello@pagepocket.app — the visible sender of outbound mail)"
-fi
-if [ -n "$LEFTOVER_SENDER_TOKEN" ]; then
-  warn "leftover MAIL_SENDER_TOKEN in $PP_ENV ($(mask "$LEFTOVER_SENDER_TOKEN")) is UNUSED since the worker became inbound-only (no relay; outbound goes via SMTP). Safe to delete manually — this script leaves it alone."
 fi
 log "  printed           : post-steps checklist (create-mail-db.sh, worker README,"
 log "                      nginx ingest location, probes)"
