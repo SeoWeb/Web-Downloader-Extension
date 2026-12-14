@@ -22,6 +22,13 @@ import {
  * gateway (POST /auth/google — the client secret lives only there), and
  * establishes the BFF session via the same setAuthCookies path as password
  * login (/api/session). Never renders: every outcome is a redirect.
+ *
+ * Migration flows (google-only-auth): when the state cookie carries a
+ * migrationToken (the dance was started from /migrate), the token is
+ * forwarded to the gateway — which converts the matching password account
+ * to Google sign-in — and every migration failure redirects back to
+ * /migrate (with the gateway's `detail` for the page's friendly-error
+ * mapping) instead of the ordinary /login error path.
  */
 export async function GET(request: NextRequest) {
   // Every response leaves with the state cookie cleared — read-once
@@ -41,22 +48,28 @@ export async function GET(request: NextRequest) {
 
   const params = request.nextUrl.searchParams;
 
+  const code = params.get("code");
+  const state = params.get("state");
+  const oauthState = decodeGoogleOAuthState(
+    request.cookies.get(GOOGLE_OAUTH_COOKIE)?.value,
+  );
+  const migrationToken = oauthState?.migrationToken;
+
   // Google-reported failure (user cancelled, provider hiccup, ...). The
   // cancelled case gets a friendlier message; everything else stays generic.
+  // A MIGRATION flow goes back to /migrate — with the token intact, so the
+  // user can simply try Google again instead of losing the migration link.
   const googleError = params.get("error");
   if (googleError) {
+    if (migrationToken) {
+      return finish(`/migrate?token=${encodeURIComponent(migrationToken)}`);
+    }
     return finish(
       googleError === "access_denied"
         ? "/login?error=google_cancelled"
         : "/login?error=google",
     );
   }
-
-  const code = params.get("code");
-  const state = params.get("state");
-  const oauthState = decodeGoogleOAuthState(
-    request.cookies.get(GOOGLE_OAUTH_COOKIE)?.value,
-  );
 
   // Missing cookie (expired, third-party-blocked, or forged flow) and state
   // mismatch are deliberately indistinguishable to the caller.
@@ -82,15 +95,34 @@ export async function GET(request: NextRequest) {
         code,
         code_verifier: oauthState.verifier,
         redirect_uri: redirectUri,
+        // Only a migration dance forwards the token (contract: the gateway
+        // converts the matching password account when it is present).
+        ...(migrationToken ? { migration_token: migrationToken } : {}),
       }),
     });
   } catch {
-    return finish("/login?error=google");
+    return finish(migrationToken ? "/migrate" : "/login?error=google");
   }
 
   if (!res.ok) {
     // Do not leak gateway detail (invalid code, unverified email, ...) —
-    // the generic message keeps attackers blind.
+    // the generic message keeps attackers blind. A MIGRATION flow is the
+    // exception: the gateway's known `detail` strings map to friendly,
+    // actionable copy on /migrate, so pass the detail through and let the
+    // page's fixed mapping decide what the user sees (unknown details
+    // render as a generic message — raw text is never shown).
+    if (migrationToken) {
+      const body = (await res.json().catch(() => null)) as {
+        detail?: unknown;
+      } | null;
+      const detail =
+        typeof body?.detail === "string" && body.detail.length > 0
+          ? body.detail
+          : null;
+      return finish(
+        detail ? `/migrate?error=${encodeURIComponent(detail)}` : "/migrate",
+      );
+    }
     return finish("/login?error=google");
   }
 
@@ -100,7 +132,7 @@ export async function GET(request: NextRequest) {
     password_login_removed?: boolean;
   } | null;
   if (!data?.access_token) {
-    return finish("/login?error=google");
+    return finish(migrationToken ? "/migrate" : "/login?error=google");
   }
 
   const response = finish(validateRedirect(oauthState.redirect));
@@ -109,7 +141,10 @@ export async function GET(request: NextRequest) {
     ...(data.refresh_token ? { refresh: data.refresh_token } : {}),
   });
   if (data.password_login_removed === true) {
-    // One-time UI notice (pre-account-takeover guard removed a password login).
+    // One-time UI notice (pre-account-takeover guard removed a password
+    // login; on a migration flow it also covers the password → Google
+    // conversion). The app's SecurityNotice banner consumes it — the
+    // in-app welcome messaging, no extra ?migrated=1 machinery needed.
     response.cookies.set({
       name: PP_NOTICE_COOKIE,
       value: NOTICE_PASSWORD_LOGIN_REMOVED,

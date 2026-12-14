@@ -21,7 +21,8 @@ const envSchema = z.object({
     .transform((value) => value?.trim() || undefined),
   // Google sign-in (easier-auth D9). OPTIONAL: unset/empty disables the
   // feature entirely — /api/auth/google/start 404s and the "Continue with
-  // Google" button does not render on /login and /register. The client ID
+  // Google" button does not render on /login (the only sign-in page since
+  // google-only-auth). The client ID
   // is public; the OAuth client SECRET lives only in the API gateway.
   GOOGLE_CLIENT_ID: z
     .string()
@@ -103,7 +104,7 @@ export function assetTokenConfig(): {
  * the import-time `env` object — so the feature can be toggled by the
  * environment without a module reload (and tests can flip it). Returns null
  * when the client ID is unset/empty: Google sign-in is OFF (the start route
- * 404s; the /login and /register buttons do not render — those pages read
+ * 404s; the /login button does not render — the page reads
  * the import-time `env.GOOGLE_CLIENT_ID`, i.e. the build-time value).
  */
 export function googleOAuthConfig(): {

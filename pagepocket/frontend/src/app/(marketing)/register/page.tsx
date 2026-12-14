@@ -1,11 +1,10 @@
-import { Suspense } from "react";
-import { env } from "@/lib/env";
-import RegisterForm from "./register-form";
+import { redirect } from "next/navigation";
 
+/**
+ * Google-only auth (google-only-auth): password registration is gone.
+ * Old /register links (marketing CTAs, bookmarks) land on the sign-in
+ * page — Google sign-in covers both sign-in and sign-up.
+ */
 export default function RegisterPage() {
-  return (
-    <Suspense>
-      <RegisterForm googleEnabled={Boolean(env.GOOGLE_CLIENT_ID)} />
-    </Suspense>
-  );
+  redirect("/login");
 }

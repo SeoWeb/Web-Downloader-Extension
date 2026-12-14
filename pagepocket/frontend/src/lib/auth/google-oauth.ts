@@ -44,6 +44,13 @@ export type GoogleOAuthState = {
   state: string;
   /** Post-login target, already sanitized by validateRedirect at /start. */
   redirect: string;
+  /**
+   * One-time account-migration link token (google-only-auth): present only
+   * when the OAuth dance was started from /migrate. The callback forwards it
+   * to the gateway, which converts the matching password account to Google
+   * sign-in; absent for ordinary sign-ins.
+   */
+  migrationToken?: string;
 };
 
 /**
@@ -74,6 +81,9 @@ export function decodeGoogleOAuthState(
       verifier: parsed.verifier,
       state: parsed.state,
       redirect: typeof parsed.redirect === "string" ? parsed.redirect : "/app",
+      ...(typeof parsed.migrationToken === "string"
+        ? { migrationToken: parsed.migrationToken }
+        : {}),
     };
   } catch {
     return null;

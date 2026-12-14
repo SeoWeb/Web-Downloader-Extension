@@ -5,7 +5,8 @@ process.env.NEXT_PUBLIC_API_BASE_URL ||= "http://localhost:8090/api/v1";
 process.env.NEXT_PUBLIC_MARKETING_SITE_URL ||= "http://localhost:3000";
 process.env.COOKIE_SECRET ||= "test-cookie-secret";
 
-const { GET, DELETE } = await import("./route");
+const route = await import("./route");
+const { GET, DELETE } = route;
 
 const fetchMock = vi.fn();
 beforeEach(() => vi.stubGlobal("fetch", fetchMock));
@@ -97,6 +98,12 @@ describe("GET /api/session — verified status", () => {
     const res = await get(`__Host-pp_refresh=r-dead`);
     expect(await res.json()).toEqual({ authenticated: false });
     expect(res.headers.getSetCookie().join("\n")).toContain("Max-Age=0");
+  });
+});
+
+describe("POST /api/session — removed (google-only-auth)", () => {
+  it("exports no POST handler: password sign-in has no BFF route", () => {
+    expect((route as { POST?: unknown }).POST).toBeUndefined();
   });
 });
 

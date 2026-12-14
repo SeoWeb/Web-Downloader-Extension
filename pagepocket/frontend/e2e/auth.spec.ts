@@ -1,147 +1,131 @@
 import { test, expect } from "@playwright/test";
 
-test.describe("Login", () => {
-  test("successful login redirects to /app", async ({ page }) => {
-    await page.goto("/login");
-    await page.fill('input[id="email"]', "e2e@test.pagepocket.app");
-    await page.fill('input[id="password"]', "TestPass123!");
-    await page.click('button[type="submit"]');
+/**
+ * Google-only auth (google-only-auth): the password login/registration and
+ * forgot/reset flows are gone from the UI, and /migrate redeems one-time
+ * migration links. Password-driven e2e scenarios (logout, cookie replay,
+ * change password) were removed with it — they cannot authenticate without
+ * a real Google round-trip; coverage for those paths now lives in the
+ * vitest route units.
+ */
 
-    await page.waitForURL("**/app", { timeout: 10_000 });
-    await expect(page).toHaveURL(/\/app$/);
+test.describe("Login — Google-only", () => {
+  test("login page shows the Google CTA and no password form", async ({
+    page,
+  }) => {
+    await page.goto("/login");
+    const cta = page.getByRole("link", { name: /continue with google/i });
+    await expect(cta).toBeVisible();
+    await expect(cta).toHaveAttribute(
+      "href",
+      /\/api\/auth\/google\/start(\?|$)/,
+    );
+    await expect(page.locator('input[id="email"]')).toHaveCount(0);
+    await expect(page.locator('input[id="password"]')).toHaveCount(0);
+    await expect(page.locator('button[type="submit"]')).toHaveCount(0);
+    // No register/forgot links, no "or" divider.
+    await expect(page.getByRole("link", { name: /sign up/i })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /forgot/i })).toHaveCount(0);
+    await expect(page.getByRole("separator")).toHaveCount(0);
   });
 
-  test("invalid credentials shows error", async ({ page }) => {
+  test("the discontinuation + migration note is shown", async ({ page }) => {
     await page.goto("/login");
-    await page.fill('input[id="email"]', "e2e@test.pagepocket.app");
-    await page.fill('input[id="password"]', "WrongPassword!");
-    await page.click('button[type="submit"]');
+    await expect(
+      page.getByText(/Password sign-in has been discontinued\./),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Open the migration link you were sent\./),
+    ).toBeVisible();
+  });
 
-    await expect(page.getByText(/invalid/i)).toBeVisible({ timeout: 5_000 });
+  test("a callback-reported Google error renders the banner", async ({
+    page,
+  }) => {
+    await page.goto("/login?error=google_cancelled");
+    await expect(page.getByText("Google sign-in was cancelled.")).toBeVisible();
   });
 });
 
-test.describe("Register", () => {
-  test("register shows a uniform confirmation, then sign-in works", async ({
-    page,
-  }) => {
-    const email = `e2e-${Date.now()}@test.pagepocket.app`;
+test.describe("Removed password pages redirect", () => {
+  test("/register redirects to /login", async ({ page }) => {
     await page.goto("/register");
-    await page.fill('input[id="name"]', "E2E User");
-    await page.fill('input[id="email"]', email);
-    await page.fill('input[id="password"]', "NewPass123!");
-    await page.fill('input[id="confirmPassword"]', "NewPass123!");
-    await page.click('button[type="submit"]');
-
-    await expect(page.getByTestId("register-confirmation")).toBeVisible({
-      timeout: 10_000,
-    });
-    // Register never logs in: continue through the prefilled sign-in link.
-    await page.getByRole("link", { name: "Sign in" }).click();
-    await page.waitForURL("**/login?email=*");
-    await page.fill('input[id="password"]', "NewPass123!");
-    await page.click('button[type="submit"]');
-    await page.waitForURL("**/app**", { timeout: 10_000 });
+    await page.waitForURL("**/login**");
+    await expect(page).toHaveURL(/\/login/);
+    await expect(
+      page.getByRole("link", { name: /continue with google/i }),
+    ).toBeVisible();
   });
 
-  test("an already-registered email shows the identical confirmation", async ({
+  test("/forgot-password redirects to /login", async ({ page }) => {
+    await page.goto("/forgot-password");
+    await page.waitForURL("**/login**");
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test("/reset-password redirects to /login (in-flight emails land sanely)", async ({
     page,
   }) => {
-    await page.goto("/register");
-    await page.fill('input[id="name"]', "Someone Else");
-    await page.fill('input[id="email"]', "e2e@test.pagepocket.app");
-    await page.fill('input[id="password"]', "NewPass123!");
-    await page.fill('input[id="confirmPassword"]', "NewPass123!");
-    await page.click('button[type="submit"]');
-    await expect(page.getByTestId("register-confirmation")).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect(page.getByText(/already/i)).toHaveCount(0);
+    await page.goto("/reset-password");
+    await page.waitForURL("**/login**");
+    await expect(page).toHaveURL(/\/login/);
   });
 });
 
-test.describe("Logout", () => {
-  test("logout redirects to /login", async ({ page }) => {
-    // Login first
-    await page.goto("/login");
-    await page.fill('input[id="email"]', "e2e@test.pagepocket.app");
-    await page.fill('input[id="password"]', "TestPass123!");
-    await page.click('button[type="submit"]');
-    await page.waitForURL("**/app", { timeout: 10_000 });
-
-    // Logout via session API
-    const res = await page.request.delete("/api/session");
-    expect(res.status()).toBe(200);
-
-    // Should redirect to login on next navigation
-    await page.goto("/app");
-    await page.waitForURL("**/login**", { timeout: 10_000 });
+test.describe("Migrate — one-time migration link redemption", () => {
+  test("no token renders the error card", async ({ page }) => {
+    await page.goto("/migrate");
+    await expect(
+      page.getByRole("heading", { name: "Link not valid" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/This link is invalid or has expired/),
+    ).toBeVisible();
+    // No conversion CTA — a broken link must not start an OAuth dance.
+    await expect(
+      page.getByRole("link", { name: /continue with google/i }),
+    ).toHaveCount(0);
   });
 
-  test("replaying captured cookies after logout fails", async ({
-    page,
-    context,
-    browser,
-    baseURL,
-  }) => {
-    await page.goto("/login");
-    await page.fill('input[id="email"]', "e2e@test.pagepocket.app");
-    await page.fill('input[id="password"]', "TestPass123!");
-    await page.click('button[type="submit"]');
-    await page.waitForURL("**/app", { timeout: 10_000 });
-    const captured = await context.cookies();
-
-    expect((await page.request.delete("/api/session")).status()).toBe(200);
-
-    const replay = await browser.newContext(baseURL ? { baseURL } : {});
-    await replay.addCookies(captured);
-    const session = await replay.request.get("/api/session");
-    expect(await session.json()).toEqual({ authenticated: false });
-    const proxied = await replay.request.get("/api/pp/search?q=x");
-    expect(proxied.status()).toBe(401);
-    await replay.close();
-  });
-});
-
-test.describe("Change password", () => {
-  async function freshUser(page: import("@playwright/test").Page) {
-    const email = `pw-${Date.now()}@test.pagepocket.app`;
-    await page.request.post("/api/session/register", {
-      data: { name: "PW User", email, password: "OldPass123!" },
-    });
-    await page.goto("/login");
-    await page.fill('input[id="email"]', email);
-    await page.fill('input[id="password"]', "OldPass123!");
-    await page.click('button[type="submit"]');
-    await page.waitForURL("**/app", { timeout: 10_000 });
-    return email;
-  }
-
-  test("keeps the current device signed in", async ({ page }) => {
-    await freshUser(page);
-    await page.goto("/app/settings/security");
-    await page.fill('input[id="currentPassword"]', "OldPass123!");
-    await page.fill('input[id="newPassword"]', "NewPass456!");
-    await page.fill('input[id="confirmPassword"]', "NewPass456!");
-    await page.click('button[type="submit"]');
-    await expect(page.getByText(/password updated/i)).toBeVisible({
-      timeout: 10_000,
-    });
-    const session = await page.request.get("/api/session");
-    expect(await session.json()).toEqual({ authenticated: true });
-  });
-
-  test("wrong current password shows an inline error without signing out", async ({
+  test("a known gateway error detail renders its friendly copy", async ({
     page,
   }) => {
-    await freshUser(page);
-    await page.goto("/app/settings/security");
-    await page.fill('input[id="currentPassword"]', "Wrong-pass-1");
-    await page.fill('input[id="newPassword"]', "NewPass456!");
-    await page.fill('input[id="confirmPassword"]', "NewPass456!");
-    await page.click('button[type="submit"]');
-    await expect(page.getByRole("alert")).toBeVisible({ timeout: 10_000 });
-    const session = await page.request.get("/api/session");
-    expect(await session.json()).toEqual({ authenticated: true });
+    await page.goto(
+      `/migrate?error=${encodeURIComponent("migration link is invalid or expired")}`,
+    );
+    await expect(
+      page.getByRole("heading", { name: "Link not valid" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/ask PagePocket support for a new one\./),
+    ).toBeVisible();
+  });
+
+  test("an unknown gateway detail renders only the generic message", async ({
+    page,
+  }) => {
+    await page.goto(`/migrate?error=${encodeURIComponent("raw technical")}`);
+    await expect(
+      page.getByText("Something went wrong. Please contact support."),
+    ).toBeVisible();
+    await expect(page.getByText(/raw technical/)).toHaveCount(0);
+  });
+
+  test("a valid token renders the conversion CTA pointing at /start with the token", async ({
+    page,
+  }) => {
+    await page.goto("/migrate?token=mig_e2e-1");
+    await expect(
+      page.getByRole("heading", { name: "Switch to Google sign-in" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Your account keeps all its data\./),
+    ).toBeVisible();
+    const cta = page.getByRole("link", { name: /continue with google/i });
+    await expect(cta).toBeVisible();
+    await expect(cta).toHaveAttribute(
+      "href",
+      "/api/auth/google/start?token=mig_e2e-1&redirect=%2Fapp",
+    );
   });
 });

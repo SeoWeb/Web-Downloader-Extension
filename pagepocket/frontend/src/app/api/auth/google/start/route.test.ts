@@ -34,6 +34,7 @@ function decodeStateCookie(res: Awaited<RouteResult>): {
   verifier: string;
   state: string;
   redirect: string;
+  migrationToken?: string;
 } {
   const pair = stateSetCookie(res).split(";")[0]!;
   return JSON.parse(
@@ -159,6 +160,60 @@ describe("GET /api/auth/google/start — PKCE + state bootstrap (D9)", () => {
     } finally {
       process.env.GOOGLE_CLIENT_ID = original;
     }
+  });
+});
+
+describe("GET /api/auth/google/start — migration token (google-only-auth)", () => {
+  it("stores a valid ?token= in the state cookie", async () => {
+    const res = await callGet("?token=mig_abc-123.def");
+    expect(decodeStateCookie(res).migrationToken).toBe("mig_abc-123.def");
+  });
+
+  it("a plain sign-in carries no migrationToken in the state", async () => {
+    const res = await callGet("");
+    expect(decodeStateCookie(res).migrationToken).toBeUndefined();
+  });
+
+  it("drops tokens with characters outside the URL-safe set (no state stored)", async () => {
+    for (const evil of ["bad token", "tok;drop", "../etc", "a+b=c", "%2e%2e"]) {
+      const res = await callGet(`?token=${encodeURIComponent(evil)}`);
+      expect(decodeStateCookie(res).migrationToken).toBeUndefined();
+    }
+  });
+
+  it("drops over-long tokens (cap: 512)", async () => {
+    const res = await callGet(`?token=${"a".repeat(513)}`);
+    expect(decodeStateCookie(res).migrationToken).toBeUndefined();
+    // Boundary: exactly 512 is fine.
+    const ok = await callGet(`?token=${"a".repeat(512)}`);
+    expect(decodeStateCookie(ok).migrationToken).toHaveLength(512);
+  });
+
+  it("forwards a sanitized token across the canonical-host hop", async () => {
+    await withCanonicalOverride(async () => {
+      const res = await callGetWithHeaders("?token=mig_abc-123", {
+        host: "pagepocket.app",
+        "x-forwarded-proto": "https",
+      });
+      expect(res.status).toBe(302);
+      const location = new URL(res.headers.get("location")!);
+      expect(location.searchParams.get("token")).toBe("mig_abc-123");
+      expect(mintedStateCookies(res)).toEqual([]);
+    });
+  });
+
+  it("omits the token on the hop when rejected as unsafe", async () => {
+    await withCanonicalOverride(async () => {
+      const res = await callGetWithHeaders(
+        `?token=${encodeURIComponent("bad token")}`,
+        {
+          host: "pagepocket.app",
+          "x-forwarded-proto": "https",
+        },
+      );
+      const location = new URL(res.headers.get("location")!);
+      expect(location.searchParams.has("token")).toBe(false);
+    });
   });
 });
 

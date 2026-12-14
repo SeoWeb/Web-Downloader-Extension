@@ -2,7 +2,7 @@ import "server-only";
 
 /**
  * CSRF defense for cookie-authenticated, state-changing route handlers
- * (/api/pp/* unsafe methods, /api/session login/logout, register, forgot).
+ * (/api/pp/* unsafe methods, /api/session logout + the password BFF routes).
  * SameSite=Lax alone is not enough (same-site subdomains, older browsers,
  * top-level POST edge cases), so unsafe requests must PROVE they come from
  * this app's own origin:

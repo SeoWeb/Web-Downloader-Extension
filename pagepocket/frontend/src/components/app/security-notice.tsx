@@ -7,9 +7,9 @@ import {
 } from "@/lib/auth/notice";
 
 /**
- * One-time notice shown after a Google sign-in that removed an unverified
- * password login (pre-account-takeover guard). Read-once: the cookie is
- * deleted the moment it is shown.
+ * One-time notice shown after a Google sign-in that removed the account's
+ * password sign-in (pre-account-takeover guard, or a google-only migration
+ * conversion). Read-once: the cookie is deleted the moment it is shown.
  */
 export function SecurityNotice() {
   const [visible, setVisible] = useState(false);
@@ -28,10 +28,9 @@ export function SecurityNotice() {
     >
       <div className="flex items-start justify-between gap-4">
         <p>
-          You signed in with Google. This account&apos;s earlier password
-          sign-in was removed and other sessions were signed out because the
-          email had never been verified. Use &ldquo;Forgot password&rdquo; if
-          you want a new password, and check your inbox for a security notice.
+          You signed in with Google. Password sign-in was removed for this
+          account and other sessions were signed out. Check your inbox for a
+          security notice.
         </p>
         <button
           type="button"

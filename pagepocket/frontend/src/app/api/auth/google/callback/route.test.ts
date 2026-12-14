@@ -28,9 +28,15 @@ function stateCookieValue(
   redirect = "/app",
   state = STATE,
   verifier = VERIFIER,
+  migrationToken?: string,
 ): string {
   return Buffer.from(
-    JSON.stringify({ verifier, state, redirect }),
+    JSON.stringify({
+      verifier,
+      state,
+      redirect,
+      ...(migrationToken ? { migrationToken } : {}),
+    }),
     "utf8",
   ).toString("base64url");
 }
@@ -208,6 +214,122 @@ describe("GET /api/auth/google/callback — code exchange + session (D9)", () =>
       if (original === undefined) delete process.env.GOOGLE_OAUTH_REDIRECT_URI;
       else process.env.GOOGLE_OAUTH_REDIRECT_URI = original;
     }
+  });
+});
+
+describe("GET /api/auth/google/callback — migration flows (google-only-auth)", () => {
+  const TOKEN = "mig_abc-123";
+
+  it("forwards migration_token in the gateway body ONLY when the state carried one", async () => {
+    fetchMock.mockResolvedValueOnce(gatewayOk());
+    await callGet(
+      `?code=c&state=${STATE}`,
+      stateCookieValue("/app", STATE, VERIFIER, TOKEN),
+    );
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({
+      code: "c",
+      code_verifier: VERIFIER,
+      redirect_uri: "http://localhost:3000/api/auth/google/callback",
+      migration_token: TOKEN,
+    });
+
+    fetchMock.mockResolvedValueOnce(gatewayOk());
+    await callGet(`?code=c&state=${STATE}`, stateCookieValue());
+    const plain = JSON.parse(fetchMock.mock.calls[1]![1].body);
+    expect(plain).not.toHaveProperty("migration_token");
+  });
+
+  it("success: normal redirect + session cookies + takeover notice (no ?migrated=1 machinery)", async () => {
+    fetchMock.mockResolvedValueOnce(
+      gatewayOk({
+        access_token: "a.b.c",
+        refresh_token: "r",
+        password_login_removed: true,
+      }),
+    );
+    const res = await callGet(
+      `?code=c&state=${STATE}`,
+      stateCookieValue("/app/settings", STATE, VERIFIER, TOKEN),
+    );
+    expect(res.status).toBe(302);
+    expect(locationOf(res)).toBe("/app/settings");
+    const setCookies = res.headers.getSetCookie().join("\n");
+    expect(setCookies).toContain("__Host-pp_access=a.b.c");
+    expect(setCookies).toContain("pp_notice=password_login_removed");
+  });
+
+  it("gateway 409 known detail → /migrate?error=<detail> (page maps to friendly copy)", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: "migration link is invalid or expired",
+        }),
+        { status: 409 },
+      ),
+    );
+    const res = await callGet(
+      `?code=c&state=${STATE}`,
+      stateCookieValue("/app", STATE, VERIFIER, TOKEN),
+    );
+    expect(res.status).toBe(302);
+    expect(locationOf(res)).toBe(
+      `/migrate?error=${encodeURIComponent("migration link is invalid or expired")}`,
+    );
+    const setCookies = res.headers.getSetCookie().join("\n");
+    expect(setCookies).not.toContain("__Host-pp_access=");
+  });
+
+  it("gateway 409 unknown detail → still /migrate?error=… (page renders the generic message)", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "internal wibble" }), {
+        status: 500,
+      }),
+    );
+    const res = await callGet(
+      `?code=c&state=${STATE}`,
+      stateCookieValue("/app", STATE, VERIFIER, TOKEN),
+    );
+    expect(locationOf(res)).toBe(
+      `/migrate?error=${encodeURIComponent("internal wibble")}`,
+    );
+  });
+
+  it("gateway rejection without a parseable detail → bare /migrate error card", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 409 }));
+    const res = await callGet(
+      `?code=c&state=${STATE}`,
+      stateCookieValue("/app", STATE, VERIFIER, TOKEN),
+    );
+    expect(locationOf(res)).toBe("/migrate");
+  });
+
+  it("gateway network failure in a migration flow → bare /migrate", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("gateway unreachable"));
+    const res = await callGet(
+      `?code=c&state=${STATE}`,
+      stateCookieValue("/app", STATE, VERIFIER, TOKEN),
+    );
+    expect(locationOf(res)).toBe("/migrate");
+  });
+
+  it("Google-reported errors in a migration flow → back to /migrate with the token (retry)", async () => {
+    const res = await callGet(
+      `?error=access_denied&state=${STATE}`,
+      stateCookieValue("/app", STATE, VERIFIER, TOKEN),
+    );
+    expect(res.status).toBe(302);
+    expect(locationOf(res)).toBe(`/migrate?token=${TOKEN}`);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("plain (non-migration) flows keep the /login error paths", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "invalid google code" }), {
+        status: 401,
+      }),
+    );
+    const res = await callGet(`?code=bad&state=${STATE}`, stateCookieValue());
+    expect(locationOf(res)).toBe("/login?error=google");
   });
 });
 

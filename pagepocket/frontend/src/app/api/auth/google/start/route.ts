@@ -66,6 +66,25 @@ function canonicalOAuthOrigin(redirectUri: string | undefined): string | null {
   }
 }
 
+/**
+ * Migration-link token (google-only-auth): the one-time token from a /migrate
+ * link. Sanitized at the door — only URL-safe token characters, capped
+ * length — before it is parked in the state cookie; anything outside the
+ * pattern is DROPPED (the flow proceeds as an ordinary sign-in) rather than
+ * failing the dance, so a stale or mangled ?token= can never break sign-in.
+ */
+const MIGRATION_TOKEN_PATTERN = /^[A-Za-z0-9_\-.]+$/;
+const MIGRATION_TOKEN_MAX_LENGTH = 512;
+
+export function sanitizeMigrationToken(
+  token: string | null | undefined,
+): string | undefined {
+  if (!token) return undefined;
+  if (token.length > MIGRATION_TOKEN_MAX_LENGTH) return undefined;
+  if (!MIGRATION_TOKEN_PATTERN.test(token)) return undefined;
+  return token;
+}
+
 export async function GET(request: NextRequest) {
   const oauth = googleOAuthConfig();
   if (!oauth) {
@@ -96,6 +115,15 @@ export async function GET(request: NextRequest) {
     // re-validates it again before it reaches the state cookie).
     if (redirect !== null) {
       target.searchParams.set("redirect", validateRedirect(redirect));
+    }
+    // The migration token must survive the hop too — a dance started from
+    // /migrate on the other host would otherwise silently lose it and turn
+    // the conversion into a plain sign-in.
+    const migrationToken = sanitizeMigrationToken(
+      request.nextUrl.searchParams.get("token"),
+    );
+    if (migrationToken !== undefined) {
+      target.searchParams.set("token", migrationToken);
     }
     return NextResponse.redirect(target, 302);
   }
@@ -131,9 +159,17 @@ export async function GET(request: NextRequest) {
   authorizeUrl.searchParams.set("prompt", "select_account");
 
   const response = NextResponse.redirect(authorizeUrl.toString(), 302);
+  const migrationToken = sanitizeMigrationToken(
+    request.nextUrl.searchParams.get("token"),
+  );
   response.cookies.set({
     name: GOOGLE_OAUTH_COOKIE,
-    value: encodeGoogleOAuthState({ verifier, state, redirect }),
+    value: encodeGoogleOAuthState({
+      verifier,
+      state,
+      redirect,
+      ...(migrationToken !== undefined ? { migrationToken } : {}),
+    }),
     ...googleOAuthCookieSetAttrs(),
   });
   return response;
