@@ -398,7 +398,6 @@ class TestMigrationLink(unittest.TestCase):
             f"/api/admin/users/{_USER_A['id']}/migration-link",
             headers={"X-Admin-Token": _TOKEN},
         )
-        after = datetime.now(UTC)
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertEqual(set(body.keys()), {"url", "expires_at", "user_email"})
