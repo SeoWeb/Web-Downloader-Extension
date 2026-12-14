@@ -236,6 +236,18 @@ services:
       # well-known dev default (services/admin-service/config.py) once
       # ENVIRONMENT=production is armed below.
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?ADMIN_API_TOKEN must be set in pagepocket/.env - X-Admin-Token shared secret for admin.pagepocket.app}
+      # Mail inbox (admin-mail-inbox): all three are required in prod —
+      # MAIL_INGEST_TOKEN guards POST /api/admin/mail/ingest (the Cloudflare
+      # Email Worker presents it in X-Mail-Ingest-Token; an unprovisioned
+      # render must never boot an open ingest endpoint), CF_MAIL_SENDER_URL
+      # is the Cloudflare send-worker replies are relayed through, and
+      # MAIL_SENDER_TOKEN is the X-Mail-Sender-Token secret presented TO
+      # that worker. MAIL_FROM keeps the hello@pagepocket.app default
+      # unless the host .env overrides it.
+      MAIL_INGEST_TOKEN: ${MAIL_INGEST_TOKEN:?MAIL_INGEST_TOKEN must be set in pagepocket/.env - X-Mail-Ingest-Token secret the Cloudflare Email Worker presents on /api/admin/mail/ingest}
+      CF_MAIL_SENDER_URL: ${CF_MAIL_SENDER_URL:?CF_MAIL_SENDER_URL must be set in pagepocket/.env - Cloudflare send-worker URL for outbound admin mail}
+      MAIL_SENDER_TOKEN: ${MAIL_SENDER_TOKEN:?MAIL_SENDER_TOKEN must be set in pagepocket/.env - X-Mail-Sender-Token shared secret for the Cloudflare send-worker}
+      MAIL_FROM: ${MAIL_FROM:-hello@pagepocket.app}
       # Arms config.enforce_startup_config() (see share-service above for
       # why arming matters).
       ENVIRONMENT: production

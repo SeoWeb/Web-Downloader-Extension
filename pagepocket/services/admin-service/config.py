@@ -23,6 +23,25 @@ Two values matter:
   at (``<base>/migrate?token=...``). OPTIONAL with a production default
   (https://app.pagepocket.app); like the token it is stripped, and a
   trailing slash is normalized away so the route always joins cleanly.
+
+Mail inbox (admin-mail-inbox — Cloudflare-native):
+
+- ``MAIL_INGEST_TOKEN`` — the shared secret the Cloudflare Email Worker
+  must present in the ``X-Mail-Ingest-Token`` header on POST
+  ``/api/admin/mail/ingest``. REQUIRED in production (compose ``${:?}``
+  guard); unset in dev means every ingest request 401s (fail closed —
+  the route never compares against an empty expected value).
+- ``CF_MAIL_SENDER_URL`` — HTTPS endpoint of the Cloudflare send-worker
+  outbound admin mail is relayed through. REQUIRED in production
+  (compose ``${:?}`` guard); absent in dev, the send route answers 503
+  ("mail sending not configured") instead of failing.
+- ``MAIL_SENDER_TOKEN`` — the shared secret admin-service presents TO
+  the send-worker (``X-Mail-Sender-Token``). Required in production by
+  the compose guard; omitted from the request in dev when unset.
+- ``MAIL_FROM`` — From address (or full ``From:`` header) admin replies
+  carry. OPTIONAL with a safe default (hello@pagepocket.app); a bare
+  address is wrapped with the "PagePocket" display name, a value that
+  already contains ``<`` is used verbatim.
 """
 
 import os
@@ -31,6 +50,10 @@ ENVIRONMENT = "ENVIRONMENT"
 ADMIN_API_TOKEN = "ADMIN_API_TOKEN"
 DB_URL = "DB_URL"
 MIGRATION_URL_BASE = "MIGRATION_URL_BASE"
+MAIL_INGEST_TOKEN = "MAIL_INGEST_TOKEN"
+CF_MAIL_SENDER_URL = "CF_MAIL_SENDER_URL"
+MAIL_SENDER_TOKEN = "MAIL_SENDER_TOKEN"
+MAIL_FROM = "MAIL_FROM"
 
 # The development default baked into docker-compose.yml — a well-known
 # secret must never guard a production admin dashboard, so production
@@ -75,6 +98,72 @@ def migration_url_base(raw: str | None = None) -> str:
     """
     source = os.environ.get(MIGRATION_URL_BASE) if raw is None else raw
     return ((source or "").strip().rstrip("/")) or MIGRATION_URL_BASE_DEFAULT
+
+
+def mail_ingest_token(raw: str | None = None) -> str:
+    """Read MAIL_INGEST_TOKEN — the X-Mail-Ingest-Token shared secret the
+    Cloudflare Email Worker must present on POST /api/admin/mail/ingest.
+
+    Empty when unset: callers treat that as "no ingest access configured"
+    and the ingest route rejects every request (fail closed, never open —
+    an empty header must never match an empty secret). The prod overlay
+    carries a ``${MAIL_INGEST_TOKEN:?}`` guard too, so an unprovisioned
+    production render fails before the container starts.
+    """
+    source = os.environ.get(MAIL_INGEST_TOKEN) if raw is None else raw
+    return (source or "").strip()
+
+
+def mail_sender_url(raw: str | None = None) -> str:
+    """Read CF_MAIL_SENDER_URL — the Cloudflare send-worker HTTPS endpoint
+    outbound admin mail is relayed through.
+
+    Empty when unset: the send route answers 503 ("mail sending not
+    configured") — dev keeps working without a deployed worker. Required
+    in production by the compose ``${:?}`` guard.
+    """
+    source = os.environ.get(CF_MAIL_SENDER_URL) if raw is None else raw
+    return (source or "").strip()
+
+
+def mail_sender_token(raw: str | None = None) -> str:
+    """Read MAIL_SENDER_TOKEN — the X-Mail-Sender-Token secret presented TO
+    the send-worker. Empty when unset (dev): the request just carries no
+    token header (the worker rejects it if it requires one).
+    """
+    source = os.environ.get(MAIL_SENDER_TOKEN) if raw is None else raw
+    return (source or "").strip()
+
+
+# The inbox's own address — what admin replies send From unless MAIL_FROM
+# says otherwise.
+MAIL_FROM_DEFAULT = "hello@pagepocket.app"
+
+
+def mail_from(raw: str | None = None) -> str:
+    """Read MAIL_FROM — the From value outbound admin mail uses.
+
+    Blank/unset -> the default address (hello@pagepocket.app). A raw
+    argument overrides env (tests). NOTE: MAIL_FROM is shared with the
+    auth-service SMTP mailer (fix-register-user-enumeration) — one .env
+    key deliberately feeds both From addresses.
+    """
+    source = os.environ.get(MAIL_FROM) if raw is None else raw
+    return (source or "").strip() or MAIL_FROM_DEFAULT
+
+
+def mail_from_header(raw: str | None = None) -> str:
+    """Full ``From:`` header value for outbound admin replies.
+
+    A bare address (the default) is wrapped with the display name:
+    ``PagePocket <hello@pagepocket.app>``. A value that already carries a
+    display-name form (contains ``<``) is used verbatim — env may override
+    the complete header, display name included.
+    """
+    value = mail_from(raw)
+    if "<" in value:
+        return value
+    return f"PagePocket <{value}>"
 
 
 def validate_db_url(db_url: str | None) -> None:

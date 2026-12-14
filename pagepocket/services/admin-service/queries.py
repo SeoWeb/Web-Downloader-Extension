@@ -1,13 +1,15 @@
 """Admin aggregation queries + serialization for the admin API.
 
 admin-service owns NO tables: every statement here uses fully qualified
-schema names (``auth_db.*`` / ``archive_db.*``) against the shared MySQL
-server, so one connection bound to ``auth_db`` (only because pymysql needs
-a default schema in the URL) may reach both schemas. The
-``pagepocket_admin`` MySQL user carries SELECT grants on exactly four
-tables plus ONE tightly scoped write surface — SELECT/INSERT/UPDATE on
-``auth_db.migration_tokens`` (one-time Google migration links,
-google-only-auth). Anything else fails at the database, not in code.
+schema names (``auth_db.*`` / ``archive_db.*`` / ``mail_db.*``) against
+the shared MySQL server, so one connection bound to ``auth_db`` (only
+because pymysql needs a default schema in the URL) may reach all three
+schemas. The ``pagepocket_admin`` MySQL user carries SELECT grants on
+exactly four tables plus TWO tightly scoped write surfaces —
+SELECT/INSERT/UPDATE on ``auth_db.migration_tokens`` (one-time Google
+migration links, google-only-auth) and SELECT/INSERT/UPDATE on
+``mail_db.emails`` (the admin mail inbox, admin-mail-inbox). Anything
+else fails at the database, not in code.
 
 The write helpers below serve POST /api/admin/users/{id}/migration-link:
 ``invalidate_pending_migration_tokens`` enforces the single-active-token
@@ -32,12 +34,16 @@ sqlite test driver hands back strings) — ``utc_iso`` handles the mixed
 naive/aware/str situation defensively and NEVER raises into a route.
 """
 
+import html
+import json
 import logging
 import os
+import re
 import sys
 from datetime import UTC, datetime
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "shared"))
 from db import get_engine
@@ -351,3 +357,358 @@ def get_admin_engine(db_url: str | None = None):
     ``pagepocket_admin`` user could not create tables anyway.
     """
     return get_engine(db_url or os.environ["DB_URL"])
+
+
+# ---------------------------------------------------------------------------
+# Mail inbox (admin-mail-inbox — Cloudflare-native).
+#
+# All statements use the fully qualified ``mail_db.emails`` table through
+# the EXISTING engine/connection (the URL's auth_db is only pymysql's
+# default schema — the same one-connection-many-schemas trick the
+# auth_db/archive_db queries use above). The table is provisioned by
+# ops scripts (create-mail-db.sh); the ``pagepocket_admin`` MySQL user
+# carries SELECT/INSERT/UPDATE on ``mail_db.*`` for exactly these
+# statements — anything else fails at the database, not in code.
+#
+# Storage conventions (match the table contract):
+# - ``attachments`` is a MySQL JSON column; the query layer serializes
+#   with json.dumps / parses with json.loads (pymysql hands the JSON
+#   column back as a str) — no JSON_EXTRACT SQL, so the sqlite test
+#   driver needs no shim beyond TEXT affinity.
+# - datetimes are naive UTC (storage convention); ``read_at`` is written
+#   by the database itself (UTC_TIMESTAMP(), same tz-independent function
+#   the migration-token SQL uses).
+# ---------------------------------------------------------------------------
+
+_MAIL_LIST_MAX_LIMIT = 200
+_MAIL_PREVIEW_MAX_CHARS = 200
+_MAIL_ERROR_MAX_CHARS = 2000
+
+_MAIL_EXISTS_BY_MESSAGE_ID_SQL = text(
+    """
+    SELECT id
+    FROM mail_db.emails
+    WHERE provider_message_id = :message_id
+    LIMIT 1
+    """
+)
+
+# direction/status/created_at are fixed literals in the VALUES row (only
+# the caller-varying fields are bound); created_at is set by the service
+# (not DEFAULT CURRENT_TIMESTAMP) so the API can echo exact values and
+# pagination cursors stay reproducible.
+_INSERT_INBOUND_EMAIL_SQL = text(
+    """
+    INSERT INTO mail_db.emails
+        (id, direction, from_addr, to_addr, subject, text_body, html_body,
+         attachments, status, error, provider_message_id, read_at, created_at)
+    VALUES
+        (:id, 'in', :from_addr, :to_addr, :subject, :text_body, :html_body,
+         :attachments, 'received', NULL, :provider_message_id, NULL, :created_at)
+    """
+)
+
+_INSERT_OUTBOUND_EMAIL_SQL = text(
+    """
+    INSERT INTO mail_db.emails
+        (id, direction, from_addr, to_addr, subject, text_body, html_body,
+         attachments, status, error, provider_message_id, read_at, created_at)
+    VALUES
+        (:id, 'out', :from_addr, :to_addr, :subject, :text_body, :html_body,
+         :attachments, :status, :error, :provider_message_id, NULL, :created_at)
+    """
+)
+
+_EMAIL_BY_ID_SQL = text(
+    """
+    SELECT id, direction, from_addr, to_addr, subject, text_body, html_body,
+           attachments, status, error, provider_message_id, read_at, created_at
+    FROM mail_db.emails
+    WHERE id = :email_id
+    """
+)
+
+# Inbound-only read marking: outbound rows have no unread state (their
+# read_at stays NULL forever). UTC_TIMESTAMP() (not NOW()) keeps the
+# statement independent of the session time zone.
+_MARK_INBOUND_READ_SQL = text(
+    """
+    UPDATE mail_db.emails
+    SET read_at = UTC_TIMESTAMP()
+    WHERE id = :email_id AND direction = 'in' AND read_at IS NULL
+    """
+)
+
+# unread_count deliberately ignores the before/limit pagination cursor —
+# it answers "how many unread inbound mails match this address filter",
+# not "how many unread are on this page".
+_MAIL_UNREAD_COUNT_SQL_PREFIX = (
+    """
+    SELECT COUNT(*) AS n
+    FROM mail_db.emails
+    WHERE direction = 'in' AND read_at IS NULL
+    """
+)
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+
+
+def _parse_iso_naive_utc(value: str) -> datetime:
+    """ISO datetime string -> naive UTC datetime (the storage convention).
+
+    Accepts the ``Z`` suffix and numeric offsets; aware values are
+    converted to UTC and stripped. Raises ValueError on garbage (routes
+    translate that into a 400).
+    """
+    parsed = datetime.fromisoformat(value.strip())  # 3.12 parses the Z suffix natively
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed
+
+
+def _naive_utcnow_iso() -> str:
+    """Now as a naive-UTC datetime for bound parameters (storage convention)."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _mail_address_clause(address: str | None) -> tuple[str, dict]:
+    """Counterparty filter fragment (either side may carry the address).
+
+    LOWER() on both sides keeps the filter deterministic across drivers
+    (MySQL's default collation is case-insensitive anyway; sqlite is not,
+    so lowercasing is what makes the test driver behave like prod).
+    """
+    normalized = (address or "").strip().lower()
+    if not normalized:
+        return "", {}
+    return (
+        " AND (LOWER(from_addr) = :address OR LOWER(to_addr) = :address)",
+        {"address": normalized},
+    )
+
+
+def _parse_attachments_json(raw) -> list | None:
+    """Stored attachments value -> JSON list (or None).
+
+    Both drivers hand the JSON column back as a str (MySQL JSON via
+    pymysql, sqlite TEXT in tests); NULL stays None.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (list, dict)):
+        return raw  # defensive: a driver that already parsed JSON
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning("admin-mail: unparseable attachments value — returning null")
+        return None
+
+
+def _mail_preview(text_body, html_body) -> str | None:
+    """≤200-char plain-text preview: text_body first, tags stripped from
+    html_body as fallback, entities unescaped, whitespace collapsed."""
+    source = text_body
+    if not source and html_body:
+        source = html.unescape(_HTML_TAG_RE.sub(" ", html_body))
+    if not source:
+        return None
+    return _WS_RE.sub(" ", str(source)).strip()[:_MAIL_PREVIEW_MAX_CHARS]
+
+
+def _mail_list_row(r: dict) -> dict:
+    """One inbox-list entry (contract shape — never the raw bodies)."""
+    return {
+        "id": r["id"],
+        "direction": r["direction"],
+        "counterparty": r["from_addr"] if r["direction"] == "in" else r["to_addr"],
+        "subject": r["subject"],
+        "preview": _mail_preview(r["text_body"], r["html_body"]),
+        "read_at": utc_iso(r["read_at"]),
+        "created_at": utc_iso(r["created_at"]),
+    }
+
+
+def _mail_full_row(r: dict) -> dict:
+    """One full email record (detail route — bodies + delivery metadata)."""
+    return {
+        "id": r["id"],
+        "direction": r["direction"],
+        "from_addr": r["from_addr"],
+        "to_addr": r["to_addr"],
+        "subject": r["subject"],
+        "text_body": r["text_body"],
+        "html_body": r["html_body"],
+        "attachments": _parse_attachments_json(r["attachments"]),
+        "status": r["status"],
+        "error": r["error"],
+        "provider_message_id": r["provider_message_id"],
+        "read_at": utc_iso(r["read_at"]),
+        "created_at": utc_iso(r["created_at"]),
+    }
+
+
+def mail_message_id_exists(engine, message_id: str) -> bool:
+    """Whether a row with this provider message id is already stored
+    (ingest dedupe pre-check; the UNIQUE key is the race-proof backstop)."""
+    with engine.connect() as conn:
+        return conn.execute(
+            _MAIL_EXISTS_BY_MESSAGE_ID_SQL, {"message_id": message_id}
+        ).first() is not None
+
+
+def insert_inbound_email(
+    engine,
+    *,
+    email_id: str,
+    from_addr: str,
+    to_addr: str,
+    subject: str | None,
+    text_body: str | None,
+    html_body: str | None,
+    attachments_json: str | None,
+    provider_message_id: str | None,
+) -> bool:
+    """Store one inbound mail (direction='in', status='received').
+
+    Returns False when the INSERT hit the ``uq_provider_message_id``
+    unique key — a concurrent delivery of the same message won the race;
+    callers answer "duplicate" instead of surfacing an error.
+    """
+    params = {
+        "id": email_id,
+        "from_addr": from_addr,
+        "to_addr": to_addr,
+        "subject": subject,
+        "text_body": text_body,
+        "html_body": html_body,
+        "attachments": attachments_json,
+        "provider_message_id": provider_message_id,
+        "created_at": _naive_utcnow_iso(),
+    }
+    try:
+        with engine.begin() as conn:
+            conn.execute(_INSERT_INBOUND_EMAIL_SQL, params)
+        return True
+    except IntegrityError:
+        logger.info(
+            "admin-mail: concurrent delivery of message_id %s — duplicate", provider_message_id
+        )
+        return False
+
+
+def insert_outbound_email(
+    engine,
+    *,
+    email_id: str,
+    from_addr: str,
+    to_addr: str,
+    subject: str,
+    text_body: str,
+    html_body: str | None,
+    status: str,
+    error: str | None,
+    provider_message_id: str | None,
+) -> None:
+    """Record one outbound attempt ('sent' or 'failed' + error detail).
+
+    The outbound row is written AFTER the worker call resolves so the
+    table always reflects the delivery outcome (a crash before the call
+    means no row — the send never happened from the table's view).
+    """
+    params = {
+        "id": email_id,
+        "from_addr": from_addr,
+        "to_addr": to_addr,
+        "subject": subject,
+        "text_body": text_body,
+        "html_body": html_body,
+        "attachments": None,
+        "status": status,
+        "error": (error or "")[:_MAIL_ERROR_MAX_CHARS] or None,
+        "provider_message_id": provider_message_id,
+        "created_at": _naive_utcnow_iso(),
+    }
+    with engine.begin() as conn:
+        conn.execute(_INSERT_OUTBOUND_EMAIL_SQL, params)
+
+
+def list_emails(
+    engine,
+    *,
+    address: str | None = None,
+    before: datetime | None = None,
+    before_id: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """Inbox list, newest first (created_at DESC, id DESC tiebreak).
+
+    Keyset pagination: ``before`` is a naive-UTC datetime cursor — only
+    rows strictly older are returned; pass ``before_id`` too so rows that
+    share the cursor's second (DATETIME has second granularity) don't
+    straddle pages. ``limit`` is clamped to [1, 200].
+    """
+    clauses: list[str] = []
+    params: dict = {}
+    address_clause, address_params = _mail_address_clause(address)
+    if address_clause:
+        clauses.append("(LOWER(from_addr) = :address OR LOWER(to_addr) = :address)")
+        params.update(address_params)
+    if before is not None:
+        if before_id:
+            clauses.append(
+                "(created_at < :before OR (created_at = :before AND id < :before_id))"
+            )
+            params["before_id"] = before_id
+        else:
+            clauses.append("created_at < :before")
+        # Second precision — the DATETIME granularity the table stores
+        # (MySQL DATETIME(0)); a finer cursor could never equal a stored
+        # value, breaking the before_id tiebreak.
+        params["before"] = before.strftime("%Y-%m-%d %H:%M:%S")
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    stmt = text(
+        f"""
+        SELECT id, direction, from_addr, to_addr, subject, text_body, html_body,
+               read_at, created_at
+        FROM mail_db.emails{where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT :limit
+        """
+    )
+    params["limit"] = max(1, min(int(limit), _MAIL_LIST_MAX_LIMIT))
+    with engine.connect() as conn:
+        rows = conn.execute(stmt, params).all()
+    return [_mail_list_row(_row_dict(row)) for row in rows]
+
+
+def mail_unread_count(engine, *, address: str | None = None) -> int:
+    """Unread INBOUND mails (read_at IS NULL), honoring the address filter
+    only — pagination cursor/limit deliberately ignored (see above)."""
+    clause, params = _mail_address_clause(address)
+    with engine.connect() as conn:
+        row = conn.execute(text(_MAIL_UNREAD_COUNT_SQL_PREFIX + clause), params).first()
+    return int((row or (0,))[0] or 0)
+
+
+def get_email(engine, email_id: str) -> dict | None:
+    """Full row for one email (detail route), or None when unknown."""
+    with engine.connect() as conn:
+        row = conn.execute(_EMAIL_BY_ID_SQL, {"email_id": email_id}).first()
+    return None if row is None else _mail_full_row(_row_dict(row))
+
+
+def mark_inbound_read(engine, email_id: str) -> bool:
+    """Set read_at = UTC_TIMESTAMP() on an unread inbound mail.
+
+    Returns whether a row was stamped (unknown id / already read /
+    outbound row all leave the table untouched).
+    """
+    with engine.begin() as conn:
+        result = conn.execute(_MARK_INBOUND_READ_SQL, {"email_id": email_id})
+    return bool(result.rowcount)
+
+
+def mail_list_max_limit() -> int:
+    """The list route's hard limit cap (route documents the same number)."""
+    return _MAIL_LIST_MAX_LIMIT

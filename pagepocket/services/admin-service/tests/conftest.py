@@ -9,9 +9,9 @@ on module-level state. Combined multi-suite pytest runs therefore run each
 suite against its own service code.
 
 This suite also provisions the shared read-only DB fixture: an in-memory
-SQLite engine with ``ATTACH``ed ``auth_db`` / ``archive_db`` schemas so the
-service's fully qualified cross-schema SELECTs execute for real (see
-``admin_engine``).
+SQLite engine with ``ATTACH``ed ``auth_db`` / ``archive_db`` /
+``mail_db`` schemas so the service's fully qualified cross-schema
+queries execute for real (see ``admin_engine``).
 """
 import os
 import sys
@@ -64,10 +64,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 
-# Mirror of the prod schema admin-service reads (and, for migration_tokens,
-# writes): auth_db.users, auth_db.migration_tokens, archive_db.pages,
-# archive_db.user_quotas. Column order mirrors the respective ORM models in
-# auth-/archive-service (migration_tokens = auth-service MigrationToken).
+# Mirror of the prod schema admin-service reads (and, for migration_tokens
+# and mail_db.emails, writes): auth_db.users, auth_db.migration_tokens,
+# archive_db.pages, archive_db.user_quotas, mail_db.emails. Column order
+# mirrors the respective ORM models in auth-/archive-service
+# (migration_tokens = auth-service MigrationToken; emails = the
+# admin-mail-inbox table contract provisioned by scripts/prod).
 _DDL = (
     """
     CREATE TABLE auth_db.users (
@@ -114,6 +116,35 @@ _DDL = (
         quota_reset_at DATETIME NOT NULL
     )
     """,
+    # mail_db.emails (admin-mail-inbox) — column-for-column mirror of the
+    # MySQL contract provisioned by scripts/prod/create-mail-db.sh. The
+    # MySQL JSON column becomes TEXT affinity here: the query layer
+    # json.dumps/loads around the value and uses no JSON_* SQL, so —
+    # unlike UTC_TIMESTAMP() — it needs no custom sqlite function shim.
+    """
+    CREATE TABLE mail_db.emails (
+        id VARCHAR(36) PRIMARY KEY,
+        direction VARCHAR(4) NOT NULL,
+        from_addr VARCHAR(320) NOT NULL,
+        to_addr VARCHAR(320) NOT NULL,
+        subject VARCHAR(998),
+        text_body TEXT,
+        html_body TEXT,
+        attachments TEXT,  -- MySQL JSON: stored/parsed as JSON text
+        status VARCHAR(20),
+        error TEXT,
+        provider_message_id VARCHAR(255),
+        read_at DATETIME,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    # SQLite note: CREATE INDEX rejects schema-qualified TABLE names, so the
+    # indexes qualify the INDEX name instead (the table resolves in the same
+    # attached schema); MySQL provisions these as the contract's
+    # uq_provider_message_id / idx_created / idx_from keys.
+    "CREATE UNIQUE INDEX mail_db.uq_provider_message_id ON emails (provider_message_id)",
+    "CREATE INDEX mail_db.idx_created ON emails (created_at)",
+    "CREATE INDEX mail_db.idx_from ON emails (from_addr)",
 )
 
 
@@ -125,14 +156,14 @@ def _sqlite_utc_timestamp() -> str:
 
 
 def make_admin_engine():
-    """In-memory SQLite with ATTACHed auth_db/archive_db schemas.
+    """In-memory SQLite with ATTACHed auth_db/archive_db/mail_db schemas.
 
     StaticPool pins ONE connection (ATTACH is per-connection, so a pooled
     engine would scatter the schemas across connections); the single
     connection is shared across TestClient's threads via
     check_same_thread=False. The connect-time hook registers the MySQL
-    UTC_TIMESTAMP() function the migration-token SQL uses, so prod
-    statements run verbatim on the test driver.
+    UTC_TIMESTAMP() function the migration-token and mail read-state SQL
+    use, so prod statements run verbatim on the test driver.
     """
     from sqlalchemy import create_engine, event
 
@@ -149,6 +180,7 @@ def make_admin_engine():
     with engine.connect() as conn:
         conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS auth_db")
         conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS archive_db")
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS mail_db")
         for ddl in _DDL:
             conn.exec_driver_sql(ddl)
         conn.commit()
