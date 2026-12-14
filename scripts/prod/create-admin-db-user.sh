@@ -161,7 +161,7 @@ log "provisioning ${ADMIN_USER} (SELECT-only) ..."
 # OPTION strips every level (global/schema/table) in one statement.
 grant_lines=""
 for t in "${GRANT_TABLES[@]}"; do
-  grant_lines+="GRANT SELECT ON \`$t\` TO '${ADMIN_USER}'@'%';"$'\n'
+  grant_lines+="GRANT SELECT ON \`${t%%.*}\`.\`${t#*.}\` TO '${ADMIN_USER}'@'%';"$'\n'
 done
 grants_sql="CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
@@ -181,7 +181,7 @@ printf '%s\n' "$grants" | sed 's/^/    /'
 # --- 3. least-privilege probe AS the new user ----------------------------------
 log "probing AS ${ADMIN_USER} (SELECT must succeed, UPDATE must be denied) ..."
 for t in "${GRANT_TABLES[@]}"; do
-  if ! admin_exec "SELECT COUNT(*) FROM \`$t\`;" >/dev/null; then
+  if ! admin_exec "SELECT COUNT(*) FROM \`${t%%.*}\`.\`${t#*.}\`;" >/dev/null; then
     log "ERROR: SELECT on $t failed — grants or ${ADMIN_KEY} are wrong"
     fail=1
   fi
