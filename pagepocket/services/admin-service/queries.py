@@ -428,7 +428,8 @@ _INSERT_OUTBOUND_EMAIL_SQL = text(
 _EMAIL_BY_ID_SQL = text(
     """
     SELECT id, direction, from_addr, to_addr, subject, text_body, html_body,
-           attachments, status, error, provider_message_id, read_at, created_at
+           attachments, status, error, provider_message_id, read_at, created_at,
+           template_name
     FROM mail_db.emails
     WHERE id = :email_id
     """
@@ -536,7 +537,10 @@ def _mail_list_row(r: dict) -> dict:
 
 
 def _mail_full_row(r: dict) -> dict:
-    """One full email record (detail route — bodies + delivery metadata)."""
+    """One full email record (detail route — bodies + delivery metadata).
+    ``template_name`` is the DENORMALIZED send attribution (same shape the
+    per-user history exposes) so the dashboard's detail "Template:" meta
+    line survives template deletion/renames."""
     return {
         "id": r["id"],
         "direction": r["direction"],
@@ -551,6 +555,7 @@ def _mail_full_row(r: dict) -> dict:
         "provider_message_id": r["provider_message_id"],
         "read_at": utc_iso(r["read_at"]),
         "created_at": utc_iso(r["created_at"]),
+        "template_name": r["template_name"],
     }
 
 

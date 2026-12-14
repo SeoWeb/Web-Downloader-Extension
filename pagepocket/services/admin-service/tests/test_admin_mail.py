@@ -57,6 +57,7 @@ _LIST_KEYS = {"id", "direction", "counterparty", "subject", "preview", "read_at"
 _FULL_KEYS = {
     "id", "direction", "from_addr", "to_addr", "subject", "text_body", "html_body",
     "attachments", "status", "error", "provider_message_id", "read_at", "created_at",
+    "template_name",
 }
 _TEMPLATE_LIST_KEYS = {"id", "name", "subject_template", "variables", "sent_count", "updated_at"}
 _TEMPLATE_FULL_KEYS = {
