@@ -328,6 +328,13 @@ const CONFIGURATION_TEXT = resolveKey("filter.configuration") as string;
 const GET_STARTED_TEXT = resolveKey(
   "pagepocketAnnouncement.getStarted",
 ) as string;
+// (google-only-auth) The auth card's only sign-in action + stale-client note.
+const CONTINUE_WITH_GOOGLE_TEXT = resolveKey(
+  "filter.cloudContinueWithGoogle",
+) as string;
+const GOOGLE_ONLY_NOTE_TEXT = resolveKey(
+  "filter.cloudGoogleOnlyNote",
+) as string;
 
 /** Seed the store to a given gating scenario. */
 function seedStore(
@@ -451,6 +458,13 @@ describe("opt-out via Continue without PagePocket (D1 / task 1.7b)", () => {
 
     expect(ui.container.textContent).toContain(CONTINUE_WITHOUT_TEXT);
     expect(ui.container.textContent).not.toContain(START_DOWNLOAD_TEXT);
+
+    // (google-only-auth) The auth card shows ONLY the Google sign-in
+    // action: no email/password/name inputs anywhere in the DOM, the
+    // Google button and the stale-client note are visible.
+    expect(ui.container.querySelectorAll("input")).toHaveLength(0);
+    expect(ui.container.textContent).toContain(CONTINUE_WITH_GOOGLE_TEXT);
+    expect(ui.container.textContent).toContain(GOOGLE_ONLY_NOTE_TEXT);
 
     const optOut = ui.findButtonByText(CONTINUE_WITHOUT_TEXT);
     expect(optOut).not.toBeNull();

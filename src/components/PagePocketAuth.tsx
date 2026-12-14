@@ -1,15 +1,13 @@
 import { classifyError, localizeError } from "../common/error-codes";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Cloud, Mail, Lock, User, Loader2, AlertCircle } from "lucide-react";
+import { Cloud, Loader2, AlertCircle } from "lucide-react";
 import { CheckedState } from "@radix-ui/react-checkbox";
 import { usePagePocket } from "../hooks/usePagePocket";
 import { PagePocketAuthError } from "../background/pagepocket-client";
 import { GoogleSignInError } from "../background/google-auth";
 import { IS_GOOGLE_SIGN_IN_AVAILABLE } from "../common/pagepocket-mode";
 import { Checkbox } from "./Checkbox";
-
-type AuthTab = "login" | "register";
 
 /** Google brand "G" (Identity guidelines) — no icon package carries it. */
 function GoogleIcon() {
@@ -48,45 +46,18 @@ function authErrorText(
 
 export function PagePocketAuth() {
   const { t } = useTranslation();
-  const {
-    login,
-    register,
-    googleLogin,
-    isAuthLoading,
-    setCloudStorageEnabled,
-  } = usePagePocket();
+  const { googleLogin, isAuthLoading, setCloudStorageEnabled } =
+    usePagePocket();
 
-  const [tab, setTab] = useState<AuthTab>("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [name, setName] = useState("");
   // easier-auth D2: "Keep me signed in" is pre-checked — the user must
   // actively opt out to get the old session-only (cleared on browser
-  // restart) behavior.
+  // restart) behavior. It feeds the Google flow's refresh-token
+  // persistence (googleLogin → saveAuth).
   const [keepSignedIn, setKeepSignedIn] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const handleKeepSignedInChange = (checked: CheckedState) => {
     setKeepSignedIn(checked === true);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    try {
-      if (tab === "login") {
-        await login(email, password, keepSignedIn);
-      } else {
-        await register(email, password, name, keepSignedIn);
-      }
-    } catch (err) {
-      if (err instanceof PagePocketAuthError) {
-        setError(authErrorText(t, err, "filter.cloudAuthError"));
-      } else {
-        setError(t("filter.cloudAuthError"));
-      }
-    }
   };
 
   // easier-auth D4/D7 (task 3.5): the store runs launchWebAuthFlow +
@@ -119,41 +90,12 @@ export function PagePocketAuth() {
     }
   };
 
-  const switchTab = (newTab: AuthTab) => {
-    setTab(newTab);
-    setError(null);
-  };
-
   return (
     <div className="animate-fade-in space-y-4">
       {/* Header */}
       <div className="flex items-center gap-3 mb-2">
         <Cloud className="w-6 h-6 text-indigo-500" />
         <h2 className="text-lg font-semibold text-slate-900">PagePocket</h2>
-      </div>
-
-      {/* Tab selector */}
-      <div className="flex border-b border-slate-200">
-        <button
-          onClick={() => switchTab("login")}
-          className={`flex-1 pb-2 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
-            tab === "login"
-              ? "border-indigo-500 text-indigo-600"
-              : "border-transparent text-slate-500 hover:text-slate-700"
-          }`}
-        >
-          {t("filter.cloudLogin")}
-        </button>
-        <button
-          onClick={() => switchTab("register")}
-          className={`flex-1 pb-2 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
-            tab === "register"
-              ? "border-indigo-500 text-indigo-600"
-              : "border-transparent text-slate-500 hover:text-slate-700"
-          }`}
-        >
-          {t("filter.cloudRegister")}
-        </button>
       </div>
 
       {/* Error display */}
@@ -164,113 +106,48 @@ export function PagePocketAuth() {
         </div>
       )}
 
-      {/* Form */}
-      <form onSubmit={handleSubmit} className="space-y-3">
-        {/* easier-auth D4/D7: passwordless Google sign-in, shared by both
-            tabs; rendered only when VITE_GOOGLE_CLIENT_ID was set at build
-            time. The keep-signed-in checkbox below applies to this path
-            too. */}
-        {IS_GOOGLE_SIGN_IN_AVAILABLE && (
-          <>
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={isAuthLoading}
-              className="w-full flex items-center justify-center gap-2 py-2.5 bg-white text-slate-700 text-sm font-medium rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            >
-              {isAuthLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <GoogleIcon />
-              )}
-              {t("filter.cloudContinueWithGoogle")}
-            </button>
-
-            <div className="flex items-center gap-3 py-1" role="separator">
-              <span className="h-px flex-1 bg-slate-200" />
-              <span className="text-xs text-slate-400 select-none">
-                {t("filter.cloudOr")}
-              </span>
-              <span className="h-px flex-1 bg-slate-200" />
-            </div>
-          </>
-        )}
-
-        {tab === "register" && (
-          <div className="relative">
-            <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t("filter.cloudName")}
-              required
-              className="w-full pl-10 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-            />
-          </div>
-        )}
-
-        <div className="relative">
-          <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder={t("filter.cloudEmail")}
-            required
-            className="w-full pl-10 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-          />
-        </div>
-
-        <div className="relative">
-          <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder={t("filter.cloudPassword")}
-            required
-            minLength={8}
-            className="w-full pl-10 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-          />
-        </div>
-
-        {/* easier-auth D2: opt-in persistence, pre-checked (both tabs) */}
-        <div className="flex items-center gap-2 px-1">
-          <Checkbox
-            id="keepSignedIn"
-            checked={keepSignedIn}
-            onCheckedChange={handleKeepSignedInChange}
-          />
-          <label
-            htmlFor="keepSignedIn"
-            className="text-xs text-slate-600 cursor-pointer select-none"
+      {/* (google-only-auth) Google sign-in is the single auth action — the
+          email+password login/register forms are gone (the server rejects
+          them). Rendered only when VITE_GOOGLE_CLIENT_ID was set at build
+          time. */}
+      {IS_GOOGLE_SIGN_IN_AVAILABLE && (
+        <>
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isAuthLoading}
+            className="w-full flex items-center justify-center gap-2 py-2.5 bg-white text-slate-700 text-sm font-medium rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
-            {t("filter.cloudKeepSignedIn")}
-          </label>
-        </div>
+            {isAuthLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <GoogleIcon />
+            )}
+            {t("filter.cloudContinueWithGoogle")}
+          </button>
 
-        <button
-          type="submit"
-          disabled={isAuthLoading}
-          className="w-full flex items-center justify-center gap-2 py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-        >
-          {isAuthLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-          {tab === "login" ? t("filter.cloudLogin") : t("filter.cloudRegister")}
-        </button>
-      </form>
+          {/* easier-auth D2: opt-in persistence for the Google flow's
+              refresh token (pre-checked) */}
+          <div className="flex items-center gap-2 px-1">
+            <Checkbox
+              id="keepSignedIn"
+              checked={keepSignedIn}
+              onCheckedChange={handleKeepSignedInChange}
+            />
+            <label
+              htmlFor="keepSignedIn"
+              className="text-xs text-slate-600 cursor-pointer select-none"
+            >
+              {t("filter.cloudKeepSignedIn")}
+            </label>
+          </div>
+        </>
+      )}
 
-      {/* Switch tab link */}
-      <p className="text-xs text-center text-slate-500">
-        {tab === "login"
-          ? t("filter.cloudNoAccount")
-          : t("filter.cloudHasAccount")}{" "}
-        <button
-          onClick={() => switchTab(tab === "login" ? "register" : "login")}
-          className="text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer"
-        >
-          {tab === "login" ? t("filter.cloudRegister") : t("filter.cloudLogin")}
-        </button>
+      {/* (google-only-auth) Stale-client note: old password accounts are
+          pointed at the web app's migration flow. */}
+      <p className="text-xs text-center text-slate-400 select-none">
+        {t("filter.cloudGoogleOnlyNote")}
       </p>
 
       {/* (extension-upgrade-cloud-mode-ux D1 / task 1.3) The auth form is

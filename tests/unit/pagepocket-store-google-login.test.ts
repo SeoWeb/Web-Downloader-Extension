@@ -289,3 +289,20 @@ describe("pagepocketStore.googleLogin (single-flight, D8/task 9.2)", () => {
     expect(usePagePocketStore.getState().isAuthenticated).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// (google-only-auth) The password login/register actions are removed from
+// the store — Google sign-in is the single auth path.
+// ---------------------------------------------------------------------------
+
+describe("pagepocketStore (google-only-auth)", () => {
+  it("login/register actions are absent; googleLogin remains", () => {
+    const state = usePagePocketStore.getState() as unknown as Record<
+      string,
+      unknown
+    >;
+    expect("login" in state).toBe(false);
+    expect("register" in state).toBe(false);
+    expect(typeof state.googleLogin).toBe("function");
+  });
+});

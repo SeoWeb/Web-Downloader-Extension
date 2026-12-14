@@ -43,17 +43,6 @@ interface PagePocketState {
 
   // Actions
   setCloudStorageEnabled: (enabled: boolean) => void;
-  login: (
-    email: string,
-    password: string,
-    keepSignedIn: boolean,
-  ) => Promise<void>;
-  register: (
-    email: string,
-    password: string,
-    name: string,
-    keepSignedIn: boolean,
-  ) => Promise<void>;
   /** easier-auth D4: passwordless Google sign-in (task 3.5). */
   googleLogin: (keepSignedIn: boolean) => Promise<void>;
   logout: () => Promise<void>;
@@ -97,72 +86,18 @@ export const usePagePocketStore = create<PagePocketState>()(
         });
     },
 
-    login: async (email, password, keepSignedIn) => {
-      set({ isAuthLoading: true });
-      try {
-        // easier-auth D2: the checkbox choice decides whether this session
-        // is persisted to chrome.storage.local (client storage layer).
-        const authState = await pagepocketClient.login(
-          email,
-          password,
-          keepSignedIn,
-        );
-        // Task 6.5 / D4: bind the PagePocket identity to the download server
-        // (POST /api/v1/cloud/link). Best-effort and non-blocking — a slow or
-        // unreachable monolith must never fail the login itself; the lazy
-        // ensureCloudBinding() on the next cloud download covers transient
-        // failures. ensureApiKey runs inside the link call, so "login without
-        // a server API key yet" registers first, then binds.
-        linkCloudAccount(authState.accessToken).catch((err) => {
-          console.warn("[CloudBinding] link after login failed:", err);
-        });
-        set({
-          isAuthenticated: true,
-          authUser: authState.user,
-          isAuthLoading: false,
-        });
-      } catch (err) {
-        set({ isAuthLoading: false });
-        throw err;
-      }
-    },
-
-    register: async (email, password, name, keepSignedIn) => {
-      set({ isAuthLoading: true });
-      try {
-        // easier-auth D2: same keep-signed-in semantics as login.
-        const authState = await pagepocketClient.register(
-          email,
-          password,
-          name,
-          keepSignedIn,
-        );
-        // Task 6.5 / D4: same binding flow as login (registration on the
-        // PagePocket side returns a fresh auth state).
-        linkCloudAccount(authState.accessToken).catch((err) => {
-          console.warn("[CloudBinding] link after register failed:", err);
-        });
-        set({
-          isAuthenticated: true,
-          authUser: authState.user,
-          isAuthLoading: false,
-        });
-      } catch (err) {
-        set({ isAuthLoading: false });
-        throw err;
-      }
-    },
-
     /**
-     * easier-auth D4/D7 (task 3.5): passwordless sign-in. The PKCE
+     * easier-auth D4/D7 (task 3.5): passwordless sign-in — since
+     * (google-only-auth) the ONLY sign-in path (the server disabled
+     * password login/registration). The PKCE
      * launchWebAuthFlow is owned by the BACKGROUND service worker
      * (google-sign-in-via-background): chrome.identity is unreliable from
      * a side panel across Chrome builds, so the panel sends the
      * GOOGLE_SIGN_IN message instead of calling chrome.identity directly.
      * The flow's result (or the structured {googleSignInError: code}
      * failure reply) is exchanged via POST /api/v1/auth/google, and the
-     * action finishes through the exact same post-auth path as password
-     * login — saveAuth (session storage + opt-in keep-signed-in mirror)
+     * action finishes through the shared post-auth path — saveAuth
+     * (session storage + opt-in keep-signed-in mirror)
      * and the fire-and-forget cloud binding.
      */
     googleLogin: (keepSignedIn) => {
@@ -190,7 +125,7 @@ export const usePagePocketStore = create<PagePocketState>()(
             { code, code_verifier: codeVerifier, redirect_uri: redirectUri },
             keepSignedIn,
           );
-          // Task 6.5 / D4: same binding flow as login.
+          // Task 6.5 / D4: same binding flow as the other auth paths.
           linkCloudAccount(authState.accessToken).catch((err) => {
             console.warn("[CloudBinding] link after Google login failed:", err);
           });
@@ -325,7 +260,7 @@ export const usePagePocketStore = create<PagePocketState>()(
                 // ("forbidden" = the sender guard refused this context; the
                 // session state is unknown, NOT signed out.)
                 // (D3 / task 2.4) Network/429/5xx — the worker kept every
-                // stored token; do NOT show the login form.
+                // stored token; do NOT show the sign-in form.
                 transientFailure = true;
               }
               // reply.error === "auth" → definitive (HTTP 400/401 from
@@ -384,7 +319,7 @@ export const usePagePocketStore = create<PagePocketState>()(
           // infrastructure failure — the worker itself classifies auth vs
           // transient in its structured reply and never throws. Treat it
           // as transient so a hiccup never destroys the session or shows
-          // the login form.
+          // the sign-in form.
           console.warn("[PagePocketStore] auth init failed:", err);
           set({
             cloudStorageEnabled: enabled,

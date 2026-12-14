@@ -1,9 +1,9 @@
 /**
  * PagePocketClient — extension-side API client for the PagePocket cloud backend.
  *
- * Encapsulates JWT auth (register, login, refresh, logout), authenticated
- * fetch with automatic token refresh on 401, page ingestion via multipart
- * upload, and health checks.
+ * Encapsulates JWT auth (Google sign-in exchange, refresh, logout),
+ * authenticated fetch with automatic token refresh on 401, page ingestion
+ * via multipart upload, and health checks.
  */
 
 import type {
@@ -308,52 +308,15 @@ export class PagePocketClient {
   // Auth methods (3.2)
   // -----------------------------------------------------------------------
 
-  async register(
-    email: string,
-    password: string,
-    name: string,
-    keepSignedIn = false,
-  ): Promise<PagePocketAuthState> {
-    const res = await this.unauthenticatedFetch("/api/v1/auth/register", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password, name }),
-    });
-
-    if (!res.ok) {
-      await this.throwForStatus(res, "register");
-    }
-
-    const data = (await res.json()) as AuthResponse;
-    return this.saveAuth(data, keepSignedIn);
-  }
-
-  async login(
-    email: string,
-    password: string,
-    keepSignedIn = false,
-  ): Promise<PagePocketAuthState> {
-    const res = await this.unauthenticatedFetch("/api/v1/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
-
-    if (!res.ok) {
-      await this.throwForStatus(res, "login");
-    }
-
-    const data = (await res.json()) as AuthResponse;
-    return this.saveAuth(data, keepSignedIn);
-  }
-
   /**
    * easier-auth D4 (task 3.4): exchange a Google authorization code for the
    * platform's normal token pair. The extension sends the PKCE-bound
    * `{code, code_verifier, redirect_uri}`; the backend holds the client
-   * secret and verifies the Google identity. Error handling and the
-   * post-auth persistence path (saveAuth → session storage + opt-in local
-   * mirror; the access token never touches disk) are identical to login().
+   * secret and verifies the Google identity. (google-only-auth: this is
+   * the ONLY sign-in method — the password register/login endpoints were
+   * removed.) Error handling and the post-auth persistence path
+   * (saveAuth → session storage + opt-in local mirror; the access token
+   * never touches disk) are shared with the refresh flow's persistence.
    */
   async googleLogin(
     params: { code: string; code_verifier: string; redirect_uri: string },

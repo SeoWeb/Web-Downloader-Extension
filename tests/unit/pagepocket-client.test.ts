@@ -8,7 +8,8 @@
  * token + user record (plus the cloud binding) are mirrored to
  * chrome.storage.local; the access token and expiry NEVER touch disk.
  * Persisted copies are cleared on logout, refresh failure, and
- * keep-signed-in-OFF logins.
+ * keep-signed-in-OFF sign-ins. (google-only-auth: sign-ins go through
+ * googleLogin — the password login/register endpoints were removed.)
  */
 
 import {
@@ -126,6 +127,16 @@ function authPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/**
+ * PKCE-bound code params the panel sends for the Google exchange
+ * (google-only-auth: googleLogin is the only sign-in entry point).
+ */
+const GOOGLE_CODE = {
+  code: "google-auth-code-1",
+  code_verifier: "verifier-1",
+  redirect_uri: "https://abcdefghijklmnop123456.chromiumapp.org/",
+};
+
 // Token vault: node has WebCrypto but no IndexedDB — use an in-memory
 // non-extractable key (the production provider keeps it in IndexedDB).
 const vaultKeyPromise = crypto.subtle.generateKey(
@@ -186,17 +197,17 @@ describe("PagePocketClient auth persistence", () => {
     fetchSpy.mockRestore();
   });
 
-  it("login persists auth state to chrome.storage.session, not local", async () => {
+  it("googleLogin persists auth state to chrome.storage.session, not local", async () => {
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url : url.toString();
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       return mockResponse(404, {});
     });
 
     const client = new PagePocketClient();
-    const state = await client.login("user@example.com", "pw");
+    const state = await client.googleLogin(GOOGLE_CODE);
 
     expect(state.accessToken).toBe("access-1");
     expect(sessionStore[AUTH_KEY]).toMatchObject({
@@ -208,10 +219,18 @@ describe("PagePocketClient auth persistence", () => {
     expect(localStore()[AUTH_KEY]).toBeUndefined();
   });
 
+  it("(google-only-auth) password login/register methods are removed", async () => {
+    const client = new PagePocketClient();
+    const methods = client as unknown as Record<string, unknown>;
+    expect(methods.login).toBeUndefined();
+    expect(methods.register).toBeUndefined();
+    expect(typeof methods.googleLogin).toBe("function");
+  });
+
   it("logout removes the auth state from session storage", async () => {
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url : url.toString();
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       if (urlStr.includes("/auth/logout")) {
@@ -221,7 +240,7 @@ describe("PagePocketClient auth persistence", () => {
     });
 
     const client = new PagePocketClient();
-    await client.login("user@example.com", "pw");
+    await client.googleLogin(GOOGLE_CODE);
     expect(sessionStore[AUTH_KEY]).toBeDefined();
 
     await client.logout();
@@ -378,17 +397,17 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     fetchSpy.mockRestore();
   });
 
-  it("login with keepSignedIn persists only the refresh token + user to local", async () => {
+  it("googleLogin with keepSignedIn persists only the refresh token + user to local", async () => {
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url.toString() : String(url);
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       return mockResponse(404, {});
     });
 
     const client = new PagePocketClient();
-    await client.login("user@example.com", "pw", true);
+    await client.googleLogin(GOOGLE_CODE, true);
 
     // Full state lives in session storage
     expect(sessionStore[AUTH_KEY]).toMatchObject({
@@ -409,7 +428,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     expect(localStore()[AUTH_KEY]).toBeUndefined();
   });
 
-  it("login with keepSignedIn off removes stale persisted copies from local", async () => {
+  it("googleLogin with keepSignedIn off removes stale persisted copies from local", async () => {
     localStore()[PERSISTED_KEY] = {
       refreshToken: "stale-refresh",
       user: { id: "user-stale" },
@@ -417,14 +436,14 @@ describe("PagePocketClient keep-signed-in persistence", () => {
 
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url.toString() : String(url);
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       return mockResponse(404, {});
     });
 
     const client = new PagePocketClient();
-    await client.login("user@example.com", "pw", false);
+    await client.googleLogin(GOOGLE_CODE, false);
 
     expect(localStore()[PERSISTED_KEY]).toBeUndefined();
     expect(sessionStore[AUTH_KEY]).toBeDefined();
@@ -433,7 +452,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
   it("refresh rotation updates the persisted refresh token in session and local", async () => {
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url.toString() : String(url);
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       if (urlStr.includes("/auth/refresh")) {
@@ -447,7 +466,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     });
 
     const client = new PagePocketClient();
-    await client.login("user@example.com", "pw", true);
+    await client.googleLogin(GOOGLE_CODE, true);
     await client.getAccessToken({ forceRefresh: true });
 
     expect(sessionStore[AUTH_KEY]).toMatchObject({
@@ -461,7 +480,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
   it("refresh rotation does not write local when keep-signed-in is inactive", async () => {
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url.toString() : String(url);
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       if (urlStr.includes("/auth/refresh")) {
@@ -475,7 +494,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     });
 
     const client = new PagePocketClient();
-    await client.login("user@example.com", "pw", false);
+    await client.googleLogin(GOOGLE_CODE, false);
     await client.getAccessToken({ forceRefresh: true });
 
     expect(sessionStore[AUTH_KEY]).toMatchObject({ refreshToken: "refresh-2" });
@@ -485,7 +504,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
   it("logout wipes the persisted session and mirrored binding from local", async () => {
     fetchSpy.mockImplementation(async (url: string | URL | Request) => {
       const urlStr = typeof url === "string" ? url.toString() : String(url);
-      if (urlStr.includes("/auth/login")) {
+      if (urlStr.includes("/auth/google")) {
         return mockResponse(200, authPayload());
       }
       if (urlStr.includes("/auth/logout")) {
@@ -495,7 +514,7 @@ describe("PagePocketClient keep-signed-in persistence", () => {
     });
 
     const client = new PagePocketClient();
-    await client.login("user@example.com", "pw", true);
+    await client.googleLogin(GOOGLE_CODE, true);
     localStore()[BINDING_KEY] = { status: "bound", pagepocketUserId: "u1" };
     sessionStore[BINDING_KEY] = { status: "bound", pagepocketUserId: "u1" };
     expect(localStore()[PERSISTED_KEY]).toBeDefined();
