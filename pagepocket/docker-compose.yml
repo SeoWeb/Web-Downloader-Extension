@@ -267,7 +267,12 @@ services:
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      MAIL_FROM: ${MAIL_FROM:-hello@pagepocket.app}
+      # From is PINNED (deliberate policy pin, same style as
+      # PASSWORD_AUTH_DISABLED), NOT a ${MAIL_FROM} passthrough: the host
+      # .env's shared MAIL_FROM serves auth-service (noreply@pagepocket.app)
+      # and would give admin mail the wrong identity. To change the admin
+      # From, change BOTH compose values (base AND prod overlay).
+      MAIL_FROM: "hello@pagepocket.app"
     depends_on:
       mysql:
         condition: service_healthy

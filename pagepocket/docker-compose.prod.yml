@@ -246,14 +246,17 @@ services:
       # the literal "api_token", SMTP_PASSWORD a Cloudflare API token with
       # "Email Sending: Edit", port 465 implicit TLS). An unprovisioned
       # render must fail before the container starts — without SMTP_HOST
-      # every send would answer 503. MAIL_FROM keeps the
-      # hello@pagepocket.app default unless the host .env overrides it.
+      # every send would answer 503. MAIL_FROM is PINNED to
+      # hello@pagepocket.app (same style as PASSWORD_AUTH_DISABLED), NOT a
+      # ${MAIL_FROM} passthrough: the host .env's shared MAIL_FROM serves
+      # auth-service (noreply@pagepocket.app) and would give admin mail the
+      # wrong identity.
       MAIL_INGEST_TOKEN: ${MAIL_INGEST_TOKEN:?MAIL_INGEST_TOKEN must be set in pagepocket/.env - X-Mail-Ingest-Token secret the Cloudflare Email Worker presents on /api/admin/mail/ingest}
       SMTP_HOST: ${SMTP_HOST:?SMTP_HOST must be set in pagepocket/.env - SMTP submission host for outbound admin mail (Cloudflare Email Service smtp.mx.cloudflare.net)}
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_USER: ${SMTP_USER:-api_token}
       SMTP_PASSWORD: ${SMTP_PASSWORD:?SMTP_PASSWORD must be set in pagepocket/.env - SMTP password for outbound admin mail (a Cloudflare API token with the Email Sending Edit permission; shared with auth-service)}
-      MAIL_FROM: ${MAIL_FROM:-hello@pagepocket.app}
+      MAIL_FROM: "hello@pagepocket.app"
       # Arms config.enforce_startup_config() (see share-service above for
       # why arming matters).
       ENVIRONMENT: production
