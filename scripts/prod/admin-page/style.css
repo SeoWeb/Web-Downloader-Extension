@@ -342,9 +342,140 @@ dl.meta .meter { flex: 0 1 auto; }
 }
 .modal-actions { margin-top: 14px; display: flex; justify-content: flex-end; }
 
+/* ---------- topbar nav (Users / Inbox) ---------- */
+
+.topnav { display: flex; align-items: center; gap: 14px; margin-left: 18px; }
+.topnav-link { color: var(--muted); text-decoration: none; font-weight: 500; }
+.topnav-link:hover { color: var(--text); }
+.topnav-link.active { color: var(--accent); }
+.topnav-link.active:hover { color: var(--accent); }
+.inbox-badge {
+  margin-left: 6px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+/* .badge sets display:inline-block — that would beat the UA [hidden] rule */
+.inbox-badge[hidden] { display: none; }
+
+/* ---------- mail inbox ---------- */
+
+tr.mail-row { cursor: pointer; }
+tr.mail-row:hover { background: var(--accent-soft); }
+.mail-dir { width: 30px; }
+.mail-arrow { font-family: var(--mono); color: var(--muted); }
+.mail-arrow.in { color: var(--ok); }
+.mail-arrow.out { color: var(--accent); }
+.mail-subject { color: var(--accent); text-decoration: none; }
+.mail-subject:hover { text-decoration: underline; }
+tr.mail-unread .mail-subject { color: var(--text); font-weight: 700; }
+tr.mail-unread .mail-cp { font-weight: 600; }
+.unread-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.mail-preview {
+  font-size: 12.5px;
+  max-width: 460px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail-cp { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-row { display: flex; justify-content: center; padding: 12px 0 2px; }
+
+.mail-detail { margin-bottom: 16px; }
+.mail-meta-item { white-space: nowrap; }
+.mail-actions { display: flex; gap: 8px; margin-top: 10px; }
+.badge.mail-dir-in { background: #e7f6ec; color: #15803d; border-color: #bfe8cd; margin-left: 0; }
+.badge.mail-dir-out { background: #e7efff; color: #1d4ed8; border-color: #c7d8fb; margin-left: 0; }
+.errorline {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: var(--hot-bg);
+  color: var(--hot-text);
+  border: 1px solid #f1c7c7;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.mail-status { margin: 0 0 12px; font-size: 13px; }
+
+ul.mail-attachments { margin: 0; padding-left: 18px; }
+ul.mail-attachments li { margin: 2px 0; }
+.mail-attach-note { margin: 8px 0 0; font-size: 12.5px; }
+
+/* email body: text in a <pre>, HTML only ever inside the sandboxed iframe */
+.mail-body-text {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--head-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  max-height: 480px;
+  overflow: auto;
+}
+.mail-body-frame {
+  display: block;
+  width: 100%;
+  height: 480px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+/* ---------- compose modal + toast ---------- */
+
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; }
+.btn-primary:disabled { opacity: 0.6; }
+
+.compose-box { max-width: 560px; }
+.compose-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.compose-label { flex: 0 0 64px; padding-top: 6px; color: var(--muted); font-size: 13px; }
+.compose-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.compose-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.compose-message { resize: vertical; }
+
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 20;
+  padding: 10px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(29, 39, 51, 0.18);
+  font-size: 13px;
+  opacity: 1;
+  transition: opacity 0.3s ease;
+}
+.toast-hide { opacity: 0; }
+
 /* ---------- responsive (laptop) ---------- */
 
 @media (max-width: 900px) {
   dl.meta { grid-template-columns: 150px 1fr; }
   .page-title, .page-url { max-width: 160px; }
+  .mail-preview { max-width: 300px; }
+  .mail-cp { max-width: 140px; }
 }

@@ -1,14 +1,19 @@
-# Admin page — static, read-only admin console
+# Admin page — static admin console (users + mail inbox)
 
 Plain HTML + CSS + vanilla JS (ES module). **No build step, no frameworks, no external
 assets** — works fully offline. Hash-based routing (`#/` = users list,
-`#/user/{id}` = detail), so refresh/back/forward and deep links work.
+`#/user/{id}` = user detail, `#/inbox` = mail inbox, `#/inbox/{id}` = single
+message), so refresh/back/forward and deep links work.
 
 | File         | Purpose                                                   |
 | ------------ | --------------------------------------------------------- |
 | `index.html` | Page shell: topbar, users-list skeleton, detail container |
 | `style.css`  | Light, dense admin-console theme (system font stack)      |
 | `app.js`     | State, API calls, hash router, rendering (all logic)      |
+
+The topbar carries the section nav (Users / Inbox) with the unread badge — it
+is built by `app.js`, as is the whole inbox view (`#view-inbox`, `#view-mail`
+sections are appended to `main#app` at init).
 
 ## How it's served
 
@@ -23,6 +28,8 @@ assets** — works fully offline. Hash-based routing (`#/` = users list,
 
 ## API contract (consumed here, implemented by the admin API service)
 
+Users:
+
 - `GET /api/admin/users` — all users + `generated_at`; each user carries
   `created_via` (`"google"` | `"password"` | `null` = legacy/unknown) and the
   derived `needs_migration` boolean (`password_hash` set AND `google_sub` NULL —
@@ -36,9 +43,27 @@ assets** — works fully offline. Hash-based routing (`#/` = users list,
   (google-only-auth): regenerating expires any still-unclaimed previous link
   for that user. 404 `{"detail": "user not found"}` for unknown ids; wrong
   methods answer 405.
-- Errors are JSON `{"detail": "..."}` with 401/404/405/500; datetimes are UTC
-  ISO-8601 `Z` strings or null. All UI timestamps are rendered as
-  `YYYY-MM-DD HH:MM` UTC.
+
+Mail inbox (all scoped to `hello@pagepocket.app`):
+
+- `GET /api/admin/mail?address=&before=&limit=` — newest-first list page;
+  rows are `{id, direction: "in"|"out", counterparty, subject, preview,
+  read_at, created_at}` plus `unread_count` (unread inbound for the badge).
+  `address=` filters server-side on the counterparty address; `before=` is the
+  created_at cursor for "Load more"; `limit=` defaults to 25 (the UI page size).
+- `GET /api/admin/mail/{id}` — full row `{id, direction, from_addr, to_addr,
+  subject, text_body, html_body, attachments, status, error, read_at,
+  created_at}`. **Reading a message marks it read server-side** (inbound only,
+  `read_at` stamped) — the UI just reflects the payload.
+- `POST /api/admin/mail/send` — `{to, subject, text, html?}` → `{"id",
+  "status"}`; `502 {"detail": "send failed"}` on upstream failure; `503`
+  plain text `mail sending not configured` when no send worker is configured.
+  The compose UI sends plain text only (`html` is never generated here).
+- Mail ingest (Cloudflare Email Worker → admin-service) is server-to-server;
+  the dashboard never touches it.
+- Errors are JSON `{"detail": "..."}` with 401/404/405/500 (mail send also
+  uses 400/502/503); datetimes are UTC ISO-8601 `Z` strings or null. All UI
+  timestamps are rendered as `YYYY-MM-DD HH:MM` UTC.
 
 `created_via` is the explicit sign-up origin stamped at account creation
 (password form vs Google button). It is NOT derived from `google_sub`:
@@ -61,6 +86,36 @@ write surface). Provisioned by `scripts/prod/create-admin-db-user.sh`;
 re-run it with `--yes` after deploying this feature BEFORE generating
 links (the older grant set cannot INSERT).
 
+## Mail inbox
+
+- **List** (`#/inbox`): newest-first rows with a direction arrow (`←` inbound,
+  `→` outbound), the counterparty (sender for inbound, recipient for outbound),
+  subject (fallback `(no subject)`), a muted preview and the UTC date.
+  Unread inbound mail (`read_at == null`) renders bold with an accent dot.
+  The search box refetches with `?address=` (debounced); "Load more" appends
+  the next page using the `before=` cursor; Refresh reloads. Every visit to
+  `#/inbox` refetches the list and the badge.
+- **Unread badge**: shown on the Inbox nav item, taken from `unread_count` in
+  the list payload; refreshed when the inbox is visited, after reading an
+  inbound message and after sending.
+- **Detail** (`#/inbox/{id}`): full subject, direction badge, From/To/date
+  meta line, a red failure line for outbound sends that failed (`status` /
+  `error`), the attachment list (filename + size — **attachments are stored as
+  metadata only in v1**, they cannot be downloaded from the console), and the
+  message body. Buttons: Reply and Back to inbox.
+- **XSS-safe body rendering** — email content is attacker-controlled, so it is
+  never `innerHTML`'d into the page: `text_body` is rendered in a `<pre>` via
+  text nodes; if only `html_body` exists, the HTML is rendered inside a fully
+  sandboxed iframe (`sandbox` attribute with **no** `allow-scripts` and no
+  `allow-same-origin` — opaque origin, scripts disabled), content passed via
+  `srcdoc`. When both bodies exist the text version wins.
+- **Compose / Reply**: Compose button in the list header; Reply (in the
+  detail) prefills To with the counterparty and the subject as `Re: …`
+  (canonical prefix, no `Re: Re:`). Send POSTs `{to, subject, text}` and — on
+  success — shows a toast and navigates to the sent item. The send button is
+  disabled while in flight; 400/502/503 details render inline in the modal
+  (the 503 body is plain text and is surfaced as-is).
+
 ## Deployment
 
 Copy the three files to the host web root (Contabo host, see
@@ -80,6 +135,9 @@ python3 -m http.server 8080   # in this directory → http://localhost:8080/#/
 ```
 
 `/api/*` will 404 locally; loading/error/401 states are rendered gracefully, so
-the UI shell is still testable. The pure helpers (sort comparators, date
-formatting) are exported from `app.js` and unit-tested in Node (see
-`/tmp`-based test run in the implementing session).
+the UI shell is still testable. For a full smoke test including the mail
+endpoints, run the `/tmp`-based harness mock server (`mock_server.py`) — it
+serves the same JSON contracts (users, migration links, and an in-memory mail
+store with configurable send failures) plus the static page on port 8619. The
+pure helpers, row builders, body renderer and the compose modal are exported
+from `app.js` and unit-tested in Node (`test.mjs` in that harness).

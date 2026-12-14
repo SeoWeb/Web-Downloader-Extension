@@ -1,6 +1,8 @@
 // PagePocket admin console — dependency-free static page (ES module, vanilla JS).
-// Sections: 1) pure helpers  2) API  3) state & columns  4) rendering  5) router/init.
-// All user-originated strings go through createElement/textContent — never innerHTML.
+// Sections: 1) pure helpers  2) API  3) state & columns  4) rendering
+//           5) mail inbox   6) router/init.
+// All user-originated strings (including email content) go through
+// createElement/textContent — never innerHTML.
 
 /* ================= 1. Pure helpers (exported for unit tests) ================= */
 
@@ -138,6 +140,57 @@ export function originBadgeSpec(v) {
   return null;
 }
 
+/* ----- mail inbox helpers (exported for unit tests) ----- */
+
+/** The one mailbox this console serves; mail UI is scoped to it. */
+export const MAILBOX_ADDRESS = "hello@pagepocket.app";
+
+/** Server-side search/pagination query for GET /api/admin/mail — leading "?"
+ *  included, empty values omitted, "" when nothing is set. */
+export function mailQuery({ address, before, limit } = {}) {
+  const p = new URLSearchParams();
+  if (address) p.set("address", String(address));
+  if (before) p.set("before", String(before));
+  if (limit !== null && limit !== undefined && limit !== "")
+    p.set("limit", String(limit));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+/** Who the mail is to/from from the dashboard's point of view: the sender for
+ *  inbound, the recipient for outbound. List rows carry `counterparty`; full
+ *  detail rows carry from_addr/to_addr — both supported, null-safe. */
+export function mailCounterparty(m) {
+  if (m?.counterparty) return m.counterparty;
+  return m?.direction === "out" ? m?.to_addr : m?.from_addr;
+}
+
+/** Unread = inbound mail nobody opened yet (outbound always counts as read). */
+export function isMailUnread(m) {
+  return m?.direction === "in" && m?.read_at == null;
+}
+
+/** Pagination cursor: created_at of the last (oldest shown) row, else null. */
+export function mailCursor(rows) {
+  return Array.isArray(rows) && rows.length
+    ? rows[rows.length - 1].created_at
+    : null;
+}
+
+/** Reply prefill for a message: counterparty + canonical "Re:" subject
+ *  (never "Re: Re: …", "(no subject)" fallback). */
+export function replyPrefill(m) {
+  const subj = String(m?.subject ?? "").trim();
+  return {
+    to: String(mailCounterparty(m) ?? ""),
+    subject: subj
+      ? /^re:/i.test(subj)
+        ? subj
+        : `Re: ${subj}`
+      : "Re: (no subject)",
+  };
+}
+
 /* ================= 2. API ================= */
 
 class ApiError extends Error {
@@ -147,8 +200,8 @@ class ApiError extends Error {
   }
 }
 
-/** GET a relative /api/admin path; same-origin credentials so the browser replays nginx basic auth. The admin token is injected by nginx (X-Admin-Token) — never sent by JS. */
-async function apiGet(path) {
+/** GET a relative /api/admin path; same-origin credentials so the browser replays nginx basic auth. The admin token is injected by nginx (X-Admin-Token) — never sent by JS. Exported for the Node UI harness, which passes absolute URLs. */
+export async function apiGet(path) {
   let res;
   try {
     res = await fetch(path, {
@@ -184,19 +237,31 @@ export async function apiPost(path, body) {
   return parseJsonResponse(res);
 }
 
-/** Shared response handling: JSON body if present, ApiError(detail) on !ok. */
+/** Shared response handling: JSON body if present, ApiError(detail) on !ok.
+ *  Non-JSON error bodies (e.g. the 503 plain-text "mail sending not
+ *  configured") surface their raw text as the error message. */
 async function parseJsonResponse(res) {
-  let body = null;
+  let raw = null;
   try {
-    body = await res.json();
+    raw = await res.text();
   } catch {
-    /* non-JSON body */
+    /* no body */
+  }
+  let body = null;
+  if (raw) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      /* non-JSON body */
+    }
   }
   if (!res.ok) {
     const detail =
       body && typeof body.detail === "string" && body.detail
         ? body.detail
-        : null;
+        : raw
+          ? raw.trim().slice(0, 300)
+          : null;
     throw new ApiError(
       detail || `Request failed (HTTP ${res.status}).`,
       res.status,
@@ -205,12 +270,17 @@ async function parseJsonResponse(res) {
   return body;
 }
 
-const api = {
+export const api = {
   users: () => apiGet("/api/admin/users"),
   user: (id) => apiGet(`/api/admin/users/${encodeURIComponent(id)}`),
   userPages: (id) => apiGet(`/api/admin/users/${encodeURIComponent(id)}/pages`),
   migrationLink: (id) =>
     apiPost(`/api/admin/users/${encodeURIComponent(id)}/migration-link`),
+  // Mail inbox (admin-service). Ingest is server-to-server (Cloudflare Email
+  // Worker → service) and is never called from this page.
+  mailList: (params) => apiGet(`/api/admin/mail${mailQuery(params)}`),
+  mailItem: (id) => apiGet(`/api/admin/mail/${encodeURIComponent(id)}`),
+  mailSend: (body) => apiPost("/api/admin/mail/send", body),
 };
 
 /* ================= 3. State & column definitions ================= */
@@ -218,6 +288,8 @@ const api = {
 const FREE_QUOTA_MB = 500;
 const HOT_MB = 400; // ≥80% of the free quota
 const DRIFT_MB = 1; // meter vs actual tolerance
+// Page size for GET /api/admin/mail (first page + each "Load more" fetch).
+const MAIL_PAGE_LIMIT = 25;
 // users.created_via → detail-panel wording (null/unknown → "Unknown").
 const CREATED_VIA_LABELS = {
   google: "Google login",
@@ -258,6 +330,23 @@ const state = {
     error: null,
     pagesError: null,
     pageSort: { key: "archived_at", dir: -1 }, // default: Archived desc
+  },
+  mail: {
+    emails: [], // accumulated list rows, newest first (incl. "Load more")
+    unreadCount: null, // unread inbound, from the list payload → nav badge
+    status: "idle", // idle | loading | ready | error
+    error: null,
+    address: "", // server-side ?address= filter (search box)
+    loadedAt: null,
+    hasMore: false, // last page filled the limit → "Load more" shown
+    loadingMore: false,
+    seq: 0, // guards against stale list responses
+  },
+  mailDetail: {
+    id: null,
+    mail: null, // full row from GET /api/admin/mail/{id}
+    status: "idle", // idle | loading | ready | error
+    error: null,
   },
 };
 
@@ -978,26 +1067,707 @@ async function loadDetail(userId) {
   renderDetail();
 }
 
-/* ================= 5. Router & init ================= */
+/* ================= 5. Mail inbox (hello@pagepocket.app) ================= */
+
+/** Unread-count badge for the Inbox nav item — hidden for 0/unknown.
+ *  Exported for the Node UI harness. */
+export function unreadBadgeNode(count) {
+  const n = Number(count);
+  const show = Number.isFinite(n) && n > 0;
+  const b = el(
+    "span",
+    {
+      class: "badge inbox-badge",
+      title: `${Number.isFinite(n) ? n : 0} unread inbound message(s)`,
+    },
+    show ? String(n) : "",
+  );
+  b.hidden = !show;
+  return b;
+}
+
+/** One list row: ←/→ direction arrow, counterparty, subject (+muted preview),
+ *  date; bold + dot for unread inbound. Exported for the Node UI harness. */
+export function mailRow(m) {
+  const href = `#/inbox/${encodeURIComponent(m.id)}`;
+  const unread = isMailUnread(m);
+  const outgoing = m.direction === "out";
+  const cp = mailCounterparty(m) || "—";
+  const subject = missing(m.subject) ? "(no subject)" : String(m.subject);
+
+  const tr = el(
+    "tr",
+    { class: `mail-row${unread ? " mail-unread" : ""}` },
+    el(
+      "td",
+      { class: "mail-dir" },
+      el(
+        "span",
+        {
+          class: outgoing ? "mail-arrow out" : "mail-arrow in",
+          title: outgoing
+            ? "Outgoing (sent from hello@pagepocket.app)"
+            : "Inbound (to hello@pagepocket.app)",
+        },
+        outgoing ? "→" : "←",
+      ),
+    ),
+    el(
+      "td",
+      {},
+      el("a", { class: "rowlink mail-subject", href, title: subject }, subject),
+      unread ? el("span", { class: "unread-dot", title: "Unread" }) : null,
+      el("div", { class: "mail-preview muted" }, m.preview || ""),
+    ),
+    el("td", { class: "mail-cp", title: cp }, cp),
+    el("td", { class: "mono" }, fmtDateTime(m.created_at)),
+  );
+
+  // Same click model as userRow: the subject anchor carries the hash href for
+  // native middle/⌘/ctrl/shift-click; row handlers extend it to the row.
+  tr.addEventListener("click", (e) => {
+    if (e.target.closest("a")) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey)
+      window.open(href, "_blank", "noopener");
+    else location.hash = href;
+  });
+  tr.addEventListener("auxclick", (e) => {
+    if (e.button === 1 && !e.target.closest("a"))
+      window.open(href, "_blank", "noopener");
+  });
+  return tr;
+}
+
+/** XSS-SAFE body rendering — the one place email content is displayed, and
+ *  email content is attacker-controlled:
+ *  - text_body → <pre> with a text node (no parsing, ever);
+ *  - html-only → <iframe sandbox="" srcdoc=…> — the sandbox attribute carries
+ *    NO allow-scripts and NO allow-same-origin, so scripts are dead and the
+ *    frame runs on an opaque origin; content is passed via srcdoc.
+ *  Raw email HTML is never innerHTML'd into the page.
+ *  Exported for the Node UI harness. */
+export function mailBodyNodes(m) {
+  const text = typeof m?.text_body === "string" ? m.text_body : "";
+  if (text) return [el("pre", { class: "mail-body-text" }, text)];
+  const html = typeof m?.html_body === "string" ? m.html_body : "";
+  if (html)
+    return [
+      el("iframe", {
+        class: "mail-body-frame",
+        sandbox: "", // everything disallowed — in particular no allow-scripts
+        referrerpolicy: "no-referrer",
+        srcdoc: html,
+        title: "HTML message (fully sandboxed)",
+      }),
+    ];
+  return [el("p", { class: "muted" }, "(empty message body)")];
+}
+
+function mailAttachmentsPanel(attachments) {
+  const items = Array.isArray(attachments) ? attachments : [];
+  if (!items.length) return null;
+  return el(
+    "section",
+    { class: "panel" },
+    el("h2", {}, `Attachments (${items.length})`),
+    el(
+      "ul",
+      { class: "mail-attachments" },
+      ...items.map((a) => {
+        const name = a?.filename ?? a?.name ?? "(unnamed)";
+        const size = a?.size_bytes ?? a?.size ?? a?.bytes;
+        return el(
+          "li",
+          {},
+          el("span", { class: "mail-attach-name" }, String(name)),
+          el("span", { class: "muted" }, ` · ${fmtSize(size)}`),
+        );
+      }),
+    ),
+    el(
+      "p",
+      { class: "muted mail-attach-note" },
+      "Attachments are stored as metadata only in v1 — files can't be downloaded from the console.",
+    ),
+  );
+}
+
+// Outbound status values that mean "the send failed" (red line in the detail).
+const OUT_FAILED = ["failed", "error", "bounced", "deferred", "rejected"];
+
+/** Full detail view for one mail row (header + meta + failure line +
+ *  attachments + XSS-safe body). Exported for the Node UI harness. */
+export function mailDetailView(m) {
+  const isIn = m?.direction !== "out";
+  const status = String(m?.status ?? "").toLowerCase();
+  const metaItem = (label, v) =>
+    el(
+      "span",
+      { class: "mail-meta-item" },
+      el("span", { class: "muted" }, `${label}: `),
+      el("span", { class: "mono" }, v || "—"),
+    );
+
+  const header = el(
+    "header",
+    { class: "detail-head" },
+    el("a", { class: "backlink", href: "#/inbox" }, "← Inbox"),
+    el("h1", {}, missing(m?.subject) ? "(no subject)" : String(m.subject)),
+    el(
+      "div",
+      { class: "detail-sub" },
+      el(
+        "span",
+        {
+          class: `badge ${isIn ? "mail-dir-in" : "mail-dir-out"}`,
+          title: isIn
+            ? "Inbound mail to hello@pagepocket.app"
+            : "Outgoing mail from hello@pagepocket.app",
+        },
+        isIn ? "Incoming" : "Outgoing",
+      ),
+      metaItem("From", m?.from_addr),
+      metaItem("To", m?.to_addr),
+      el("span", { class: "mono" }, fmtDateTime(m?.created_at)),
+      el("span", { class: "tz" }, "UTC"),
+    ),
+    el(
+      "div",
+      { class: "mail-actions" },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-primary",
+          title: `Reply to ${mailCounterparty(m) || "the counterparty"}`,
+          onclick: () => openComposeModal(replyPrefill(m)),
+        },
+        "Reply",
+      ),
+      el("a", { class: "btn", href: "#/inbox" }, "Back to inbox"),
+    ),
+  );
+
+  const fail =
+    !isIn && (m?.error || OUT_FAILED.includes(status))
+      ? el(
+          "p",
+          { class: "errorline" },
+          `⚠ Send failed${m?.error ? ` — ${m.error}` : ""}${
+            m?.status ? ` (status: ${m.status})` : ""
+          }`,
+        )
+      : null;
+  const statusLine =
+    !fail && !isIn && m?.status
+      ? el("p", { class: "mail-status muted" }, `Status: ${m.status}`)
+      : null;
+
+  return el(
+    "div",
+    { class: "mail-detail" },
+    header,
+    fail,
+    statusLine,
+    mailAttachmentsPanel(m?.attachments),
+    el(
+      "section",
+      { class: "panel" },
+      el("h2", {}, "Message"),
+      ...mailBodyNodes(m),
+    ),
+  );
+}
+
+/** Inbox list skeleton — built in JS (unlike the users list, whose skeleton
+ *  lives in index.html) because this whole view is JS-owned. Returns element
+ *  refs. Exported for the Node UI harness. */
+export function buildInboxView() {
+  const root = el("section", { id: "view-inbox", hidden: true });
+  const summary = el("span", {
+    class: "summary",
+    id: "inbox-summary",
+    "aria-live": "polite",
+  });
+  const composeBtn = el(
+    "button",
+    { type: "button", class: "btn btn-primary", id: "inbox-compose-btn" },
+    "Compose",
+  );
+  const refreshBtn = el(
+    "button",
+    { type: "button", class: "btn", id: "inbox-refresh-btn" },
+    "Refresh",
+  );
+  const search = el("input", {
+    type: "search",
+    id: "inbox-search",
+    placeholder: "Filter by address…",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": "Filter mail by address",
+  });
+  const errBox = el("div", { class: "errorbox", id: "inbox-error", hidden: true });
+  const thead = el("thead", { id: "mail-thead" });
+  const tbody = el("tbody", { id: "mail-tbody" });
+  const empty = el("div", { class: "empty", id: "inbox-empty", hidden: true });
+  const loading = el(
+    "div",
+    { class: "loading", id: "inbox-loading" },
+    "Loading mail…",
+  );
+  const moreBtn = el(
+    "button",
+    { type: "button", class: "btn", id: "inbox-more-btn" },
+    "Load more",
+  );
+
+  thead.append(
+    el(
+      "tr",
+      {},
+      el("th", { scope: "col", class: "mail-dir" }, ""),
+      el("th", { scope: "col" }, "Message"),
+      el("th", { scope: "col" }, "From / To"),
+      el("th", { scope: "col" }, "Date (UTC)"),
+    ),
+  );
+
+  root.append(
+    el(
+      "div",
+      { class: "list-head" },
+      el("h1", {}, "Inbox"),
+      summary,
+      composeBtn,
+      refreshBtn,
+    ),
+    errBox,
+    el("div", { class: "toolbar" }, search),
+    el(
+      "div",
+      { class: "table-wrap" },
+      el("table", { class: "data", id: "mail-table" }, thead, tbody),
+      empty,
+      loading,
+    ),
+    el("div", { class: "more-row" }, moreBtn),
+  );
+  return {
+    root,
+    summary,
+    composeBtn,
+    refreshBtn,
+    search,
+    errBox,
+    tbody,
+    empty,
+    loading,
+    moreBtn,
+  };
+}
+
+function inboxSummaryNodes() {
+  const m = state.mail;
+  const parts = [`${fmtNumber(m.emails.length)} messages`];
+  if (Number.isFinite(m.unreadCount) && m.unreadCount > 0)
+    parts.push(`${fmtNumber(m.unreadCount)} unread`);
+  if (m.address) parts.push(`filter: ${m.address}`);
+  const nodes = parts.flatMap((p, i) =>
+    i ? [el("span", { class: "sep" }, "·"), p] : [p],
+  );
+  nodes.push(
+    el("span", { class: "sep" }, "·"),
+    relSpan(m.loadedAt, "updated "),
+  );
+  return nodes;
+}
+
+/** Render the inbox list from state.mail into an inbox view (refs object from
+ *  buildInboxView). Exported for the Node UI harness. */
+export function renderMailList(view) {
+  if (!view) return;
+  const m = state.mail;
+  const ready = m.status === "ready";
+
+  view.loading.hidden = m.status !== "loading";
+  view.errBox.hidden = m.status !== "error";
+  view.summary.hidden = !ready;
+  view.moreBtn.hidden = !(ready && m.hasMore);
+  view.moreBtn.disabled = m.loadingMore;
+  view.moreBtn.textContent = m.loadingMore ? "Loading…" : "Load more";
+  if (!ready) {
+    view.tbody.replaceChildren();
+    view.empty.hidden = true;
+    if (m.status === "error")
+      view.errBox.replaceChildren(errorContent(m.error, () => loadMailList()));
+    return;
+  }
+
+  view.summary.replaceChildren(...inboxSummaryNodes());
+  view.tbody.replaceChildren(...m.emails.map(mailRow));
+  view.empty.hidden = m.emails.length > 0;
+  if (!m.emails.length)
+    view.empty.replaceChildren(
+      el(
+        "p",
+        {},
+        m.address
+          ? "No mail matches the address filter."
+          : "No mail yet — the inbox is empty.",
+      ),
+    );
+}
+
+function updateInboxBadge() {
+  if (!navBadge) return;
+  const n = state.mail.unreadCount;
+  navBadge.hidden = !n;
+  navBadge.textContent = n ? String(n) : "";
+}
+
+/** Best-effort unread refresh via a tiny limit=1 list call — used when the
+ *  full list is not reloaded: after reading a message, after sending. */
+async function refreshMailBadge() {
+  try {
+    const body = await api.mailList({ limit: 1 });
+    if (body && Number.isFinite(body.unread_count)) {
+      state.mail.unreadCount = body.unread_count;
+      updateInboxBadge();
+    }
+  } catch {
+    /* badge is best-effort */
+  }
+}
+
+async function loadMailList() {
+  const m = state.mail;
+  const seq = ++m.seq;
+  m.status = "loading";
+  m.emails = [];
+  renderMailList(inbox);
+  try {
+    const body = await api.mailList({
+      address: m.address,
+      limit: MAIL_PAGE_LIMIT,
+    });
+    if (seq !== m.seq) return; // a newer request is in flight
+    m.emails = Array.isArray(body?.emails) ? body.emails : [];
+    m.unreadCount = Number.isFinite(body?.unread_count)
+      ? body.unread_count
+      : null;
+    m.hasMore = m.emails.length >= MAIL_PAGE_LIMIT;
+    m.loadedAt = Date.now();
+    m.status = "ready";
+  } catch (err) {
+    if (seq !== m.seq) return;
+    m.error = err;
+    m.status = "error";
+  }
+  updateInboxBadge();
+  renderMailList(inbox);
+}
+
+async function loadMoreMail() {
+  const m = state.mail;
+  if (m.loadingMore || m.status !== "ready") return;
+  const before = mailCursor(m.emails);
+  if (!before) return;
+  m.loadingMore = true;
+  renderMailList(inbox);
+  try {
+    const body = await api.mailList({
+      address: m.address,
+      before,
+      limit: MAIL_PAGE_LIMIT,
+    });
+    const page = Array.isArray(body?.emails) ? body.emails : [];
+    const known = new Set(m.emails.map((x) => x.id));
+    m.emails.push(...page.filter((x) => !known.has(x.id)));
+    if (Number.isFinite(body?.unread_count)) m.unreadCount = body.unread_count;
+    m.hasMore = page.length >= MAIL_PAGE_LIMIT;
+  } catch (err) {
+    showToast(err?.message || "Could not load more mail."); // list stays as-is
+  }
+  m.loadingMore = false;
+  updateInboxBadge();
+  renderMailList(inbox);
+}
+
+function renderMailDetail() {
+  const root = $("view-mail");
+  const d = state.mailDetail;
+  if (d.status === "loading" || d.status === "idle") {
+    root.replaceChildren(el("p", { class: "loading" }, "Loading message…"));
+    return;
+  }
+  if (d.status === "error") {
+    root.replaceChildren(
+      el("a", { class: "backlink", href: "#/inbox" }, "← Inbox"),
+      el(
+        "div",
+        { class: "errorbox" },
+        errorContent(d.error, () => loadMailDetail(d.id)),
+      ),
+    );
+    return;
+  }
+  root.replaceChildren(mailDetailView(d.mail));
+}
+
+async function loadMailDetail(id) {
+  const d = state.mailDetail;
+  Object.assign(d, { id, mail: null, status: "loading", error: null });
+  renderMailDetail();
+  try {
+    const mail = await api.mailItem(id);
+    if (d.id !== id) return; // navigated away meanwhile
+    d.mail = mail;
+    d.status = "ready";
+  } catch (err) {
+    if (d.id !== id) return;
+    d.error = err;
+    d.status = "error";
+  }
+  renderMailDetail();
+  // The detail GET marks inbound mail read server-side → keep the badge honest.
+  if (d.status === "ready" && d.mail?.direction === "in") noteMailRead(id);
+}
+
+/** Badge/list sync after the server marked a message read: decrement the
+ *  cached count (and flip the cached row) when we have it, else re-query. */
+function noteMailRead(id) {
+  const m = state.mail;
+  const row = m.emails.find((x) => x.id === id);
+  if (row) {
+    if (isMailUnread(row)) {
+      row.read_at = new Date().toISOString();
+      if (Number.isFinite(m.unreadCount) && m.unreadCount > 0)
+        m.unreadCount -= 1;
+      updateInboxBadge();
+    }
+    return;
+  }
+  refreshMailBadge();
+}
+
+function showToast(msg) {
+  const t = el("div", { class: "toast", role: "status" }, msg);
+  document.body.append(t);
+  setTimeout(() => {
+    t.setAttribute("class", "toast toast-hide");
+    setTimeout(() => t.remove(), 350);
+  }, 3200);
+}
+
+/** Default post-send wiring: status toast, jump to the sent item, badge refresh. */
+function onMailSent(payload) {
+  showToast(
+    `Mail sent ✓${payload?.status ? ` (${payload.status})` : ""}`,
+  );
+  if (payload?.id) location.hash = `#/inbox/${encodeURIComponent(payload.id)}`;
+  refreshMailBadge();
+}
+
+/** Compose/reply modal (mirrors openMigrationLinkModal). `prefill` = {to,
+ *  subject}; opts.onSent(payload) overrides the default jump-to-sent wiring
+ *  (the Node UI harness passes its own). Exported for the Node UI harness. */
+export function openComposeModal(prefill = {}, opts = {}) {
+  const to = el("input", {
+    type: "email",
+    class: "compose-input",
+    id: "compose-to",
+    value: String(prefill.to ?? ""),
+    placeholder: "recipient@example.com",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": "To (recipient address)",
+  });
+  const subject = el("input", {
+    type: "text",
+    class: "compose-input",
+    id: "compose-subject",
+    value: String(prefill.subject ?? ""),
+    placeholder: "(no subject)",
+    "aria-label": "Subject",
+  });
+  const message = el("textarea", {
+    class: "compose-input compose-message",
+    id: "compose-text",
+    rows: "10",
+    placeholder: "Message (plain text)…",
+    "aria-label": "Message text",
+  });
+  const err = el("p", {
+    class: "modal-error",
+    id: "compose-error",
+    hidden: true,
+  });
+  const sendBtn = el(
+    "button",
+    { type: "button", class: "btn btn-primary", id: "compose-send" },
+    "Send",
+  );
+  const close = () => overlay.remove();
+
+  async function send() {
+    const body = {
+      to: String(to.value ?? "").trim(),
+      subject: String(subject.value ?? "").trim(),
+      text: String(message.value ?? ""),
+    };
+    err.hidden = true;
+    if (!body.to) {
+      err.textContent = "Recipient (To) is required.";
+      err.hidden = false;
+      return;
+    }
+    if (!body.text) {
+      err.textContent = "Message text is required.";
+      err.hidden = false;
+      return;
+    }
+    sendBtn.disabled = true; // one send per click — no double POSTs
+    sendBtn.textContent = "Sending…";
+    try {
+      const payload = await api.mailSend(body);
+      close();
+      (opts.onSent ?? onMailSent)(payload);
+    } catch (e2) {
+      err.textContent = e2?.message || "Something went wrong.";
+      err.hidden = false;
+      sendBtn.disabled = false;
+      sendBtn.textContent = "Send";
+    }
+  }
+  sendBtn.addEventListener("click", send);
+
+  const field = (label, forId, input) =>
+    el(
+      "div",
+      { class: "compose-row" },
+      el("label", { class: "compose-label", for: forId }, label),
+      input,
+    );
+  const overlay = el(
+    "div",
+    {
+      class: "modal-overlay",
+      onclick: (e) => {
+        if (e.target === overlay) close();
+      },
+    },
+    el(
+      "div",
+      {
+        class: "modal-box compose-box",
+        role: "dialog",
+        "aria-label": "Compose mail",
+      },
+      el("h3", { class: "modal-title" }, prefill.to ? "Reply" : "Compose mail"),
+      field("To", "compose-to", to),
+      field("Subject", "compose-subject", subject),
+      field("Message", "compose-text", message),
+      err,
+      el(
+        "div",
+        { class: "modal-actions" },
+        el("button", { type: "button", class: "btn", onclick: close }, "Cancel"),
+        sendBtn,
+      ),
+    ),
+  );
+  document.body.append(overlay);
+  return overlay;
+}
+
+/* ================= 6. Router & init ================= */
+
+/* ----- topbar nav (Users / Inbox) — index.html has no nav; built here ----- */
+
+let navBadge = null;
+let navLinks = null;
+let inbox = null; // buildInboxView() refs, set by initMail()
+
+function buildNav() {
+  const inner = document.querySelector(".topbar-inner");
+  if (!inner) return;
+  navBadge = unreadBadgeNode(state.mail.unreadCount);
+  const usersLink = el("a", { class: "topnav-link", href: "#/" }, "Users");
+  const inboxLink = el(
+    "a",
+    { class: "topnav-link", href: "#/inbox" },
+    "Inbox",
+    navBadge,
+  );
+  navLinks = { list: usersLink, inbox: inboxLink };
+  const nav = el(
+    "nav",
+    { class: "topnav", "aria-label": "Admin sections" },
+    usersLink,
+    inboxLink,
+  );
+  const note = inner.querySelector(".topbar-note");
+  if (note && note.nodeType === 1) inner.insertBefore(nav, note);
+  else inner.append(nav);
+}
+
+function updateNavActive(view) {
+  if (!navLinks) return;
+  const active = { list: "list", detail: "list", inbox: "inbox", mail: "inbox" }[
+    view
+  ] ?? null;
+  for (const [name, link] of Object.entries(navLinks))
+    link.setAttribute(
+      "class",
+      `topnav-link${name === active ? " active" : ""}`,
+    );
+}
+
+function initMail() {
+  buildNav();
+  inbox = buildInboxView();
+  const mailRoot = el("section", { id: "view-mail", hidden: true });
+  $("app").append(inbox.root, mailRoot);
+  inbox.refreshBtn.addEventListener("click", () => loadMailList());
+  inbox.composeBtn.addEventListener("click", () => openComposeModal());
+  inbox.moreBtn.addEventListener("click", () => loadMoreMail());
+  let searchTimer = null;
+  inbox.search.addEventListener("input", (e) => {
+    state.mail.address = e.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadMailList(), 250); // debounced refetch
+  });
+}
 
 function parseRoute() {
   const h = location.hash || "#/";
-  const m = h.match(/^#\/user\/([^/?#]+)\/?$/);
-  return m
-    ? { view: "detail", userId: decodeURIComponent(m[1]) }
-    : { view: "list" };
+  let m = h.match(/^#\/inbox\/([^/?#]+)\/?$/);
+  if (m) return { view: "mail", mailId: decodeURIComponent(m[1]) };
+  if (/^#\/inbox\/?$/.test(h)) return { view: "inbox" };
+  m = h.match(/^#\/user\/([^/?#]+)\/?$/);
+  if (m) return { view: "detail", userId: decodeURIComponent(m[1]) };
+  return { view: "list" };
 }
 
 function onRouteChange() {
   const r = parseRoute();
   $("view-list").hidden = r.view !== "list";
   $("view-detail").hidden = r.view !== "detail";
+  if (inbox) inbox.root.hidden = r.view !== "inbox";
+  $("view-mail").hidden = r.view !== "mail";
   document.title =
     r.view === "detail"
       ? `User ${r.userId} — PagePocket Admin`
-      : "PagePocket Admin";
-  if (r.view === "detail" && state.detail.userId !== r.userId)
-    loadDetail(r.userId);
+      : r.view === "inbox"
+        ? "Inbox — PagePocket Admin"
+        : r.view === "mail"
+          ? "Mail — PagePocket Admin"
+          : "PagePocket Admin";
+  updateNavActive(r.view);
+  if (r.view === "inbox") loadMailList(); // refresh + badge on every visit
+  else if (r.view === "mail" && state.mailDetail.id !== r.mailId)
+    loadMailDetail(r.mailId);
 }
 
 function init() {
@@ -1007,9 +1777,11 @@ function init() {
     renderList();
   });
   renderHead($("users-thead"), USER_COLS, state.sort, toggleListSort);
+  initMail();
   window.addEventListener("hashchange", onRouteChange);
   setInterval(tickRelTimes, 30000);
   onRouteChange();
+  refreshMailBadge(); // best-effort unread badge before the inbox is visited
   if (parseRoute().view === "list") loadUsers();
 }
 
