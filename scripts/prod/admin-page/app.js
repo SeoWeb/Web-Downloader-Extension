@@ -113,11 +113,11 @@ class ApiError extends Error {
   }
 }
 
-/** GET a relative /api/admin path; no credentials — nginx injects X-Admin-Token. */
+/** GET a relative /api/admin path; same-origin credentials so the browser replays nginx basic auth. The admin token is injected by nginx (X-Admin-Token) — never sent by JS. */
 async function apiGet(path) {
   let res;
   try {
-    res = await fetch(path, { credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json' } });
+    res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
   } catch {
     throw new ApiError('Network error — could not reach the API.', 0);
   }
