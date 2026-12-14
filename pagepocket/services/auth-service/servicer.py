@@ -30,7 +30,7 @@ from config import app_base_url, google_credentials
 from db import db_session, get_engine
 from jwt_utils import issue_access_token, issue_refresh_token, verify_access_token
 from mailer import email_fingerprint, mask_email, send_best_effort
-from models import RefreshToken, User
+from models import RefreshToken, User, _now
 
 logger = logging.getLogger(__name__)
 
@@ -581,6 +581,11 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                     context.set_details(_GOOGLE_FAIL_DETAIL)
                     return auth_pb2.AuthResponse()
 
+            # admin-dashboard D1: every GoogleAuth success path (returning
+            # user, auto-link, new account) converges here and IS a login —
+            # same stamping as password Login (see it for the non-login
+            # exclusions). The open session commits on exit.
+            user.last_login_at = _now()
             return self._auth_response_for(
                 session, user, password_login_removed=removed_password_login
             )
@@ -682,6 +687,11 @@ class AuthServicer(auth_pb2_grpc.AuthServiceServicer):
                 context.set_details("invalid credentials")
                 return auth_pb2.AuthResponse()
 
+            # admin-dashboard D1: a successful password sign-in IS a login —
+            # stamp it (the open session commits on exit). Refresh and
+            # ChangePassword deliberately never touch this field: token
+            # rotation is not a login.
+            user.last_login_at = _now()
             return self._auth_response_for(session, user)
 
     def Verify(self, request, context):

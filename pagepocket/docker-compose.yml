@@ -15,7 +15,7 @@
 #                         the docker bridge gateways only — D3/1.9, see
 #                         scripts/prod/README.md before overriding)
 #   DB_USER_<SVC> / DB_PASSWORD_<SVC>  (per-service least-privilege MySQL
-#                         credentials, <SVC> in AUTH/ARCHIVE/LIBRARY/SEARCH/SHARE —
+#                         credentials, <SVC> in AUTH/ARCHIVE/LIBRARY/SEARCH/SHARE/ADMIN —
 #                         D12/2.16; dev default falls back to root, prod overlay
 #                         requires the scoped users)
 
@@ -35,6 +35,7 @@ services:
       DB_PASSWORD_LIBRARY: ${DB_PASSWORD_LIBRARY:-pp-library-dev}
       DB_PASSWORD_SEARCH: ${DB_PASSWORD_SEARCH:-pp-search-dev}
       DB_PASSWORD_SHARE: ${DB_PASSWORD_SHARE:-pp-share-dev}
+      DB_PASSWORD_ADMIN: ${DB_PASSWORD_ADMIN:-pp-admin-dev}
     ports:
       - "127.0.0.1:3306:3306"
     volumes:
@@ -220,6 +221,35 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  admin-service:
+    build:
+      context: .
+      dockerfile: services/admin-service/Dockerfile
+    environment:
+      # Read-only admin data API for the admin dashboard (nginx proxies
+      # admin.pagepocket.app to 127.0.0.1:8091 on the host). Owns NO tables:
+      # it runs SELECT-only queries against auth_db/archive_db with fully
+      # qualified schema names, as the table-scoped pagepocket_admin user
+      # (seeded by init-users.sh on fresh datadirs; provisioned on existing
+      # hosts by scripts/prod/rotate-db-users.sh). The URL's auth_db is only
+      # pymysql's default schema — every statement names its schema.
+      DB_URL: mysql+pymysql://${DB_USER_ADMIN:-root}:${DB_PASSWORD_ADMIN:-${MYSQL_ROOT_PASSWORD:-pagepocket}}@mysql:3306/auth_db
+      # X-Admin-Token shared secret for every /api/admin/* route. Dev default
+      # keeps local boots working; the service refuses the dev default and
+      # the overlay refuses an unset value when ENVIRONMENT=production.
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-dev-admin-token-change-me}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8091:8091"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   api-gateway:
     build:

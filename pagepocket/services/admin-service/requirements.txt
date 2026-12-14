@@ -1,0 +1,32 @@
+# Exact pins (supply-chain hardening): every package — direct AND
+# transitive — is pinned to the set the current service image resolved
+# (pip freeze of the built image). Upgrade deliberately: bump here, rebuild,
+# run `make test`. Never loosen back to >= ranges.
+#
+# admin-service is HTTP-only (no gRPC): FastAPI like the api-gateway, plus
+# the SQLAlchemy/pymysql/cryptography set the DB-backed services use.
+
+# --- direct dependencies ---
+fastapi==0.159.1
+uvicorn==0.54.0
+sqlalchemy==2.1.4
+pymysql==1.2.3
+cryptography==50.0.2
+
+# --- transitive dependencies (pinned from the same resolution) ---
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.15.1
+cffi==2.1.1
+click==8.5.0
+h11==0.16.0
+idna==3.20
+Mako==1.4.3
+MarkupSafe==3.0.4
+pycparser==3.11
+pydantic==2.14.1
+pydantic_core==2.50.1
+setuptools==84.0.0
+starlette==1.9.0
+typing_extensions==4.16.0
+typing-inspection==0.4.4

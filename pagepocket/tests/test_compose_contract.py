@@ -64,6 +64,8 @@ SCRATCH_ENV = {
     "DB_PASSWORD_LIBRARY": "ci-library-db-password",
     "DB_PASSWORD_SEARCH": "ci-search-db-password",
     "DB_PASSWORD_SHARE": "ci-share-db-password",
+    "DB_PASSWORD_ADMIN": "ci-admin-db-password",
+    "ADMIN_API_TOKEN": "ci-admin-api-token",
 }
 
 GRPC_SERVICES = {
@@ -81,6 +83,11 @@ SCOPE_USERS = {
     "search-service": "pagepocket_search",
     "share-service": "pagepocket_share",
 }
+
+# admin-dashboard: the read-only data API — not a gRPC service and not a
+# schema owner (SELECT-only pagepocket_admin across auth_db/archive_db).
+ADMIN_SERVICE = "admin-service"
+ADMIN_DB_USER = "pagepocket_admin"
 
 
 def _render(
@@ -140,7 +147,7 @@ def test_base_render_contract(tmp_path: Path) -> None:
     cfg = _render(tmp_path, BASE_COMPOSE)
 
     # every service the stack promises exists
-    for svc in (*GRPC_SERVICES, "mysql", "redis", "api-gateway", "archive-maintenance"):
+    for svc in (*GRPC_SERVICES, ADMIN_SERVICE, "mysql", "redis", "api-gateway", "archive-maintenance"):
         assert svc in cfg["services"], f"base render is missing {svc}"
 
     # 5.11: NOTHING may publish on a non-loopback host address
@@ -153,6 +160,7 @@ def test_base_render_contract(tmp_path: Path) -> None:
             )
     assert "3306" in {str(p["published"]) for p in published["mysql"]}
     assert "8090" in {str(p["published"]) for p in published["api-gateway"]}
+    assert "8091" in {str(p["published"]) for p in published[ADMIN_SERVICE]}
 
     # 5.10: redis requires a password
     assert "--requirepass" in (cfg["services"]["redis"].get("command") or [])
@@ -163,10 +171,21 @@ def test_base_render_contract(tmp_path: Path) -> None:
         db_url = _env(cfg, svc).get("DB_URL", "")
         assert db_url, f"{svc} has no DB_URL"
         assert schema in db_url, f"{svc} DB_URL does not point at {schema}: {db_url}"
+    # admin-dashboard: read-only API — its URL's auth_db is pymysql's default
+    # schema only (statements use fully qualified auth_db./archive_db. names).
+    admin_url = _env(cfg, ADMIN_SERVICE).get("DB_URL", "")
+    assert admin_url, f"{ADMIN_SERVICE} has no DB_URL"
+    assert "auth_db" in admin_url, f"{ADMIN_SERVICE} DB_URL does not name a default schema: {admin_url}"
+    assert _env(cfg, ADMIN_SERVICE).get("ADMIN_API_TOKEN"), (
+        f"{ADMIN_SERVICE} is missing ADMIN_API_TOKEN in the base render"
+    )
     # D12/2.16: mysql container receives the seed passwords for init-users.sh
     for svc in GRPC_SERVICES:
         key = f"DB_PASSWORD_{svc.split('-')[0].upper()}"  # auth-service -> DB_PASSWORD_AUTH
         assert _env(cfg, "mysql").get(key), f"mysql container lacks the {key} seed for {svc}"
+    assert _env(cfg, "mysql").get("DB_PASSWORD_ADMIN"), (
+        "mysql container lacks the DB_PASSWORD_ADMIN seed for pagepocket_admin (init-users.sh)"
+    )
 
     # 1.4/1.9/D2: gateway env contract (dev half)
     gw = _env(cfg, "api-gateway")
@@ -211,6 +230,16 @@ def test_prod_overlay_contract(tmp_path: Path) -> None:
         "its GOOGLE_CLIENT_* fail-fast would stay dead code"
     )
 
+    # admin-dashboard: the token fail-fast is armed the same way
+    # (services/admin-service/config.py refuses the dev default in prod).
+    assert _env(cfg, ADMIN_SERVICE).get("ENVIRONMENT") == "production", (
+        f"{ADMIN_SERVICE} ENVIRONMENT=production missing in the prod overlay — "
+        "its ADMIN_API_TOKEN fail-fast would stay dead code"
+    )
+    assert _env(cfg, ADMIN_SERVICE).get("ADMIN_API_TOKEN"), (
+        f"{ADMIN_SERVICE} is missing ADMIN_API_TOKEN in the prod render"
+    )
+
     # gateway env contract (prod half)
     gw = _env(cfg, "api-gateway")
     for key in (
@@ -237,6 +266,14 @@ def test_prod_overlay_contract(tmp_path: Path) -> None:
         )
         assert "root:" not in db_url, f"{svc} prod DB_URL still connects as root"
 
+    # admin-dashboard: prod connects as the SELECT-only pagepocket_admin
+    # user — never root (masked by the :? render, so assert the prefix).
+    admin_url = _env(cfg, ADMIN_SERVICE).get("DB_URL", "")
+    assert admin_url.startswith(f"mysql+pymysql://{ADMIN_DB_USER}:"), (
+        f"{ADMIN_SERVICE} prod DB_URL does not use the scoped user {ADMIN_DB_USER}: {admin_url}"
+    )
+    assert "root:" not in admin_url, f"{ADMIN_SERVICE} prod DB_URL still connects as root"
+
     # Regression (2026-10-16 deploy-day incident): the prod DB_URL lines were
     # committed WITHOUT the `@mysql:3306/<db>` host suffix. Compose happily
     # renders a hostless URL and SQLAlchemy crash-loops on it at boot — the
@@ -250,15 +287,25 @@ def test_prod_overlay_contract(tmp_path: Path) -> None:
             f"{svc} prod DB_URL lost its @mysql:3306/{schema}_db host part — "
             "SQLAlchemy would crash-loop on a hostless URL: " + line.strip()
         )
-
-    # 5.11: loopback-only. Only the gateway publishes anything in prod.
-    published = _published_ports(cfg)
-    assert set(published) == {"api-gateway"}, (
-        f"prod overlay must leave only the gateway published, got {sorted(published)}"
+    admin_line = next((ln for ln in prod_lines if f"{ADMIN_DB_USER}:" in ln), "")
+    assert "@mysql:3306/auth_db" in admin_line, (
+        f"{ADMIN_SERVICE} prod DB_URL lost its @mysql:3306/auth_db host part — "
+        "SQLAlchemy would crash-loop on a hostless URL: " + admin_line.strip()
     )
-    for p in published["api-gateway"]:
-        assert p.get("host_ip") == "127.0.0.1"
-        assert str(p["published"]) == "8090"
+
+    # 5.11: loopback-only. Only the gateway (8090, for the web app) and the
+    # admin-service (8091, for admin.pagepocket.app's nginx vhost) publish
+    # anything in prod — both loopback-only.
+    published = _published_ports(cfg)
+    assert set(published) == {"api-gateway", ADMIN_SERVICE}, (
+        f"prod overlay must leave only the gateway and {ADMIN_SERVICE} published, "
+        f"got {sorted(published)}"
+    )
+    for svc in ("api-gateway", ADMIN_SERVICE):
+        for p in published[svc]:
+            assert p.get("host_ip") == "127.0.0.1"
+    assert {str(p["published"]) for p in published["api-gateway"]} == {"8090"}
+    assert {str(p["published"]) for p in published[ADMIN_SERVICE]} == {"8091"}
 
     # 5.10: redis requirepass survived the overlay
     assert "--requirepass" in (cfg["services"]["redis"].get("command") or [])

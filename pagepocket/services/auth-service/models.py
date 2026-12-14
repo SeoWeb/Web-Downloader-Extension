@@ -34,6 +34,10 @@ class User(Base):
     plan: Mapped[str] = mapped_column(String(50), nullable=False, default="free")
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now)
+    # admin-dashboard D1: stamped with _now() on every successful Login /
+    # GoogleAuth (NOT on Refresh/ChangePassword — those are not logins).
+    # Nullable: NULL means the account has never signed in.
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # server-side-session-revocation D1: embedded as the `ver` claim in every
     # access token; bumped on logout / password change / account takeover so
     # previously issued access tokens stop validating at the gateway.

@@ -13,9 +13,22 @@
 #
 # each with ALL PRIVILEGES on its own schema and NOTHING else (no global
 # grants, no cross-schema access — the boundary is enforced by grants, not
-# convention). The compose env gives the DB_PASSWORD_* vars dev defaults
-# (pp-*-dev); prod sets real values in pagepocket/.env, so the users are
-# created with exactly the credentials the services' DB_URLs use.
+# convention). Plus the read-only admin dashboard user (admin-service):
+#
+#   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
+#                         archive_db.pages, archive_db.user_quotas ONLY
+#                         (password: $DB_PASSWORD_ADMIN) — it owns no
+#                         schema and gets no ALL grant anywhere. NB: on a
+#                         FRESH datadir the grants are schema-level SELECT
+#                         on auth_db/archive_db because the tables do not
+#                         exist yet (see create_admin_user below); the
+#                         exact four-table convergence happens on live
+#                         hosts via scripts/prod/create-admin-db-user.sh
+#                         or rotate-db-users.sh.
+#
+# The compose env gives the DB_PASSWORD_* vars dev defaults (pp-*-dev);
+# prod sets real values in pagepocket/.env, so the users are created with
+# exactly the credentials the services' DB_URLs use.
 #
 # Existing datadir (prod): this script never runs there — use
 # scripts/prod/rotate-db-users.sh to CREATE/rotate these users live.
@@ -51,5 +64,32 @@ create_service_user pagepocket_archive archive_db "${DB_PASSWORD_ARCHIVE:-pp-arc
 create_service_user pagepocket_library library_db "${DB_PASSWORD_LIBRARY:-pp-library-dev}"
 create_service_user pagepocket_search  search_db  "${DB_PASSWORD_SEARCH:-pp-search-dev}"
 create_service_user pagepocket_share   share_db   "${DB_PASSWORD_SHARE:-pp-share-dev}"
+
+# create_admin_user PASSWORD_ENV_VALUE — pagepocket_admin is NOT a schema
+# owner: the admin dashboard only READS four tables across two schemas, so
+# it gets SELECT-only grants and nothing else.
+#
+# WHY SCHEMA-level SELECT here (deviates from the exact four-table grants
+# rotate-db-users.sh §2b / create-admin-db-user.sh converge to on live
+# hosts): this script runs in docker-entrypoint-initdb.d on a FRESH datadir
+# where NO tables exist yet (init.sql creates schemas only; alembic/
+# create_all make tables later, after the services boot) — and MySQL
+# rejects table-level grants on missing tables with ERROR 1146, which
+# would abort the whole mysql init. auth_db/archive_db contain exactly the
+# four contract tables (+ alembic_version), so the effective read scope is
+# the same, and SELECT-only means zero write capability anywhere.
+create_admin_user() {
+  local pw="$1"
+  run_sql <<SQL
+CREATE USER IF NOT EXISTS 'pagepocket_admin'@'%' IDENTIFIED BY $(sql_quote "$pw");
+ALTER USER 'pagepocket_admin'@'%' IDENTIFIED BY $(sql_quote "$pw");
+GRANT SELECT ON \`auth_db\`.* TO 'pagepocket_admin'@'%';
+GRANT SELECT ON \`archive_db\`.* TO 'pagepocket_admin'@'%';
+FLUSH PRIVILEGES;
+SQL
+  echo "init-users: provisioned pagepocket_admin -> SELECT on auth_db.*, archive_db.* (fresh datadir: no tables exist yet; the exact four-table grants are converged by scripts/prod/create-admin-db-user.sh / rotate-db-users.sh)"
+}
+
+create_admin_user "${DB_PASSWORD_ADMIN:-pp-admin-dev}"
 
 echo "init-users: per-service least-privilege users ready"

@@ -252,7 +252,7 @@ jobs:
             cd pagepocket
             COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
             echo "==> Building images (fail fast before touching the runtime)"
-            $COMPOSE build auth-service archive-service library-service search-service share-service archive-maintenance api-gateway
+            $COMPOSE build auth-service archive-service library-service search-service share-service admin-service archive-maintenance api-gateway
             echo "==> Ensuring infra (mysql, redis) is up for migrations"
             $COMPOSE up -d --no-deps mysql redis
             echo "==> Waiting for mysql to be HEALTHY (infra-up may have recreated it; alembic one-shots have no retry — deploy-day incident 2026-10-16)"
@@ -316,12 +316,15 @@ jobs:
               echo "==> all 5 DBs already at alembic head — no pre-migration backups taken (nothing pending)"
             fi
             echo "==> Alembic upgrade head per service (5.6: authoritative schema mechanism)"
+            # admin-service deliberately absent: it owns NO tables and ships
+            # no migrations (read-only SELECTs across auth_db/archive_db) —
+            # adding it here would just crash `python -m alembic`.
             for svc in auth-service archive-service library-service search-service share-service; do
               echo "---- alembic: $svc"
               $COMPOSE run --rm -T --no-deps $svc python -m alembic -c /app/alembic.ini upgrade head
             done
             echo "==> Recreating services"
-            $COMPOSE up -d --no-deps auth-service archive-service library-service search-service share-service archive-maintenance
+            $COMPOSE up -d --no-deps auth-service archive-service library-service search-service share-service admin-service archive-maintenance
             echo "==> Gateway: recreate (picks up env changes) + restart (re-dials gRPC channels)"
             $COMPOSE up -d --no-deps api-gateway
             $COMPOSE restart api-gateway

@@ -4,9 +4,12 @@ PROTO_DIR := proto
 STUBS_DIR := shared/proto_generated
 # All backend services: build + test targets (5.1 — api-gateway included so
 # `make test` reaches its suite; the integration half runs via test-integration).
-SERVICES := auth-service archive-service library-service search-service share-service api-gateway
+# admin-service is HTTP-only (no gRPC stubs) but has its own pytest suite.
+SERVICES := auth-service archive-service library-service search-service share-service admin-service api-gateway
 # Only services with their own database/alembic directory (5.1: api-gateway
-# has no alembic.ini, so `make migrate` must not visit it).
+# has no alembic.ini, so `make migrate` must not visit it; admin-service
+# owns NO tables and ships no migrations either — it only SELECTs across
+# auth_db/archive_db).
 MIGRATE_SERVICES := auth-service archive-service library-service search-service share-service
 
 COMPOSE := docker compose
@@ -95,8 +98,8 @@ test:
 # `pagepocket-it` (own network via docker-compose.it.yml), so a run can
 # never reuse — or `down -v`-wipe — the prod-named project's volumes; the
 # teardown at the bottom is scoped to pagepocket-it_* only. NB: the stack
-# still publishes 127.0.0.1:{3306,50051..50055,8090}, so stop the dev/prod
-# stack first; a port-bind conflict fails loudly at `up`.
+# still publishes 127.0.0.1:{3306,50051..50055,8090,8091}, so stop the
+# dev/prod stack first; a port-bind conflict fails loudly at `up`.
 #
 # D13/4.5: after the health wait, SEARCH_TEST_DB_URL points the
 # search-service FULLTEXT/CJK suite at the stack's MySQL (published

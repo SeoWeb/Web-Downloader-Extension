@@ -18,9 +18,9 @@
 #   - the confined monolith network gets the same treatment
 #     (pagepocket-it-monolith).
 #
-# NOTE: the published loopback ports (127.0.0.1:{3306,50051..50055,8090})
-# are inherited unchanged, so the dev/prod stack must be STOPPED first —
-# a port-bind failure is the safe, loud outcome of a conflict.
+# NOTE: the published loopback ports (127.0.0.1:{3306,50051..50055,8090,
+# 8091}) are inherited unchanged, so the dev/prod stack must be STOPPED
+# first — a port-bind failure is the safe, loud outcome of a conflict.
 
 networks:
   default:

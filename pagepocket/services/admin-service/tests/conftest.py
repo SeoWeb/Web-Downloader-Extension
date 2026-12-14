@@ -1,0 +1,154 @@
+"""Keep this suite's per-service modules authoritative during test runs.
+
+The services name their modules identically (``models``, ``servicer``,
+``config``, ``queries``). Each suite registers its own copies under a
+unique ``sys.modules`` alias when it is first collected (see the test
+modules) and this hook re-points the shared names at this suite's aliases
+before every test — without ever re-importing a module, which would clash
+on module-level state. Combined multi-suite pytest runs therefore run each
+suite against its own service code.
+
+This suite also provisions the shared read-only DB fixture: an in-memory
+SQLite engine with ``ATTACH``ed ``auth_db`` / ``archive_db`` schemas so the
+service's fully qualified cross-schema SELECTs execute for real (see
+``admin_engine``).
+"""
+import os
+import sys
+
+_ALIAS_PREFIX = "_ppsvc_" + os.path.basename(
+    os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+) + "_"
+_SERVICE_MODULES = ("config", "main", "queries")
+
+
+def pytest_runtest_setup(item):
+    for _name in _SERVICE_MODULES:
+        _mod = sys.modules.get(_ALIAS_PREFIX + _name)
+        if _mod is not None:
+            sys.modules[_name] = _mod
+
+
+# ---------------------------------------------------------------------------
+# Path setup + module aliasing (same pattern as test_auth.py) — conftest runs
+# BEFORE the test modules import config/queries/main.
+# ---------------------------------------------------------------------------
+_SERVICE_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+_SHARED = os.path.normpath(os.path.join(_SERVICE_DIR, "..", "..", "shared"))
+
+for _path in (_SHARED, os.path.join(_SHARED, "proto_generated"), _SERVICE_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+# main.py's import-time fail-fast needs a DB_URL; tests always inject their
+# own engine, so the value itself is irrelevant.
+os.environ.setdefault("DB_URL", "sqlite://")
+
+if _ALIAS_PREFIX + "config" not in sys.modules:
+    for _name in _SERVICE_MODULES:
+        sys.modules.pop(_name, None)
+
+import config as _config_mod
+import main as _main_mod
+import queries as _queries_mod
+
+sys.modules[_ALIAS_PREFIX + "config"] = _config_mod
+sys.modules[_ALIAS_PREFIX + "main"] = _main_mod
+sys.modules[_ALIAS_PREFIX + "queries"] = _queries_mod
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures
+# ---------------------------------------------------------------------------
+import pytest
+from sqlalchemy import text
+from sqlalchemy.pool import StaticPool
+
+# Mirror of the prod schema admin-service reads (SELECT-only): auth_db.users,
+# archive_db.pages, archive_db.user_quotas. Column order matches the
+# respective ORM models in auth-/archive-service.
+_DDL = (
+    """
+    CREATE TABLE auth_db.users (
+        id VARCHAR(36) PRIMARY KEY,
+        email VARCHAR(255) UNIQUE NOT NULL,
+        password_hash VARCHAR(255),
+        google_sub VARCHAR(255),
+        name VARCHAR(255) NOT NULL,
+        plan VARCHAR(50) NOT NULL,
+        is_verified BOOLEAN NOT NULL,
+        created_at DATETIME NOT NULL,
+        last_login_at DATETIME,
+        token_version INTEGER NOT NULL DEFAULT 1
+    )
+    """,
+    """
+    CREATE TABLE archive_db.pages (
+        id VARCHAR(36) PRIMARY KEY,
+        user_id VARCHAR(36) NOT NULL,
+        url TEXT NOT NULL,
+        title VARCHAR(500) NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        search_indexed BOOLEAN NOT NULL DEFAULT 0,
+        archived_at DATETIME NOT NULL,
+        extension_job_id VARCHAR(36)
+    )
+    """,
+    """
+    CREATE TABLE archive_db.user_quotas (
+        user_id VARCHAR(36) PRIMARY KEY,
+        pages_this_month INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        quota_reset_at DATETIME NOT NULL
+    )
+    """,
+)
+
+
+def make_admin_engine():
+    """In-memory SQLite with ATTACHed auth_db/archive_db schemas.
+
+    StaticPool pins ONE connection (ATTACH is per-connection, so a pooled
+    engine would scatter the schemas across connections); the single
+    connection is shared across TestClient's threads via
+    check_same_thread=False.
+    """
+    from sqlalchemy import create_engine
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with engine.connect() as conn:
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS auth_db")
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS archive_db")
+        for ddl in _DDL:
+            conn.exec_driver_sql(ddl)
+        conn.commit()
+    return engine
+
+
+@pytest.fixture()
+def admin_engine():
+    return make_admin_engine()
+
+
+@pytest.fixture()
+def client_factory(admin_engine):
+    """Build a TestClient over create_app with the injected test engine."""
+
+    from fastapi.testclient import TestClient
+
+    def _make(expected_token="test-admin-token"):
+        app = _main_mod.create_app(engine=admin_engine, expected_token=expected_token)
+        return TestClient(app), expected_token
+
+    return _make
+
+
+def sql(engine, statement, params=None):
+    """Run one INSERT/UPDATE against the attached schemas (test helper)."""
+    with engine.connect() as conn:
+        conn.execute(text(statement), params or {})
+        conn.commit()

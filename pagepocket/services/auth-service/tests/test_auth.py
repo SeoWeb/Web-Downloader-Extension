@@ -607,6 +607,67 @@ class TestAuthServicer(unittest.TestCase):
         _resp, ctx = self._change_password("ghost-user")
         self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
 
+    # -- last_login_at (admin-dashboard D1) --
+
+    def _last_login_at(self, email="alice@example.com"):
+        """Plain value read INSIDE the session — ORM instances go stale
+        (expired + detached) once db_session closes."""
+        with db_session(self.engine) as s:
+            user = s.query(User).filter(User.email == email).one_or_none()
+            return None if user is None else user.last_login_at
+
+    def test_new_user_has_null_last_login_at(self):
+        """NULL = never logged in: Register creates the account but is not a
+        sign-in."""
+        self._register_raw()
+        self.assertIsNone(self._last_login_at())
+
+    def test_login_stamps_last_login_at(self):
+        self._register_raw()
+        self.assertIsNone(self._last_login_at())
+        _resp, ctx = self._login()
+        self.assertIsNone(ctx.code)
+        stamped = self._last_login_at()
+        self.assertIsNotNone(stamped)
+
+    def test_second_login_overwrites_last_login_at(self):
+        self._register_raw()
+        self._login()
+        first = self._last_login_at()
+        _resp, ctx = self._login()
+        self.assertIsNone(ctx.code)
+        second = self._last_login_at()
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertGreaterEqual(second, first)
+
+    def test_refresh_does_not_stamp_last_login_at(self):
+        """Token rotation is not a login — Refresh must leave the stamp
+        untouched (admin-dashboard D1)."""
+        reg, _ = self._register()  # Login stamped it once
+        before = self._last_login_at()
+        self.assertIsNotNone(before)
+        ctx = _FakeRpcContext()
+        self.svc.Refresh(auth_pb2.RefreshRequest(refresh_token=reg.refresh_token), ctx)
+        self.assertIsNone(ctx.code)
+        self.assertEqual(self._last_login_at(), before)
+
+    def test_change_password_does_not_stamp_last_login_at(self):
+        """ChangePassword returns a fresh pair but is NOT a login — no
+        last_login_at update (admin-dashboard D1)."""
+        reg, _ = self._register()
+        before = self._last_login_at()
+        self.assertIsNotNone(before)
+        _resp, ctx = self._change_password(reg.user.id)
+        self.assertIsNone(ctx.code)
+        self.assertEqual(self._last_login_at(), before)
+
+    def test_failed_login_does_not_stamp_last_login_at(self):
+        self._register_raw()
+        _resp, ctx = self._login(password="wrong-password")
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        self.assertIsNone(self._last_login_at())
+
 
 class TestConcurrentRefresh(unittest.TestCase):
     """Rotation must be atomic: two simultaneous presentations of the SAME

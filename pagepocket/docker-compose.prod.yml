@@ -17,10 +17,14 @@
 #   BASE_URL            share-service refuses to boot without it once
 #                       ENVIRONMENT=production is armed here (4.8/D13-a)
 #   DB_PASSWORD_AUTH / DB_PASSWORD_ARCHIVE / DB_PASSWORD_LIBRARY /
-#   DB_PASSWORD_SEARCH / DB_PASSWORD_SHARE
+#   DB_PASSWORD_SEARCH / DB_PASSWORD_SHARE / DB_PASSWORD_ADMIN
 #                       D12/2.16 — prod compose refuses to render without
 #                       them; create the users first with
 #                       scripts/prod/rotate-db-users.sh (it writes them)
+#   ADMIN_API_TOKEN     admin-dashboard D1 — X-Admin-Token shared secret
+#                       for the admin-service (/api/admin/* routes); prod
+#                       compose refuses to render without it, and the
+#                       service refuses to boot with the dev default
 #   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
 #                       easier-auth — Google OAuth client credentials
 #                       (easier-auth D7). Passthrough only below (no default,
@@ -31,7 +35,8 @@
 #   MAX_INGEST_ASSETS, GATEWAY_WORKERS
 #
 # Loopback port contract (5.11, spike findings a/c): nginx on the host
-# reaches the gateway via 127.0.0.1:8090; NOTHING is published on a public
+# reaches the gateway via 127.0.0.1:8090 and the admin-service via
+# 127.0.0.1:8091 (admin.pagepocket.app); NOTHING is published on a public
 # interface. The gateway has no public hostname at all.
 
 services:
@@ -209,6 +214,35 @@ services:
         limits:
           memory: 512M
     ports: !override []
+
+  admin-service:
+    restart: always
+    environment:
+      # Read-only admin data API (admin.pagepocket.app via host nginx ->
+      # 127.0.0.1:8091). Connects as the SELECT-only pagepocket_admin user —
+      # provision/rotate with scripts/prod/rotate-db-users.sh (it writes
+      # DB_PASSWORD_ADMIN into pagepocket/.env). The URL names auth_db only
+      # as pymysql's default schema; every statement uses fully qualified
+      # auth_db./archive_db. names.
+      DB_URL: mysql+pymysql://pagepocket_admin:${DB_PASSWORD_ADMIN:?DB_PASSWORD_ADMIN must be set in pagepocket/.env - run scripts/prod/rotate-db-users.sh first}@mysql:3306/auth_db
+      # admin-dashboard D1: required + no committed default in prod — the
+      # render fails without it. The service ALSO refuses to boot with the
+      # well-known dev default (services/admin-service/config.py) once
+      # ENVIRONMENT=production is armed below.
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?ADMIN_API_TOKEN must be set in pagepocket/.env - X-Admin-Token shared secret for admin.pagepocket.app}
+      # Arms config.enforce_startup_config() (see share-service above for
+      # why arming matters).
+      ENVIRONMENT: production
+      AUTO_CREATE: "false"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    # Loopback port contract (5.11 + admin): like the gateway, nginx must
+    # reach this service from the HOST network namespace, so it is the one
+    # other service with a published port — loopback-only, never public.
+    ports:
+      - "127.0.0.1:8091:8091"
 
   api-gateway:
     restart: always

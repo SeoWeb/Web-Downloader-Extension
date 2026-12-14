@@ -360,6 +360,48 @@ class TestGoogleAuth(unittest.TestCase):
         self.assertIsNone(ctx.code)
         self.assertEqual(resp.user.name, "guser")
 
+    # -- last_login_at (admin-dashboard D1) --
+
+    def test_google_signin_stamps_last_login_at(self):
+        """GoogleAuth IS a login on every success path (new user here) —
+        same stamping as password Login."""
+        self._google(self._id_token())
+        with db_session(self.engine) as s:
+            user = s.query(User).filter(User.email == "guser@example.com").one()
+            self.assertIsNotNone(user.last_login_at)
+
+    def test_google_signin_stamps_last_login_at_on_autolink(self):
+        """Auto-link path (b): linking an existing verified password account
+        counts as a sign-in and overwrites its last_login_at."""
+        self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
+        with db_session(self.engine) as s:
+            before = s.query(User).filter(User.email == "alice@example.com").one().last_login_at
+        resp, ctx = self._google(
+            self._id_token(sub="sub-alice", email="alice@example.com", name="Alice G")
+        )
+        self.assertIsNone(ctx.code)
+        with db_session(self.engine) as s:
+            after = s.query(User).filter(User.email == "alice@example.com").one().last_login_at
+        self.assertIsNotNone(before)
+        self.assertIsNotNone(after)
+        self.assertGreaterEqual(after, before)
+        # And the stamped user is the LINKED account, not a new row.
+        self.assertEqual(resp.user.email, "alice@example.com")
+
+    def test_failed_google_signin_does_not_stamp_last_login_at(self):
+        """Every failure path returns before the DB write — no stamp, no
+        mutation."""
+        self._register(email="alice@example.com")
+        self._mark_verified("alice@example.com")
+        with db_session(self.engine) as s:
+            before = s.query(User).filter(User.email == "alice@example.com").one().last_login_at
+        _resp, ctx = self._google(self._id_token(expired=True))
+        self.assertEqual(ctx.code, grpc.StatusCode.UNAUTHENTICATED)
+        with db_session(self.engine) as s:
+            after = s.query(User).filter(User.email == "alice@example.com").one().last_login_at
+        self.assertEqual(after, before)
+
     # -- Scenario: Google sign-in links an existing password account --
 
     def _mark_verified(self, email):
