@@ -12,11 +12,16 @@
 #   pagepocket_share   -> share_db       (password: DB_PASSWORD_SHARE)
 #
 # and provisions the read-only admin dashboard user (§18, admin-dashboard;
-# same env pattern, SELECT-only on four tables — see
-# scripts/prod/create-admin-db-user.sh for the standalone one-time script):
+# same env pattern, SELECT-only on four tables + the write-scoped mail inbox
+# grants (§19) + link tables — see scripts/prod/create-admin-db-user.sh /
+# create-mail-db.sh for the standalone one-time scripts):
 #
 #   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
 #                         archive_db.pages, archive_db.user_quotas
+#                         + SELECT,INSERT,UPDATE on mail_db.* and DELETE on
+#                         mail_db.email_templates (§19 mail inbox — REVOKE-
+#                         first convergence must re-grant these or a rotation
+#                         strips them and the mail system breaks)
 #                         (password: DB_PASSWORD_ADMIN)
 #
 # After the grants, the services can be cut over from root: the prod
@@ -137,7 +142,7 @@ for svc in "${USERS[@]}"; do
   fi
 done
 log "  grants   : ALL PRIVILEGES on the user's OWN schema only; no global grants"
-log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas} (§18)"
+log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas} + mail inbox grants (§18/§19)"
 log "  recreate : the 5 service containers + admin-service (--no-deps) + gateway restart"
 log "  verify   : gateway GET /api/v1/health + no unhealthy containers"
 
@@ -185,17 +190,23 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
-# --- 2b. read-only admin dashboard user (§18; SELECT-only) --------------------
-# Same env pattern as the service users; standalone one-time equivalent:
-# scripts/prod/create-admin-db-user.sh. REVOKE first so a re-run converges to
-# exactly the four SELECTs (strips any stray grant); fresh users: no-op.
+# --- 2b. read-only admin dashboard user (§18; SELECT-only + §19 mail) ---------
+# Same env pattern as the service users; standalone one-time equivalents:
+# scripts/prod/create-admin-db-user.sh (§18/§18a) + create-mail-db.sh (§19).
+# REVOKE first so a re-run converges to exactly the grant set below (strips
+# any stray grant); fresh users: no-op. The mail_db grants are part of the
+# converged set (exactly what create-mail-db.sh applies: schema-level
+# SELECT,INSERT,UPDATE on mail_db.* for read/ingest/mark-read + the ONE
+# table-level extra, DELETE on email_templates for hard-deleting template
+# definitions) — without them a rotation strips the mail grants and the
+# admin mail system 500s until create-mail-db.sh is re-run.
 ADMIN_USER="pagepocket_admin"
 if [ -z "$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)" ]; then
   set_env_var "$PP_ENV" DB_PASSWORD_ADMIN "$(openssl rand -hex 24)"
   log "generated DB_PASSWORD_ADMIN -> $PP_ENV"
 fi
 ADMIN_PW="$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)"
-log "provisioning ${ADMIN_USER} (SELECT-only) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas ..."
+log "provisioning ${ADMIN_USER} (SELECT-only + mail inbox grants) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, mail_db ..."
 if ! sql_exec "CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
@@ -203,6 +214,8 @@ GRANT SELECT ON \`auth_db\`.\`users\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`auth_db\`.\`refresh_tokens\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`archive_db\`.\`pages\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`archive_db\`.\`user_quotas\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT,INSERT,UPDATE ON \`mail_db\`.* TO '${ADMIN_USER}'@'%';
+GRANT DELETE ON \`mail_db\`.\`email_templates\` TO '${ADMIN_USER}'@'%';
 FLUSH PRIVILEGES;"; then
   log "ERROR: grant pass FAILED for ${ADMIN_USER} — see mysql output above"
   log "  rollback: cp ${PP_ENV}.bak-${TS} $PP_ENV; fix the mysql error; re-run."
@@ -243,7 +256,7 @@ fi
 
 # --- 5. summary (no secrets) --------------------------------------------------
 log "==================== db-user rotation summary ===================="
-log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (SELECT-only, §18)"
+log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (SELECT-only + mail inbox grants, §18/§19)"
 log "  env     : $PP_ENV (DB_PASSWORD_*; backups: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
 log "  evidence: SHOW GRANTS output above (each user: usage + own-schema ALL only)"
