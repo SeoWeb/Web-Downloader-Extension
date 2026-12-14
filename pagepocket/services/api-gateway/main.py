@@ -36,6 +36,7 @@ trusted_proxy_verdict = check_trusted_proxy_drift()
 from middleware import AuthMiddleware
 from middleware.login_throttle import LoginThrottleMiddleware
 from middleware.rate_limit import RateLimitMiddleware, RedisRateLimiter
+from routers import account as account_router
 from routers import archive as archive_router
 from routers import auth as auth_router
 from routers import health as health_router
@@ -73,6 +74,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router.router)
+app.include_router(account_router.router)
 app.include_router(archive_router.router)
 app.include_router(library_router.router)
 app.include_router(search_router.router)

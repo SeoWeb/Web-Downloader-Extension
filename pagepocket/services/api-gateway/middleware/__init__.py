@@ -30,6 +30,9 @@ PUBLIC_PATHS = {
     # holding the single-use emailed token.
     "/api/v1/auth/password/forgot",
     "/api/v1/auth/password/reset",
+    # pro-gift-links: redemption authenticates by holding the single-use
+    # emailed gift token — activating Pro must work with no sign-in.
+    "/api/v1/account/pro/redeem",
     "/api/v1/health",
 }
 
