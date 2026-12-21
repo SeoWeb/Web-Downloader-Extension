@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -50,25 +51,25 @@ class TestPageProcessor(unittest.TestCase):
     def test_rewrite_asset_refs(self):
         html = b'<html><img src="photo.jpg"><link href="style.css"></html>'
         asset_map = {"photo.jpg": "assets/photo.jpg", "style.css": "assets/style.css"}
-        rewritten, _preview, _body = sanitise_and_rewrite(html, asset_map)
+        rewritten, _title, _preview, _body = sanitise_and_rewrite(html, asset_map)
         self.assertIn(b"assets/photo.jpg", rewritten)
         self.assertIn(b"assets/style.css", rewritten)
 
     def test_preview_text_extraction(self):
         html = b"<html><body><p>Hello World</p></body></html>"
-        _, preview, body = sanitise_and_rewrite(html, {})
+        _, _title, preview, body = sanitise_and_rewrite(html, {})
         self.assertIn("Hello World", body)
         self.assertTrue(len(preview) <= 500)
 
     def test_empty_html(self):
         html = b""
-        rewritten, _preview, _body = sanitise_and_rewrite(html, {})
+        rewritten, _title, _preview, _body = sanitise_and_rewrite(html, {})
         self.assertIsNotNone(rewritten)
 
     def test_no_matching_assets(self):
         html = b'<html><img src="other.png"></html>'
         asset_map = {"photo.jpg": "assets/photo.jpg"}
-        rewritten, _, _ = sanitise_and_rewrite(html, asset_map)
+        rewritten, _, _, _ = sanitise_and_rewrite(html, asset_map)
         self.assertIn(b"other.png", rewritten)
         self.assertNotIn(b"assets/photo.jpg", rewritten)
 
@@ -93,7 +94,7 @@ class TestPageProcessor(unittest.TestCase):
             "sound.mp3": "assets/sound.mp3",
             "lazy.png": "assets/lazy.png",
         }
-        rewritten, _, _ = sanitise_and_rewrite(html, asset_map)
+        rewritten, _, _, _ = sanitise_and_rewrite(html, asset_map)
         for orig, new in asset_map.items():
             self.assertIn(new.encode(), rewritten, f"{orig} should be rewritten to {new}")
         self.assertNotIn(b'src="photo.jpg"', rewritten)
@@ -103,7 +104,7 @@ class TestPageProcessor(unittest.TestCase):
     def test_asset_with_query_params(self):
         html = b'<html><img src="photo.jpg?v=1&w=200"></html>'
         asset_map = {"photo.jpg": "assets/photo.jpg"}
-        rewritten, _, _ = sanitise_and_rewrite(html, asset_map)
+        rewritten, _, _, _ = sanitise_and_rewrite(html, asset_map)
         self.assertIn(b"assets/photo.jpg", rewritten)
 
     def test_rewrite_nested_asset_paths(self):
@@ -113,7 +114,7 @@ class TestPageProcessor(unittest.TestCase):
             "images/photo.jpg": "assets/images/photo.jpg",
             "styles/main.css": "assets/styles/main.css",
         }
-        rewritten, _, _ = sanitise_and_rewrite(html, asset_map)
+        rewritten, _, _, _ = sanitise_and_rewrite(html, asset_map)
         self.assertIn(b"assets/images/photo.jpg", rewritten)
         self.assertIn(b"assets/styles/main.css", rewritten)
         self.assertNotIn(b"./images/photo.jpg", rewritten)
@@ -136,7 +137,7 @@ class TestPageProcessor(unittest.TestCase):
             "main.css": "assets/main.css",
             "photo.jpg": "assets/photo.jpg",
         }
-        rewritten, _, _ = sanitise_and_rewrite(html, asset_map)
+        rewritten, _, _, _ = sanitise_and_rewrite(html, asset_map)
         # Script tags are removed outright.
         self.assertNotIn(b"<script", rewritten)
         self.assertNotIn(b"app.js", rewritten)
@@ -151,7 +152,7 @@ class TestPageProcessor(unittest.TestCase):
         """An unmapped root-absolute asset is made archive-relative (no leading
         slash) so the request stays within the archive namespace, not the host."""
         html = b'<html><img src="/_next/static/chunks/missing.js"></html>'
-        rewritten, _, _ = sanitise_and_rewrite(html, {})
+        rewritten, _, _, _ = sanitise_and_rewrite(html, {})
         self.assertIn(b'src="_next/static/chunks/missing.js"', rewritten)
         self.assertNotIn(b'src="/_next', rewritten)
 
@@ -162,7 +163,7 @@ class TestPageProcessor(unittest.TestCase):
             b'<img src="//cdn.example.com/b.png">'
             b'</html>'
         )
-        rewritten, _, _ = sanitise_and_rewrite(html, {})
+        rewritten, _, _, _ = sanitise_and_rewrite(html, {})
         self.assertIn(b"https://cdn.example.com/a.png", rewritten)
         self.assertIn(b'href="#section"', rewritten)
         self.assertIn(b"//cdn.example.com/b.png", rewritten)
@@ -171,7 +172,7 @@ class TestPageProcessor(unittest.TestCase):
         """Base tags must be removed to prevent overriding relative paths."""
         html = b'<html><head><base href="https://example.com/"></head><body><img src="images/photo.jpg"></body></html>'
         asset_map = {"images/photo.jpg": "assets/images/photo.jpg"}
-        rewritten, _, _ = sanitise_and_rewrite(html, asset_map)
+        rewritten, _, _, _ = sanitise_and_rewrite(html, asset_map)
         self.assertNotIn(b"<base", rewritten)
         self.assertIn(b"assets/images/photo.jpg", rewritten)
 
@@ -182,7 +183,7 @@ class TestPageProcessor(unittest.TestCase):
             b'<script type="application/ld+json">{"a":1}</script></head>'
             b'<body><p>Hi</p><script>alert(1)</script><img src="photo.jpg"></body></html>'
         )
-        rewritten, _, body = sanitise_and_rewrite(html, {"photo.jpg": "assets/photo.jpg"})
+        rewritten, _, _, body = sanitise_and_rewrite(html, {"photo.jpg": "assets/photo.jpg"})
         self.assertNotIn(b"<script", rewritten)
         self.assertNotIn(b"alert(1)", rewritten)
         self.assertNotIn(b"app.js", rewritten)
@@ -238,72 +239,111 @@ class _FakeContext:
 # ---------------------------------------------------------------------------
 
 class TestQuota(unittest.TestCase):
-    """reserve_quota / confirm_quota / refund_quota (2.14 reserve-then-confirm).
+    """reserve_quota / confirm_quota / release_reservation (2.14
+    reserve-then-confirm + fix-quota-meter-drift D3 ledger).
 
     D9: every exhaustion detail carries the machine-readable ``exhausted:<kind>|``
     prefix ahead of the unchanged legacy human message (the monolith's
     fallback matching relies on that wording).
     """
 
+    @staticmethod
+    def _mock_session_with_quota(quota):
+        """A session mock whose only execute() is the quota FOR UPDATE select."""
+        mock_session = MagicMock()
+        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
+        return mock_session
+
+    @staticmethod
+    def _mock_session_for_confirm(quota, reservation, rowcount=1):
+        """A session mock matching confirm_quota's statement order (D3):
+        quota FOR UPDATE select, ledger row select, ledger DELETE."""
+        mock_session = MagicMock()
+        mock_session.execute.side_effect = [
+            MagicMock(scalar_one_or_none=MagicMock(return_value=quota)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=reservation)),
+            MagicMock(rowcount=rowcount),
+        ]
+        return mock_session
+
+    @staticmethod
+    def _mock_reservation(user_id="u1", bytes_=1000, pages=1, window_reset_at=None):
+        """A ledger row mock carrying the amounts a release decrements by."""
+        reservation = MagicMock()
+        reservation.user_id = user_id
+        reservation.bytes = bytes_
+        reservation.pages = pages
+        reservation.quota_window_reset_at = (
+            window_reset_at or datetime.now(UTC).replace(tzinfo=None)
+        )
+        return reservation
+
     def test_reserve_under_quota_increments_counters(self):
         from quota import reserve_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(pages=10, total_bytes=100)
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = reserve_quota(mock_session, "u1", "free", 1000)
+        mock_session = self._mock_session_with_quota(quota)
+        result = reserve_quota(
+            mock_session, "u1", "free", 1000, reservation_id="r1"
+        )
         self.assertIsNone(result)
         self.assertEqual(quota.pages_this_month, 11)
         self.assertEqual(quota.total_bytes, 1100)
+        # D3: the ledger row is staged in the SAME transaction.
+        self.assertEqual(mock_session.add.call_count, 1)
 
     def test_reserve_page_limit_exceeded_prefixed_and_untouched(self):
         from models import PLAN_LIMITS
         from quota import reserve_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(pages=PLAN_LIMITS["free"]["pages_per_month"])
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = reserve_quota(mock_session, "u1", "free", 1000)
+        mock_session = self._mock_session_with_quota(quota)
+        result = reserve_quota(
+            mock_session, "u1", "free", 1000, reservation_id="r1"
+        )
         self.assertEqual(result, "exhausted:quota|Monthly page limit reached")
         self.assertEqual(quota.pages_this_month, PLAN_LIMITS["free"]["pages_per_month"])
         self.assertEqual(quota.total_bytes, 0)
+        # Refused reserve: NO ledger row (D3).
+        mock_session.add.assert_not_called()
 
     def test_reserve_byte_limit_exceeded_prefixed_and_untouched(self):
         from models import PLAN_LIMITS
         from quota import reserve_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(total_bytes=PLAN_LIMITS["free"]["max_bytes"])
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = reserve_quota(mock_session, "u1", "free", 1)
+        mock_session = self._mock_session_with_quota(quota)
+        result = reserve_quota(mock_session, "u1", "free", 1, reservation_id="r1")
         self.assertEqual(result, "exhausted:size|Storage limit reached")
         self.assertEqual(quota.total_bytes, PLAN_LIMITS["free"]["max_bytes"])
+        mock_session.add.assert_not_called()
 
     def test_legacy_human_message_preserved_for_monolith_fallback(self):
         from models import PLAN_LIMITS
         from quota import reserve_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(pages=PLAN_LIMITS["free"]["pages_per_month"])
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = reserve_quota(mock_session, "u1", "free", 1)
+        mock_session = self._mock_session_with_quota(quota)
+        result = reserve_quota(mock_session, "u1", "free", 1, reservation_id="r1")
         self.assertIn("Monthly page limit reached", result)
 
     def test_reserve_pro_plan_higher_limits(self):
         from models import PLAN_LIMITS
         from quota import reserve_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(pages=PLAN_LIMITS["free"]["pages_per_month"])
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = reserve_quota(mock_session, "u1", "pro", 1000)
+        mock_session = self._mock_session_with_quota(quota)
+        result = reserve_quota(
+            mock_session, "u1", "pro", 1000, reservation_id="r1"
+        )
         self.assertIsNone(result)
         self.assertEqual(quota.pages_this_month, PLAN_LIMITS["free"]["pages_per_month"] + 1)
 
     def test_reserve_monthly_rollover(self):
         from quota import reserve_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(
             pages=50,
             reset_at=datetime.now(UTC) - timedelta(days=1),
         )
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = reserve_quota(mock_session, "u1", "free", 1000)
+        mock_session = self._mock_session_with_quota(quota)
+        result = reserve_quota(
+            mock_session, "u1", "free", 1000, reservation_id="r1"
+        )
         self.assertIsNone(result)
         self.assertEqual(quota.pages_this_month, 1)  # reset to 0, then +1
 
@@ -311,16 +351,21 @@ class TestQuota(unittest.TestCase):
         from quota import reserve_quota
         mock_session = MagicMock()
         mock_session.execute.return_value.scalar_one_or_none.return_value = None
-        result = reserve_quota(mock_session, "new_user", "free", 1000)
+        result = reserve_quota(
+            mock_session, "new_user", "free", 1000, reservation_id="r1"
+        )
         self.assertIsNone(result)
-        mock_session.add.assert_called_once()
+        # D3: quota row AND ledger row staged (add is called twice; the
+        # quota insert itself may go through a savepoint on race adoption).
+        self.assertEqual(mock_session.add.call_count, 2)
 
     def test_confirm_under_limits_keeps_reservation(self):
         from quota import confirm_quota
-        mock_session = MagicMock()
         quota = _make_quota_dict(pages=11, total_bytes=1100)
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = confirm_quota(mock_session, "u1", "free", 1000)
+        mock_session = self._mock_session_for_confirm(
+            quota, self._mock_reservation()
+        )
+        result = confirm_quota(mock_session, "u1", "free", "r1")
         self.assertIsNone(result)
         self.assertEqual(quota.pages_this_month, 11)
         self.assertEqual(quota.total_bytes, 1100)
@@ -329,32 +374,66 @@ class TestQuota(unittest.TestCase):
         """A concurrent ingest consumed the budget while this one uploaded."""
         from models import PLAN_LIMITS
         from quota import confirm_quota
-        mock_session = MagicMock()
         limit = PLAN_LIMITS["free"]["pages_per_month"]
         quota = _make_quota_dict(pages=limit + 1, total_bytes=100)
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = confirm_quota(mock_session, "u1", "free", 1000)
+        mock_session = self._mock_session_for_confirm(
+            quota, self._mock_reservation()
+        )
+        result = confirm_quota(mock_session, "u1", "free", "r1")
         self.assertEqual(result, "exhausted:quota|Monthly page limit reached")
         self.assertEqual(quota.pages_this_month, limit)  # our +1 refunded
+        # D4 (fix-quota-meter-drift): the WHOLE reservation is released —
+        # both counters — even when only the page limit tripped.
+        self.assertEqual(quota.total_bytes, max(0, 100 - 1000))
 
     def test_confirm_over_byte_limit_refunds_reservation(self):
         from models import PLAN_LIMITS
         from quota import confirm_quota
-        mock_session = MagicMock()
         base = PLAN_LIMITS["free"]["max_bytes"] + 500
         quota = _make_quota_dict(pages=2, total_bytes=base)
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        result = confirm_quota(mock_session, "u1", "free", 1000)
+        mock_session = self._mock_session_for_confirm(
+            quota, self._mock_reservation()
+        )
+        result = confirm_quota(mock_session, "u1", "free", "r1")
         self.assertEqual(result, "exhausted:size|Storage limit reached")
         self.assertEqual(quota.total_bytes, base - 1000)
-        self.assertEqual(quota.pages_this_month, 2)  # pages fine — untouched
+        # D4 (fix-quota-meter-drift): the WHOLE reservation is released —
+        # both counters — even when only the byte limit tripped.
+        self.assertEqual(quota.pages_this_month, 1)
 
-    def test_refund_floors_at_zero(self):
-        from quota import refund_quota
+    def test_confirm_expired_reservation_is_distinct_result(self):
+        """D3: rowcount == 0 — the sweeper/boot reclaim already released the
+        reservation; confirm reports the distinct expired result and touches
+        NOTHING (no page insert, no second decrement)."""
+        from quota import RESERVATION_EXPIRED, confirm_quota
+        quota = _make_quota_dict(pages=11, total_bytes=1100)
+        mock_session = self._mock_session_for_confirm(quota, None, rowcount=0)
+        result = confirm_quota(mock_session, "u1", "free", "r1")
+        self.assertEqual(result, RESERVATION_EXPIRED)
+        self.assertEqual(quota.pages_this_month, 11)
+        self.assertEqual(quota.total_bytes, 1100)
+
+    @staticmethod
+    def _mock_session_for_release(reservation, quota, rowcount=1):
+        """A session mock matching release_reservation's statement order (D3):
+        ledger row select (names the quota row), quota FOR UPDATE select,
+        ledger DELETE."""
         mock_session = MagicMock()
+        mock_session.execute.side_effect = [
+            MagicMock(scalar_one_or_none=MagicMock(return_value=reservation)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=quota)),
+            MagicMock(rowcount=rowcount),
+        ]
+        return mock_session
+
+    def test_release_floors_at_zero(self):
+        from quota import release_reservation
         quota = _make_quota_dict(pages=0, total_bytes=5)
-        mock_session.execute.return_value.scalar_one_or_none.return_value = quota
-        refund_quota(mock_session, "u1", 1000)
+        mock_session = self._mock_session_for_release(
+            self._mock_reservation(), quota
+        )
+        released = release_reservation(mock_session, "r1")
+        self.assertEqual(released, 1000)
         self.assertEqual(quota.pages_this_month, 0)
         self.assertEqual(quota.total_bytes, 0)
 
@@ -614,6 +693,33 @@ class TestDeletePage(unittest.TestCase):
         # Search removal called
         mock_search_stub.RemovePage.assert_called_once()
 
+    @patch("servicer._get_search_stub")
+    @patch("servicer.R2Client")
+    @patch("servicer.db_session")
+    @patch("servicer.get_engine", return_value=MagicMock())
+    def test_delete_missing_page_not_found(self, mock_engine, mock_db_session,
+                                           mock_r2, mock_search):
+        """Spec scenario "Not found or cross-user": a page_id that does not
+        exist at all gets success=false "not found" and NO side effects (no
+        row delete, no R2 prefix/thumbnail deletion)."""
+        from servicer import ArchiveServicer
+
+        mock_session = MagicMock()
+        mock_session.execute.return_value.scalar_one_or_none.return_value = None
+        mock_db_session.return_value.__enter__ = lambda s: mock_session
+        mock_db_session.return_value.__exit__ = lambda s, *a: None
+
+        svc = ArchiveServicer()
+        ctx = _FakeContext()
+        req = archive_pb2.DeletePageRequest(page_id="missing", user_id="u1")
+        resp = svc.DeletePage(req, ctx)
+
+        self.assertFalse(resp.success)
+        self.assertEqual(resp.message, "not found")
+        mock_session.delete.assert_not_called()
+        mock_r2.return_value.delete_prefix.assert_not_called()
+        mock_r2.return_value.delete.assert_not_called()
+
 
 class TestGetArchiveFile(unittest.TestCase):
     @patch("servicer.R2Client")
@@ -822,7 +928,7 @@ class TestSanitisation(unittest.TestCase):
             b'<a href="https://example.com">link</a><form action="/go"></form>'
             b"</body></html>"
         )
-        rewritten, _preview, body = sanitise_and_rewrite(
+        rewritten, _title, _preview, body = sanitise_and_rewrite(
             html, {"photo.jpg": "assets/photo.jpg"}
         )
         self.assertIn(b"Hello", rewritten)
@@ -1071,12 +1177,12 @@ class TestPerUserIdempotency(unittest.TestCase):
 
 class TestFailedIngestCleanup(unittest.TestCase):
     @patch("servicer._get_search_stub", return_value=None)
-    @patch("servicer.refund_quota")
+    @patch("servicer.release_reservation")
     @patch("servicer.R2Client")
     @patch("servicer.db_session")
     @patch("servicer.get_engine", return_value=MagicMock())
     def test_upload_failure_cleans_prefix_and_releases_reservation(
-        self, mock_engine, mock_db_session, mock_r2_cls, mock_refund, mock_search
+        self, mock_engine, mock_db_session, mock_r2_cls, mock_release, mock_search
     ):
         from servicer import ArchiveServicer
 
@@ -1104,16 +1210,19 @@ class TestFailedIngestCleanup(unittest.TestCase):
         prefix = r2.upload.call_args_list[0].args[0].rsplit("/assets/", 1)[0]
         r2.delete_prefix.assert_called_once_with(prefix)
 
-        # The reservation was released (2.14)
-        mock_refund.assert_called_once()
+        # The reservation was released via the ledger (D3) — keyed by the
+        # ingest's page id (= the ledger row id).
+        mock_release.assert_called_once()
+        reservation_id = mock_release.call_args.args[1]
+        uuid.UUID(reservation_id)  # raises if the key is not a page id
 
     @patch("servicer._get_search_stub", return_value=None)
-    @patch("servicer.refund_quota")
+    @patch("servicer.release_reservation")
     @patch("servicer.R2Client")
     @patch("servicer.db_session")
     @patch("servicer.get_engine", return_value=MagicMock())
     def test_cleanup_failure_logged_not_fatal(
-        self, mock_engine, mock_db_session, mock_r2_cls, mock_refund, mock_search
+        self, mock_engine, mock_db_session, mock_r2_cls, mock_release, mock_search
     ):
         """Spec: cleanup failure is logged, not fatal — original error still raised."""
         from servicer import ArchiveServicer
@@ -1900,12 +2009,14 @@ class TestQuotaReserveConfirmFlow(unittest.TestCase):
         from quota import confirm_quota, reserve_quota
 
         with db_session(self.engine) as session:
-            self.assertIsNone(reserve_quota(session, "u1", "free", 1000))
+            self.assertIsNone(reserve_quota(
+                session, "u1", "free", 1000, reservation_id="r-flow1"
+            ))
         # Reservation is durable after the short reserve transaction.
         self.assertEqual(self._quota("u1"), (1, 1000))
 
         with db_session(self.engine) as session:
-            self.assertIsNone(confirm_quota(session, "u1", "free", 1000))
+            self.assertIsNone(confirm_quota(session, "u1", "free", "r-flow1"))
         self.assertEqual(self._quota("u1"), (1, 1000))
 
     def test_confirm_refunds_when_concurrent_ingest_consumed_budget(self):
@@ -1920,7 +2031,9 @@ class TestQuotaReserveConfirmFlow(unittest.TestCase):
                                   quota_reset_at=datetime.now(UTC) + timedelta(days=30)))
         # Our reservation takes the count to the limit exactly.
         with db_session(self.engine) as session:
-            self.assertIsNone(reserve_quota(session, "u1", "free", 1000))
+            self.assertIsNone(reserve_quota(
+                session, "u1", "free", 1000, reservation_id="r-flow2"
+            ))
         self.assertEqual(self._quota("u1"), (limit, 1000))  # reserved pre-concurrency
 
         # A concurrent ingest lands while this one "uploads", pushing the
@@ -1932,9 +2045,11 @@ class TestQuotaReserveConfirmFlow(unittest.TestCase):
             q.pages_this_month = limit + 1
 
         with db_session(self.engine) as session:
-            err = confirm_quota(session, "u1", "free", 1000)
+            err = confirm_quota(session, "u1", "free", "r-flow2")
         self.assertEqual(err, "exhausted:quota|Monthly page limit reached")
-        self.assertEqual(self._quota("u1"), (limit, 1000))  # our +1 page refunded
+        # D4 (fix-quota-meter-drift): the WHOLE reservation is released — our
+        # +1 page AND its 1000 bytes — never half of it.
+        self.assertEqual(self._quota("u1"), (limit, 0))
 
     def test_reservation_committed_before_upload_phase(self):
         """The lock is never held across R2 uploads (design note e): a second
@@ -1948,7 +2063,9 @@ class TestQuotaReserveConfirmFlow(unittest.TestCase):
             eng = ce(f"sqlite:///{tmp}/quota.db")
             Base.metadata.create_all(eng)
             with db_session(eng) as session:
-                self.assertIsNone(reserve_quota(session, "u1", "free", 1234))
+                self.assertIsNone(reserve_quota(
+                    session, "u1", "free", 1234, reservation_id="r-flow3"
+                ))
 
             seen = {}
 

@@ -2,10 +2,10 @@
 """Archive maintenance scheduler (harden-backend-security-and-ops 5.9).
 
 Runs as a compose sidecar (service `archive-maintenance`, see
-pagepocket/docker-compose.yml + docker-compose.prod.yml) and calls the two
-internal archive-service maintenance RPCs on a schedule, so neither depends
-on host cron access (the spike found no usable crontab automation path on
-the production host):
+pagepocket/docker-compose.yml + docker-compose.prod.yml) and calls the
+internal archive-service maintenance RPCs on a schedule, so none depend on
+host cron access (the spike found no usable crontab automation path on the
+production host):
 
   - RetryPendingIndexing(limit=RETRY_LIMIT)      every RETRY_INTERVAL_SECONDS
         (default 300 s / 5 min, limit 100) — retries pages whose search
@@ -15,6 +15,14 @@ the production host):
         7-day grace period — deletes R2 objects with no `pages` row older
         than the grace period (pairs with wave-1 task 2.9 best-effort
         cleanup; the sweep is the reconciliation net).
+  - SweepStaleReservations(stale_after_seconds, limit)
+        every RESERVATION_SWEEP_INTERVAL_SECONDS (default 300 s / 5 min)
+        with RESERVATION_STALE_SECONDS (default 1800 s / 30 min) — releases
+        pending quota reservations whose ledger row outlived the threshold:
+        the crash-safe counterpart of reserve/confirm for ingests killed
+        (OOM/SIGKILL) between reserve and confirm (fix-quota-meter-drift
+        D6). 1800 s is three times the 600 s ingest deadline, so a
+        slow-but-live ingest is never swept while it can still confirm.
 
 Every RPC failure is logged and absorbed — the loop never exits on a bad
 RPC (docker's restart policy covers real crashes). gRPC channels are
@@ -43,10 +51,9 @@ for _p in ("/app/shared", "/app/shared/proto_generated"):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
 
-import grpc  # noqa: E402
-
-import archive_pb2  # noqa: E402
-import archive_pb2_grpc  # noqa: E402
+import archive_pb2
+import archive_pb2_grpc
+import grpc
 
 ADDR = os.environ.get("ARCHIVE_SERVICE_ADDR", "archive-service:50052")
 MTLS = os.environ.get("MTLS_ENABLED", "false").lower() == "true"
@@ -55,12 +62,20 @@ RETRY_LIMIT = int(os.environ.get("RETRY_LIMIT", "100"))
 SWEEP_INTERVAL = int(os.environ.get("SWEEP_INTERVAL_SECONDS", "86400"))
 SWEEP_GRACE_SECONDS = int(os.environ.get("SWEEP_GRACE_SECONDS", str(7 * 24 * 3600)))
 SWEEP_MAX_PREFIXES = int(os.environ.get("SWEEP_MAX_PREFIXES", "0"))
+# fix-quota-meter-drift D6: pending-reservation sweep cadence + staleness
+# threshold (0 keeps the service-side default of 1800 s).
+RESERVATION_SWEEP_INTERVAL = int(
+    os.environ.get("RESERVATION_SWEEP_INTERVAL_SECONDS", "300")
+)
+RESERVATION_STALE_SECONDS = int(os.environ.get("RESERVATION_STALE_SECONDS", "1800"))
 
 # RPC deadlines: the retry pass touches up to RETRY_LIMIT rows plus one
-# search call each; the sweep may list and delete many R2 objects. Both get
-# generous, bounded budgets — a hung archive service must not wedge the loop.
+# search call each; the sweeps may list/delete many R2 objects or release
+# many ledger rows. All get generous, bounded budgets — a hung archive
+# service must not wedge the loop.
 RETRY_TIMEOUT = max(RETRY_INTERVAL - 30, 60)
 SWEEP_TIMEOUT = 3600
+RESERVATION_SWEEP_TIMEOUT = 600
 
 
 def _credentials():
@@ -118,16 +133,41 @@ def sweep_orphan_r2_objects(stub):
     return True
 
 
+def sweep_stale_reservations(stub):
+    try:
+        resp = stub.SweepStaleReservations(
+            archive_pb2.SweepStaleReservationsRequest(
+                stale_after_seconds=RESERVATION_STALE_SECONDS,
+            ),
+            timeout=RESERVATION_SWEEP_TIMEOUT,
+        )
+        log.info(
+            "SweepStaleReservations: released=%d bytes_released=%d errors=%d",
+            resp.released,
+            resp.bytes_released,
+            len(resp.errors),
+        )
+        for err in resp.errors:
+            log.warning("SweepStaleReservations error detail: %s", err)
+    except grpc.RpcError as exc:
+        log.error("SweepStaleReservations failed: %s: %s", exc.code(), exc.details())
+        return False
+    return True
+
+
 def main():
     log.info(
         "archive-maintenance starting: addr=%s mtls=%s retry_interval=%ss "
-        "retry_limit=%d sweep_interval=%ss sweep_grace=%ss",
+        "retry_limit=%d sweep_interval=%ss sweep_grace=%ss "
+        "reservation_sweep_interval=%ss reservation_stale=%ss",
         ADDR, MTLS, RETRY_INTERVAL, RETRY_LIMIT, SWEEP_INTERVAL, SWEEP_GRACE_SECONDS,
+        RESERVATION_SWEEP_INTERVAL, RESERVATION_STALE_SECONDS,
     )
     channel = _connect()
     stub = archive_pb2_grpc.ArchiveServiceStub(channel)
     next_retry = time.monotonic() + RETRY_INTERVAL
     next_sweep = time.monotonic() + SWEEP_INTERVAL
+    next_reservation_sweep = time.monotonic() + RESERVATION_SWEEP_INTERVAL
 
     while True:
         now = time.monotonic()
@@ -144,7 +184,15 @@ def main():
                 channel = _connect()
                 stub = archive_pb2_grpc.ArchiveServiceStub(channel)
             next_sweep = time.monotonic() + SWEEP_INTERVAL
-        time.sleep(min(max(next_retry, next_sweep) - time.monotonic(), 30))
+        if now >= next_reservation_sweep:
+            if not sweep_stale_reservations(stub):
+                channel.close()
+                channel = _connect()
+                stub = archive_pb2_grpc.ArchiveServiceStub(channel)
+            next_reservation_sweep = time.monotonic() + RESERVATION_SWEEP_INTERVAL
+        time.sleep(
+            min(max(next_retry, next_sweep, next_reservation_sweep) - time.monotonic(), 30)
+        )
 
 
 if __name__ == "__main__":

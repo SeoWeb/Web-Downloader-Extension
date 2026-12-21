@@ -17,7 +17,8 @@
 # create-mail-db.sh for the standalone one-time scripts):
 #
 #   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
-#                         archive_db.pages, archive_db.user_quotas
+#                         archive_db.pages, archive_db.user_quotas,
+#                         archive_db.quota_reservations
 #                         + SELECT,INSERT,UPDATE on auth_db.migration_tokens
 #                         and auth_db.pro_grant_tokens (one-time migration/
 #                         gift links — REVOKE-first convergence must re-grant
@@ -147,7 +148,7 @@ for svc in "${USERS[@]}"; do
   fi
 done
 log "  grants   : ALL PRIVILEGES on the user's OWN schema only; no global grants"
-log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas} + mail inbox grants (§18/§19)"
+log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas,quota_reservations} + mail inbox grants (§18/§19)"
 log "  recreate : the 5 service containers + admin-service (--no-deps) + gateway restart"
 log "  verify   : gateway GET /api/v1/health + no unhealthy containers"
 
@@ -207,14 +208,17 @@ fi
 # SELECT,INSERT,UPDATE on mail_db.* for read/ingest/mark-read + the ONE
 # table-level extra, DELETE on email_templates for hard-deleting template
 # definitions) — without them a rotation strips those grants and the admin
-# mail/link issuance 500s until the provisioning script is re-run.
+# mail/link issuance 500s until the provisioning script is re-run. The
+# archive_db.quota_reservations SELECT (fix-quota-meter-drift D3) is part of
+# the same converged set: without it the admin pending-reservation columns
+# 500 until create-admin-db-user.sh is re-run.
 ADMIN_USER="pagepocket_admin"
 if [ -z "$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)" ]; then
   set_env_var "$PP_ENV" DB_PASSWORD_ADMIN "$(openssl rand -hex 24)"
   log "generated DB_PASSWORD_ADMIN -> $PP_ENV"
 fi
 ADMIN_PW="$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)"
-log "provisioning ${ADMIN_USER} (SELECT-only + link/mail writes) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, auth_db.{migration_tokens,pro_grant_tokens}, mail_db ..."
+log "provisioning ${ADMIN_USER} (SELECT-only + link/mail writes) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, archive_db.quota_reservations, auth_db.{migration_tokens,pro_grant_tokens}, mail_db ..."
 if ! sql_exec "CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
@@ -226,6 +230,7 @@ GRANT SELECT,INSERT,UPDATE ON \`auth_db\`.\`migration_tokens\` TO '${ADMIN_USER}
 GRANT SELECT,INSERT,UPDATE ON \`auth_db\`.\`pro_grant_tokens\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT,INSERT,UPDATE ON \`mail_db\`.* TO '${ADMIN_USER}'@'%';
 GRANT DELETE ON \`mail_db\`.\`email_templates\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT ON \`archive_db\`.\`quota_reservations\` TO '${ADMIN_USER}'@'%';
 FLUSH PRIVILEGES;"; then
   log "ERROR: grant pass FAILED for ${ADMIN_USER} — see mysql output above"
   log "  rollback: cp ${PP_ENV}.bak-${TS} $PP_ENV; fix the mysql error; re-run."

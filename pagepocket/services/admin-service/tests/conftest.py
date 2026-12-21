@@ -69,9 +69,11 @@ from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 
 # Mirror of the prod schema admin-service reads (and, for migration_tokens
-# and mail_db.emails/mail_db.email_templates, writes): auth_db.users,
-# auth_db.migration_tokens, archive_db.pages, archive_db.user_quotas,
-# mail_db.emails, mail_db.email_templates. Column order mirrors the
+# and mail_db.emails/mail_db.email_templates, writes) plus the in-flight
+# ingest ledger it reads for pending-reservation visibility (fix-quota-meter-
+# drift D3): auth_db.users, auth_db.migration_tokens, archive_db.pages,
+# archive_db.user_quotas, archive_db.quota_reservations, mail_db.emails,
+# mail_db.email_templates. Column order mirrors the
 # respective ORM models in auth-/archive-service (migration_tokens =
 # auth-service MigrationToken; emails = the admin-mail-inbox table
 # contract provisioned by scripts/prod).
@@ -133,6 +135,20 @@ _DDL = (
         pages_this_month INTEGER NOT NULL DEFAULT 0,
         total_bytes INTEGER NOT NULL DEFAULT 0,
         quota_reset_at DATETIME NOT NULL
+    )
+    """,
+    # fix-quota-meter-drift D3: archive_db.quota_reservations — the in-flight
+    # ingest ledger admin-service reads for pending-reservation visibility.
+    """
+    CREATE TABLE archive_db.quota_reservations (
+        id VARCHAR(36) PRIMARY KEY,
+        user_id VARCHAR(36) NOT NULL,
+        extension_job_id VARCHAR(36),
+        bytes INTEGER NOT NULL,
+        pages INTEGER NOT NULL DEFAULT 1,
+        quota_window_reset_at DATETIME NOT NULL,
+        instance_id VARCHAR(36) NOT NULL,
+        created_at DATETIME NOT NULL
     )
     """,
     # mail_db.emails (admin-mail-inbox) — column-for-column mirror of the

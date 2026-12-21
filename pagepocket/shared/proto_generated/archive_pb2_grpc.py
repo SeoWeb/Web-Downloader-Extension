@@ -75,6 +75,11 @@ class ArchiveServiceStub:
                 request_serializer=archive__pb2.SweepOrphanR2ObjectsRequest.SerializeToString,
                 response_deserializer=archive__pb2.SweepOrphanR2ObjectsResponse.FromString,
                 _registered_method=True)
+        self.SweepStaleReservations = channel.unary_unary(
+                '/archive.ArchiveService/SweepStaleReservations',
+                request_serializer=archive__pb2.SweepStaleReservationsRequest.SerializeToString,
+                response_deserializer=archive__pb2.SweepStaleReservationsResponse.FromString,
+                _registered_method=True)
         self.ExportPage = channel.unary_stream(
                 '/archive.ArchiveService/ExportPage',
                 request_serializer=archive__pb2.ExportPageRequest.SerializeToString,
@@ -141,6 +146,17 @@ class ArchiveServiceServicer:
 
     def SweepOrphanR2Objects(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SweepStaleReservations(self, request, context):
+        """Additive (fix-quota-meter-drift 1.1/D6): releases pending quota
+        reservations whose ledger row is older than stale_after_seconds — the
+        crash-safe counterpart of reserve/confirm for ingests killed between
+        reserve and confirm. Internal maintenance RPC like the two above: not
+        proxied by the gateway, scheduled by the archive-maintenance sidecar.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -219,6 +235,11 @@ def add_ArchiveServiceServicer_to_server(servicer, server):
                     servicer.SweepOrphanR2Objects,
                     request_deserializer=archive__pb2.SweepOrphanR2ObjectsRequest.FromString,
                     response_serializer=archive__pb2.SweepOrphanR2ObjectsResponse.SerializeToString,
+            ),
+            'SweepStaleReservations': grpc.unary_unary_rpc_method_handler(
+                    servicer.SweepStaleReservations,
+                    request_deserializer=archive__pb2.SweepStaleReservationsRequest.FromString,
+                    response_serializer=archive__pb2.SweepStaleReservationsResponse.SerializeToString,
             ),
             'ExportPage': grpc.unary_stream_rpc_method_handler(
                     servicer.ExportPage,
@@ -452,6 +473,33 @@ class ArchiveService:
             '/archive.ArchiveService/SweepOrphanR2Objects',
             archive__pb2.SweepOrphanR2ObjectsRequest.SerializeToString,
             archive__pb2.SweepOrphanR2ObjectsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SweepStaleReservations(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/archive.ArchiveService/SweepStaleReservations',
+            archive__pb2.SweepStaleReservationsRequest.SerializeToString,
+            archive__pb2.SweepStaleReservationsResponse.FromString,
             options,
             channel_credentials,
             insecure,

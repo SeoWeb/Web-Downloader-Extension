@@ -4,11 +4,14 @@
 #
 # Creates the admin page's DB user inside the pagepocket MySQL container:
 #
-#   pagepocket_admin  ->  SELECT ONLY on exactly four tables:
+#   pagepocket_admin  ->  SELECT ONLY on exactly five tables:
 #       auth_db.users
 #       auth_db.refresh_tokens
 #       archive_db.pages
 #       archive_db.user_quotas
+#       archive_db.quota_reservations  (the in-flight ingest ledger
+#                                   admin-service reads for pending-reservation
+#                                   visibility, fix-quota-meter-drift D3)
 #     + SELECT,INSERT,UPDATE on TWO write-scoped tables:
 #       auth_db.migration_tokens   (one-time Google migration links,
 #                                   google-only-auth)
@@ -40,7 +43,7 @@
 #      (credentials via a short-lived 0600 defaults file — never in argv,
 #      never in the host process list)
 #   3. evidence: SHOW GRANTS + a live least-privilege probe AS the new user
-#      (SELECT succeeds on all five tables; INSERT+UPDATE succeed on
+#      (SELECT succeeds on all seven tables; INSERT+UPDATE succeed on
 #      auth_db.migration_tokens inside a ROLLED-BACK transaction — the probe
 #      leaves NO rows; an UPDATE on auth_db.users is DENIED)
 #   4. print a summary WITHOUT secrets
@@ -70,7 +73,9 @@ TS="$(date +%Y%m%d_%H%M%S)"
 ADMIN_USER="pagepocket_admin"
 ADMIN_KEY="DB_PASSWORD_ADMIN"
 # table -> privilege list, "schema.table:PRIVS" per entry (kept in one place;
-# §18/§18a documents it too). SELECT-only on the four read tables;
+# §18/§18a documents it too). SELECT-only on the five read tables (the
+# archive_db.quota_reservations ledger is the fix-quota-meter-drift D3
+# addition admin-service reads for pending-reservation visibility);
 # SELECT,INSERT,UPDATE on the TWO write-scoped tables (migration links +
 # pro gift links).
 GRANT_TABLES=(
@@ -78,6 +83,7 @@ GRANT_TABLES=(
   "auth_db.refresh_tokens:SELECT"
   "archive_db.pages:SELECT"
   "archive_db.user_quotas:SELECT"
+  "archive_db.quota_reservations:SELECT"
   "auth_db.migration_tokens:SELECT,INSERT,UPDATE"
   "auth_db.pro_grant_tokens:SELECT,INSERT,UPDATE"
 )
@@ -217,7 +223,7 @@ log "grants for ${ADMIN_USER}:"
 printf '%s\n' "$grants" | sed 's/^/    /'
 
 # --- 3. least-privilege probe AS the new user ----------------------------------
-log "probing AS ${ADMIN_USER} (SELECT must succeed on all six tables,"
+log "probing AS ${ADMIN_USER} (SELECT must succeed on all seven tables,"
 log "  INSERT+UPDATE must succeed on migration_tokens + pro_grant_tokens,"
 log "  UPDATE on users denied) ..."
 fail=0

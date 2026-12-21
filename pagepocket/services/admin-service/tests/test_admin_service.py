@@ -195,6 +195,9 @@ class TestUsersOverview(unittest.TestCase):
             "last_download_at",
             "total_downloads", "total_bytes", "total_mb", "stored_bytes",
             "stored_mb",
+            # Pending reservation ledger (fix-quota-meter-drift 4.5) —
+            # additive fields only; older dashboards ignore unknown keys.
+            "pending_reservations", "pending_reservation_bytes",
         }
         for user in self.body["users"]:
             self.assertEqual(set(user.keys()), user_keys)
@@ -505,6 +508,90 @@ class TestMigrationLink(unittest.TestCase):
             )
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.json()["url"].startswith("https://admin.pagepocket.app/migrate?token="))
+
+
+class TestPendingReservations(unittest.TestCase):
+    """Pending quota reservations per user (fix-quota-meter-drift task 4.5):
+    COUNT + SUM(bytes) from archive_db.quota_reservations exposed additively
+    on the users overview and the detail stats, so "meter > stored" can be
+    read as in-flight vs leaked. The aggregates MUST NOT fan out the pages
+    join (a second one-to-many LEFT JOIN would inflate downloads/stored)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = make_admin_engine()
+        _seed(cls.engine)
+        # Alice has two in-flight reservations (an upload running now);
+        # Bob has none. One reservation carries pages=2 for the SUM test.
+        for res in (
+            {
+                "id": "res-1",
+                "user_id": _USER_A["id"],
+                "extension_job_id": "job-res-1",
+                "bytes": 300000,
+                "pages": 1,
+                "quota_window_reset_at": "2027-01-01T00:00:00",
+                "instance_id": "instance-a",
+                "created_at": "2026-12-20T10:00:00",
+            },
+            {
+                "id": "res-2",
+                "user_id": _USER_A["id"],
+                "extension_job_id": None,
+                "bytes": 200000,
+                "pages": 2,
+                "quota_window_reset_at": "2027-01-01T00:00:00",
+                "instance_id": "instance-a",
+                "created_at": "2026-12-20T11:00:00",
+            },
+        ):
+            cols = ", ".join(res)
+            binds = ", ".join(f":{k}" for k in res)
+            sql(
+                cls.engine,
+                f"INSERT INTO archive_db.quota_reservations ({cols}) VALUES ({binds})",
+                res,
+            )
+        cls.client = TestClient(_main_mod.create_app(engine=cls.engine, expected_token=_TOKEN))
+
+    def test_overview_counts_pending_reservations_and_bytes(self):
+        users = self.client.get(
+            "/api/admin/users", headers={"X-Admin-Token": _TOKEN}
+        ).json()["users"]
+        alice = next(u for u in users if u["id"] == _USER_A["id"])
+        bob = next(u for u in users if u["id"] == _USER_B["id"])
+        self.assertEqual(alice["pending_reservations"], 2)
+        self.assertEqual(alice["pending_reservation_bytes"], 500000)
+        self.assertEqual(bob["pending_reservations"], 0)
+        self.assertEqual(bob["pending_reservation_bytes"], 0)
+
+    def test_detail_stats_count_pending_reservations_and_bytes(self):
+        stats = self.client.get(
+            f"/api/admin/users/{_USER_A['id']}", headers={"X-Admin-Token": _TOKEN}
+        ).json()["stats"]
+        self.assertEqual(stats["pending_reservations"], 2)
+        self.assertEqual(stats["pending_reservation_bytes"], 500000)
+
+    def test_user_without_reservations_gets_zeros(self):
+        stats = self.client.get(
+            f"/api/admin/users/{_USER_B['id']}", headers={"X-Admin-Token": _TOKEN}
+        ).json()["stats"]
+        self.assertEqual(stats["pending_reservations"], 0)
+        self.assertEqual(stats["pending_reservation_bytes"], 0)
+
+    def test_reservation_rows_do_not_fan_out_page_aggregates(self):
+        """Scalar subqueries, not a second LEFT JOIN: 2 reservations × 3 pages
+        would multiply total_downloads/stored_bytes by 3."""
+        alice = self.client.get(
+            "/api/admin/users", headers={"X-Admin-Token": _TOKEN}
+        ).json()["users"][0]
+        self.assertEqual(alice["total_downloads"], 3)
+        self.assertEqual(alice["stored_bytes"], 7291456)
+        stats = self.client.get(
+            f"/api/admin/users/{_USER_A['id']}", headers={"X-Admin-Token": _TOKEN}
+        ).json()["stats"]
+        self.assertEqual(stats["total_downloads"], 3)
+        self.assertEqual(stats["stored_bytes"], 7291456)
 
 
 class TestUserPages(unittest.TestCase):

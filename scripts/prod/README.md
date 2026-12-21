@@ -758,6 +758,128 @@ identity on the host; archive-service verifies CA signatures, not CNs). A
 dedicated maintenance cert can replace it at the next coordinated cert
 rotation.
 
+## 8b. Quota drift repair (fix-quota-meter-drift)
+
+One-off repair of the quota meter drift that the ledger change (D3) stopped
+from growing: `scripts/prod/repair-quota-drift.py` recomputes every user's
+`total_bytes` / `pages_this_month` from `pages` + `quota_reservations` and
+repairs the counters. **Applying anything to production requires explicit
+user approval — run the dry run, show the report to the user, apply only on
+approval.** Dry run is the default and writes nothing.
+
+### Preconditions (all required — the script also self-checks 1 and refuses otherwise)
+
+1. Sections 1–3 of the change deployed: archive-service with the reservation
+   ledger + refund envelope, `alembic upgrade head` at `004` so
+   `archive_db.quota_reservations` EXISTS. Without the ledger the script
+   exits non-zero (in-flight reservations would be invisible and leaks
+   would resume immediately, re-dirtying the counters).
+2. A fresh backup of `archive_db` (the script's `--apply` refuses a backup
+   older than 1 hour):
+
+   ```bash
+   cd /var/www/Web-Downloader-Extension
+   BACKUP_DIR=/home/siim/backups/mysql \
+     scripts/prod/backup-mysql.sh --tag pre-repair --db archive_db
+   # → note the printed dump path: $BACKUP_DIR/pre-deploy/archive_db_pre-repair_<ts>.sql.gz
+   ```
+
+### Dry run (default — report only, no writes)
+
+```bash
+cd /var/www/Web-Downloader-Extension/pagepocket
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T \
+  archive-service python - < ../scripts/prod/repair-quota-drift.py
+```
+
+(`python - < script` pipes the script into the container's python — its
+WORKDIR `/app` is where the service modules live. `--db-url` can override
+the container's `DB_URL`, e.g. a `sqlite:///` file in tests.)
+
+Prints every user whose counters differ from the expected values —
+`expected_bytes = SUM(pages.size_bytes) + SUM(quota_reservations.bytes)`,
+`expected_pages = pages archived in the current window
+(`quota_reset_at` − 30 days) + pending reservations in that window` — with
+meter vs expected and the delta for BOTH counters, plus drift totals.
+Documented in the report itself: pages DELETED earlier in the current window
+are not counted (the recount errs in the user's favour), and pending
+`quota_reservations` rows (in-flight ingests) are part of the expected
+values, not drift.
+
+### Apply (guarded; explicit user approval required)
+
+```bash
+cd /var/www/Web-Downloader-Extension/pagepocket
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T \
+  archive-service python - --apply \
+  --backup-file /home/siim/backups/mysql/pre-deploy/archive_db_pre-repair_<ts>.sql.gz \
+  --snapshot /tmp/user_quotas_snapshot_$(date +%Y%m%d_%H%M%S).json \
+  < ../scripts/prod/repair-quota-drift.py
+```
+
+- `--backup-file` must exist and be < 1 h old, else the script exits
+  non-zero WITHOUT writing. Operator override: `--skip-backup-check` needs
+  the SECOND flag `--yes` as explicit confirmation (no interactive prompt —
+  the documented invocation pipes this very script into python's stdin, so
+  there is no TTY to prompt on). Discouraged.
+- BEFORE the first UPDATE the script writes a JSON snapshot of EVERY
+  `user_quotas` row it is about to change (all columns) to `--snapshot`
+  (stdout when the flag is omitted — the human summary then goes to stderr;
+  prefer `--snapshot`).
+- Per user, in its OWN transaction: `user_quotas … FOR UPDATE` → recompute
+  the expected values under the lock → set both counters. Only LOWERS
+  counters by default; under-counted rows are reported and left unchanged
+  unless `--allow-increase` is given.
+- Idempotent: a second `--apply` with no ingest activity in between reports
+  zero drifting users and writes nothing.
+
+### Verify
+
+1. Re-run the dry run — expect `0 with drift` in the summary (only
+   under-counted rows can remain without `--allow-increase`).
+2. Spot-check one repaired user (meter − expected must equal the SUM of that
+   user's pending reservation bytes — the in-flight part):
+
+   ```sql
+   -- docker compose -f docker-compose.yml -f docker-compose.prod.yml exec mysql mysql archive_db
+   SELECT q.user_id, q.total_bytes AS meter,
+          (SELECT COALESCE(SUM(p.size_bytes),0) FROM pages p WHERE p.user_id = q.user_id) AS stored,
+          (SELECT COALESCE(SUM(r.bytes),0) FROM quota_reservations r WHERE r.user_id = q.user_id) AS pending
+   FROM user_quotas q;
+   ```
+
+3. The admin dashboard's drift warning (§18) now shows pending reservation
+   count/bytes next to it, so "meter > stored" reads as in-flight vs leaked.
+
+### Rollback
+
+- **Counters only** (usual case): restore the pre-change rows from the JSON
+  snapshot — every record carries `user_id`, `pages_this_month`,
+  `total_bytes`, `quota_reset_at`:
+
+  ```sql
+  UPDATE user_quotas SET pages_this_month = <snapshot>, total_bytes = <snapshot>,
+         quota_reset_at = '<snapshot>' WHERE user_id = '<snapshot>';
+  ```
+
+  (one statement per snapshot row; rows NOT in the snapshot were not
+  touched.)
+
+- **Whole database**: restore `archive_db` from the `pre-repair` mysqldump
+  (§3 step 10's restore-drill pattern — the dump carries no CREATE DATABASE,
+  restore into an explicitly created scratch DB first and compare before
+  pointing anything at it).
+
+### Admin dashboard note (task 4.5)
+
+`admin-service` now also SELECTs `archive_db.quota_reservations` (pending
+reservation count/bytes per user). The least-privilege `pagepocket_admin`
+user is granted EXACTLY the tables the service reads — add
+`archive_db.quota_reservations` to `GRANT_TABLES` in
+`scripts/prod/create-admin-db-user.sh` (and the matching list in
+`scripts/prod/rotate-db-users.sh`, §12/§18) and re-run it as part of this
+deploy, otherwise the admin users/detail endpoints fail at the database.
+
 ## Memory limits & host swap (7A.5/7A.7, D11)
 
 Every prod container now carries `deploy.resources.limits.memory`: server
@@ -1179,10 +1301,11 @@ the repo and on the host together.
 | `rotate-db-users.sh`                   | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only) + the read-only admin user `pagepocket_admin` (SELECT on four tables, §18), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `roll-redis-password.sh`               | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `setup-admin-page.sh`                  | provision the admin dashboard vhost inputs (§18): generate-if-missing `ADMIN_API_TOKEN` + `DB_PASSWORD_ADMIN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated), stage the nginx token conf as a 0600 file, print the exact sudo bundle (rsync UI → `/var/www/admin.pagepocket.app/`, token conf install, INTERACTIVE htpasswd, port-80 edit, §15b cert expand, 443 site, reload, Cloudflare DNS). Runs as siim, never calls sudo (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `create-admin-db-user.sh`              | one-time admin DB user (§18/§18a): `pagepocket_admin`@`%` with SELECT ONLY on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas` plus SELECT,INSERT,UPDATE on `auth_db.migration_tokens` (REVOKE-first convergence), evidence via SHOW GRANTS + a live probe (SELECT-ok ×5, migration_tokens INSERT/UPDATE-ok rolled back, users UPDATE-denied); no container restarts (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `create-admin-db-user.sh`              | one-time admin DB user (§18/§18a): `pagepocket_admin`@`%` with SELECT ONLY on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas`, `archive_db.quota_reservations` plus SELECT,INSERT,UPDATE on `auth_db.migration_tokens` (REVOKE-first convergence), evidence via SHOW GRANTS + a live probe (SELECT-ok ×6, migration_tokens INSERT/UPDATE-ok rolled back, users UPDATE-denied); no container restarts (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `setup-mail-inbox.sh`                  | provision the admin mail inbox env keys (§19): generate-if-missing `MAIL_INGEST_TOKEN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated; values never printed, only masked lengths), WARN loudly if the owner-provided `SMTP_PASSWORD` is missing (never generated; outbound is backend → Cloudflare Email Service SMTP — no relay keys), print the post-steps checklist (create-mail-db.sh → Cloudflare worker deploy per `cloudflare/email-worker/README.md` → operator-ensure `SMTP_*`/`MAIL_FROM` + admin-service restart → sudo vhost edit for the ingest location → probes). Runs as siim, never calls sudo (dry-run by default)
 | `create-mail-db.sh`                    | one-time mail inbox schema (§19): `mail_db` (utf8mb4, init.sql-style) + `mail_db.emails` (§19 schema, `provider_message_id` UNIQUE dedupe key, template-send columns `user_id`/`template_id`/`template_name` with `idx_user`/`idx_template`) + `mail_db.email_templates` (reusable outbound templates; the "Google login switch" seed is INSERT IGNORE with a fixed id — re-runs never overwrite owner edits) + `pagepocket_admin` grant convergence — SELECT,INSERT,UPDATE on `mail_db.*` plus DELETE on `email_templates` ONLY (template definitions are hard-deleted; sent rows keep their denormalized `template_name` — `emails` history is never deletable) plus the re-granted §18/§18a tables (REVOKE ALL first; no DDL), evidence via SHOW GRANTS + rolled-back INSERT/UPDATE/SELECT probe (zero residue) + rolled-back templates INSERT+DELETE probe + DELETE-denied probe; no container restarts (dry-run by default)
 | `archive-maintenance/loop.py`          | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `repair-quota-drift.py`                | one-off quota meter drift repair (fix-quota-meter-drift D10, §8b): dry-run by default (report per drifting user, no writes), refuses without the `quota_reservations` ledger; `--apply` needs a fresh `--backup-file` (< 1 h) + writes a JSON snapshot of every changed `user_quotas` row first, then lowers counters per user under `FOR UPDATE` (raise only with `--allow-increase`; `--skip-backup-check` needs `--yes`); runs INSIDE the archive-service container via `python - < script`. **Production apply requires explicit user approval**                                                                                                                                                                                                                                                                                                                                    |
 
 ## 13. close-cloud-lifecycle-gaps deploy record (2026-10-16)
 
@@ -2026,7 +2149,7 @@ backend, both behind nginx basic auth, reachable only through Cloudflare
 | API       | `location /api/` → `http://127.0.0.1:8091` (admin-service, loopback only, JSON under `/api/admin/*` + `/healthz`)                                                                                                                                                                             |
 | Auth 1    | HTTP basic auth on the WHOLE vhost — `/etc/nginx/.htpasswd-admin` (`0640 root:www-data`), password chosen INTERACTIVELY by the user, never in scripts/repo                                                                                                                                    |
 | Auth 2    | nginx injects `X-Admin-Token: <ADMIN_API_TOKEN>` toward :8091 only (include `/etc/nginx/admin-api-token.conf`, `0600 root:root`); the token never reaches a browser                                                                                                                           |
-| DB        | `pagepocket_admin`@`%` — **SELECT-only** on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas`, plus SELECT+INSERT+UPDATE on **`auth_db.migration_tokens`** — the ONE write-scoped table (one-time Google migration links, §18a; no DELETE/DDL anywhere) |
+| DB        | `pagepocket_admin`@`%` — **SELECT-only** on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas`, `archive_db.quota_reservations`, plus SELECT+INSERT+UPDATE on **`auth_db.migration_tokens`** — the ONE write-scoped table (one-time Google migration links, §18a; no DELETE/DDL anywhere) |
 
 Repo artifacts (reference/provisioning only — the host rollout is an operator
 act; nginx site configs are edited ON THE HOST, repo copies are reference):

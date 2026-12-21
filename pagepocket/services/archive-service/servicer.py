@@ -12,7 +12,7 @@ import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import grpc
 from sqlalchemy import func, select
@@ -41,9 +41,15 @@ from cache_config import (
 from content_types import IMAGE_EXTENSIONS, content_type_for_path
 from db import db_session, get_engine
 from grpc_pool import get_stub
-from models import PLAN_LIMITS, Page, UserQuota
+from ingest_budget import INGEST_BUDGET, WAIT_LOG_THRESHOLD_SECONDS, AdmissionTimeout
+from models import PLAN_LIMITS, TITLE_MAX_CHARS, Page, QuotaReservation, UserQuota
 from page_processor import sanitise_and_rewrite
-from quota import confirm_quota, refund_quota, reserve_quota
+from quota import (
+    RESERVATION_EXPIRED,
+    confirm_quota,
+    release_reservation,
+    reserve_quota,
+)
 from r2_client import R2Client
 from text_utils import truncate_utf8
 
@@ -65,9 +71,33 @@ _SEARCH_BODY_LIMIT_BYTES = 16 * 1024 * 1024 - 4096
 # 1-36 characters of UUID/address-safe charset, matching the String(36) column.
 _EXTENSION_JOB_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,36}$")
 
+# url guard (fix-quota-meter-drift D2): the url column is TEXT — at most
+# 65,535 bytes. A longer URL is rejected before the reserve, never truncated
+# (the URL is identity data), so a column-overflow DataError can never happen
+# mid-ingest and leak the reservation.
+_URL_MAX_BYTES = 65_535
+
+# R2 upload parallelism (fix-quota-meter-drift D8): eight uploader threads
+# each pinned a payload copy in RAM during a large ingest; four is plenty for
+# upload throughput and halves that footprint. Env-configurable so prod can
+# tune it without a code change (same pattern as main.py's SHUTDOWN_GRACE_SECONDS).
+_R2_UPLOAD_CONCURRENCY = int(os.environ.get("R2_UPLOAD_CONCURRENCY", "4"))
+
 # Orphan sweep defaults (5.9).
 _ORPHAN_GRACE_PERIOD_SECONDS = 7 * 24 * 3600
 _ORPHAN_SCAN_BATCH = 500
+
+# Stale-reservation sweeper defaults (fix-quota-meter-drift D6): 1800 s is
+# three times the 600 s ingest deadline, so a slow-but-live ingest is only
+# swept after its client deadline has long passed — and a live ingest whose
+# row was swept anyway hits the rowcount == 0 abort (never corrupt counters).
+_SWEEP_STALE_DEFAULT_SECONDS = 1800
+_SWEEP_STALE_DEFAULT_LIMIT = 200
+
+# Ledger reclaim pass bound (fix-quota-meter-drift D6): boot reclaim, the
+# shutdown release and the sweeper each release at most this many rows per
+# pass; leftovers wait for the next pass (the sweeper re-runs every 300 s).
+_RECLAIM_DEFAULT_LIMIT = 200
 
 # Page ZIP export (add-page-export-zip, D3): the ZIP is assembled into a
 # SpooledTemporaryFile that spills to disk past the RAM threshold, then
@@ -290,6 +320,44 @@ def _text_document_extract(data: bytes) -> tuple[str, str]:
     return body_text[:500], body_text
 
 
+def _fit_title(title: str) -> str:
+    """Fit a request-derived title to the pages.title column (D2).
+
+    Strips surrounding whitespace and truncates to TITLE_MAX_CHARS characters
+    (String(500) counts characters on utf8mb4, not bytes), appending an
+    ellipsis only when something was cut. The single fitted value is stored in
+    the pages row, in meta.json, and sent to SearchService.IndexPage so all
+    three agree.
+    """
+    fitted = (title or "").strip()
+    if len(fitted) > TITLE_MAX_CHARS:
+        return fitted[: TITLE_MAX_CHARS - 1] + "…"
+    return fitted
+
+
+def _admission_wait_for(context, default_wait: float) -> float:
+    """Ingest-admission wait cap for one RPC (fix-quota-meter-drift D8).
+
+    The configured ``INGEST_ADMISSION_WAIT_SECONDS`` capped by the RPC's
+    remaining deadline (``context.time_remaining()``), whichever is SMALLER —
+    an admission wait must never outlive the client's own deadline. A context
+    without a usable ``time_remaining()`` (unit-test fakes, no deadline) gets
+    the configured default.
+    """
+    wait = default_wait
+    time_remaining = getattr(context, "time_remaining", None)
+    if callable(time_remaining):
+        try:
+            remaining = time_remaining()
+        except Exception:  # a broken context must not fail the ingest
+            remaining = None
+        if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+            # 0 or a negative remaining deadline means the RPC is already
+            # past its deadline — wait 0, so a busy budget fails fast.
+            wait = min(wait, max(0.0, float(remaining)))
+    return wait
+
+
 def _content_formats_from_meta(meta: dict | None, r2_key: str) -> list[str]:
     """Stored formats for one page (text-native-downloads D1/D4).
 
@@ -341,6 +409,15 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
     def __init__(self):
         self.engine = get_engine()
         self.r2 = R2Client()
+        # fix-quota-meter-drift D6/D9: identity of THIS process, stamped on
+        # every reservation row it creates. Boot reclaim releases rows whose
+        # instance_id differs (left by a crashed/replaced process); the
+        # shutdown release targets rows carrying this instance's id.
+        self.instance_id = str(uuid.uuid4())
+        # fix-quota-meter-drift D8: the process-wide ingest memory budget
+        # (a byte semaphore shared by every handler thread). Tests replace
+        # it per-instance by assigning this attribute.
+        self.ingest_budget = INGEST_BUDGET
 
     def _index_page_with_retry(self, stub, *, page_id, user_id, url, title, body_text):
         """Deliver one page to the search service with bounded retries.
@@ -399,19 +476,107 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
                 "(eligible for orphan sweep): %s", prefix, exc,
             )
 
-    def _release_reservation(self, user_id: str, request_size: int) -> None:
-        """Best-effort release of a quota reservation (2.14). Never raises."""
+    def _release_reservation(
+        self, user_id: str, request_size: int, reservation_id: str = "",
+    ) -> None:
+        """Best-effort release of a quota reservation (2.14). Never raises.
+
+        fix-quota-meter-drift D3: the release runs through the reservation
+        ledger (quota.release_reservation) — the counters are decremented by
+        the amounts stored in the ledger row, only when its DELETE removed a
+        row, so this can never double-decrement and is a no-op for an
+        already-confirmed reservation.
+
+        A failed release must stay visible (fix-quota-meter-drift D11): it is
+        logged at ERROR with the literal ``quota_refund_failed`` marker, the
+        reservation id (= the ingest's page id), the 8-char user-id prefix,
+        and the byte amount. The exception is still swallowed — the ingest
+        continues its abort path — and because the ledger row survives a
+        failed release, the sweeper/boot reclaim retries it: a refund failure
+        is now self-healing rather than permanent. ``user_id`` and
+        ``request_size`` are for that failure log only.
+        """
         try:
             with db_session(self.engine) as session:
-                refund_quota(session, user_id, request_size)
+                release_reservation(session, reservation_id)
         except Exception as exc:
             logger.error(
-                "Failed to release quota reservation for user %s (%d bytes): %s",
-                user_id, request_size, exc,
+                "quota_refund_failed: release of reservation %s "
+                "(user %s, %d bytes) failed: %s",
+                reservation_id, user_id[:8], request_size, exc,
             )
 
+    def reclaim_reservations(self, predicate, limit: int = _RECLAIM_DEFAULT_LIMIT) -> dict:
+        """Release pending reservations matching ``predicate`` (D6/D9).
+
+        One function serves boot reclaim (``QuotaReservation.instance_id !=
+        self.instance_id`` — rows left by a crashed/replaced process), the
+        shutdown release (``instance_id == self.instance_id`` — ingests cut
+        off by the drain) and the stale-reservation sweeper
+        (``created_at < cutoff``). ``predicate`` is a SQLAlchemy criterion
+        over QuotaReservation; rows are released oldest first, at most
+        ``limit`` per pass.
+
+        Each row is released in its OWN transaction via quota.
+        release_reservation (idempotent — amounts come from the ledger row)
+        and its R2 prefix ``{user_id}/{id}/`` is then deleted best-effort:
+        no pages row can exist for a pending reservation (confirm deletes
+        the ledger row in the page-insert transaction), so the cleanup can
+        never destroy a live page. One row's failure never stops the reclaim
+        (D11): the error is collected, the ledger row survives and a later
+        pass retries it.
+
+        Returns ``{"released", "bytes_released", "errors"}``.
+        """
+        with db_session(self.engine) as session:
+            rows = session.execute(
+                select(QuotaReservation)
+                .where(predicate)
+                .order_by(QuotaReservation.created_at.asc())
+                .limit(limit)
+            ).scalars().all()
+            # Read before the session closes (commit expires instances).
+            candidates = [(r.id, r.user_id, r.bytes, r.created_at) for r in rows]
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        released = 0
+        bytes_released = 0
+        errors: list[str] = []
+        for reservation_id, user_id, row_bytes, created_at in candidates:
+            try:
+                with db_session(self.engine) as session:
+                    released_bytes = release_reservation(session, reservation_id)
+            except Exception as exc:
+                errors.append(f"{reservation_id}: {exc}")
+                logger.error(
+                    "quota_refund_failed: release of reservation %s "
+                    "(user %s, %d bytes) failed: %s",
+                    reservation_id, user_id[:8], row_bytes, exc,
+                )
+                continue
+            if released_bytes is None:
+                continue  # raced a confirm/release — already handled (D3)
+            released += 1
+            bytes_released += released_bytes
+            logger.warning(
+                "quota_reservation_swept: reservation %s (user %s) released, "
+                "%d bytes, age %.0fs",
+                reservation_id, user_id[:8], released_bytes,
+                max(0.0, (now - created_at).total_seconds()),
+            )
+            # Best-effort R2 cleanup — a failure only leaves the prefix
+            # eligible for SweepOrphanR2Objects (logged, never fatal).
+            self._cleanup_failed_ingest(f"{user_id}/{reservation_id}/")
+
+        return {
+            "released": released,
+            "bytes_released": bytes_released,
+            "errors": errors,
+        }
+
     def _handle_ingest_race(
-        self, exc, *, user_id, extension_job_id, prefix, request_size
+        self, exc, *, user_id, extension_job_id, prefix, request_size,
+        reservation_id="",
     ):
         """Lost the (user_id, extension_job_id) unique-index race (2.1/D5).
 
@@ -435,7 +600,7 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
 
         # This attempt is dead either way: release its reservation and clean
         # up its uploaded prefix (both best-effort, sweep-eligible on failure).
-        self._release_reservation(user_id, request_size)
+        self._release_reservation(user_id, request_size, reservation_id=reservation_id)
         self._cleanup_failed_ingest(prefix)
 
         if winner_id is None:
@@ -463,6 +628,19 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
             )
             return archive_pb2.IngestPageResponse()
 
+        # Over-long URL guard (D2): the url column is TEXT — at most 65,535
+        # bytes. The URL is identity data, so it is rejected rather than
+        # truncated, BEFORE anything is reserved or uploaded: a pathological
+        # url is INVALID_ARGUMENT (same error style as the job-id guard),
+        # never a column-overflow DataError mid-ingest that leaks the
+        # reservation.
+        if len(request.url.encode("utf-8")) > _URL_MAX_BYTES:
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details(
+                f"url must be at most {_URL_MAX_BYTES} UTF-8 bytes"
+            )
+            return archive_pb2.IngestPageResponse()
+
         # Text-native downloads (D4): the request must carry at least one
         # content document (html_content or content_documents). Checked before
         # anything is reserved or uploaded, with the same INVALID_ARGUMENT
@@ -480,16 +658,11 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
 
         html_data = next((data for fmt, data in documents if fmt == "html"), None)
 
-        # Determine title (unchanged fallback chain: caller title → HTML
-        # <title> → url; text-only pages have no <title> to parse).
-        title = request.title
-        if not title and html_data is not None:
-            from bs4 import BeautifulSoup
-            soup = BeautifulSoup(html_data, "lxml")
-            t = soup.find("title")
-            title = t.string.strip() if t and t.string else request.url
-        elif not title:
-            title = request.url
+        # Title resolution moved into the refunding envelope below
+        # (fix-quota-meter-drift D8): the <title> fallback now comes from the
+        # SINGLE sanitise-and-rewrite parse instead of a separate
+        # BeautifulSoup pass over the (possibly very large) HTML document.
+        # The fallback chain is unchanged: caller title → HTML <title> → url.
 
         # Build asset map and calculate size. D9 (size/meter honesty): every
         # stored content document and every asset counts toward size_bytes —
@@ -503,116 +676,141 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
             asset_map[asset.filename] = f"assets/{asset.filename}"
             total_size += len(asset.data)
 
-        # Quota reserve in a SHORT transaction (2.14): replay check + check
-        # and increment of both counters, committed immediately — the FOR
-        # UPDATE lock is released before any R2 upload, so overlapping ingests
-        # never hit the 50 s lock-wait timeout (design note e).
-        with db_session(self.engine) as session:
-            # Idempotency check — scoped to THIS user (2.6): the same job id
-            # from a different user is a brand-new ingest, never a replay.
-            if extension_job_id:
-                existing = session.execute(
-                    select(Page).where(
-                        Page.extension_job_id == extension_job_id,
-                        Page.user_id == user_id,
-                    )
-                ).scalar_one_or_none()
-                if existing:
-                    return archive_pb2.IngestPageResponse(success=True, page_id=existing.id)
-
-            error = reserve_quota(session, user_id, plan, total_size)
-            if error:
-                context.set_code(grpc.StatusCode.RESOURCE_EXHAUSTED)
-                context.set_details(error)
-                return archive_pb2.IngestPageResponse()
-
-        # Sanitise and rewrite the HTML document ONLY (D4): text documents
-        # are stored verbatim — never sanitized, never asset-rewritten.
-        if html_data is not None:
-            rewritten_html, preview_text, body_text = sanitise_and_rewrite(
-                html_data, asset_map
-            )
-        else:
-            rewritten_html = None
-            # Search/preview text derives from the text document itself (D4).
-            preview_text, body_text = _text_document_extract(documents[0][1])
-
-        # content_formats in canonical order html → markdown → text (D1/D4):
-        # recorded in meta.json and echoed on the ingest response.
-        content_formats = [
-            fmt for fmt in _CONTENT_FORMATS
-            if any(doc_fmt == fmt for doc_fmt, _ in documents)
-        ]
-
-        # Upload to R2 (parallel for throughput) — lock-free: the quota row
-        # lock was released with the reserve transaction (2.14).
-        prefix = f"{user_id}/{page_id}"
+        # Byte-budget admission gate (fix-quota-meter-drift D8): acquire
+        # min(total_size, budget) BEFORE the quota reserve, so no reservation
+        # (and no ledger row) is held while waiting and the quota counters
+        # are untouched when admission fails. total_size comes from the
+        # payload field sums above — NEVER request.ByteSize(), which on a
+        # ~150 MB upb message does a serialization-like pass transiently
+        # allocating ~2x the payload (3.1 benchmark). A single ingest larger
+        # than the budget acquires the whole budget and runs alone.
         try:
-            upload_errors = []
+            admission = self.ingest_budget.acquire(
+                total_size,
+                wait_seconds=_admission_wait_for(
+                    context, self.ingest_budget.wait_seconds
+                ),
+            )
+        except AdmissionTimeout as exc:
+            logger.warning(
+                "ingest admission timed out: user %s requested %d bytes with "
+                "%d/%d budget bytes held; %.1fs wait cap exhausted — returning "
+                "retryable UNAVAILABLE (quota counters untouched)",
+                user_id[:8], total_size, self.ingest_budget.held_bytes,
+                self.ingest_budget.budget_bytes, exc.waited_seconds,
+            )
+            context.set_code(grpc.StatusCode.UNAVAILABLE)
+            context.set_details(
+                f"ingest memory budget busy after {exc.waited_seconds:.0f}s; retry"
+            )
+            return archive_pb2.IngestPageResponse()
+        if admission.waited_seconds > WAIT_LOG_THRESHOLD_SECONDS:
+            logger.warning(
+                "ingest admission waited %.1fs for the memory budget "
+                "(user %s, %d bytes granted of %d budget)",
+                admission.waited_seconds, user_id[:8],
+                admission.granted_bytes, self.ingest_budget.budget_bytes,
+            )
 
-            def _upload_asset(asset):
-                try:
-                    self.r2.upload(
-                        f"{prefix}/assets/{asset.filename}",
-                        asset.data,
-                        asset.content_type or "application/octet-stream",
+        prefix = f"{user_id}/{page_id}"
+        # Everything from here to the end of the handler — reserve, upload,
+        # confirm, indexing, every early return and abort — releases the
+        # admission grant when it ends (D8).
+        try:
+            # Quota reserve in a SHORT transaction (2.14): replay check + check
+            # and increment of both counters + the reservation ledger row
+            # (fix-quota-meter-drift D3 — same transaction, same FOR UPDATE
+            # lock), committed immediately — the lock is released before any R2
+            # upload, so overlapping ingests never hit the 50 s lock-wait timeout
+            # (design note e). The ledger row is keyed by this ingest's page_id
+            # and stamped with this process's instance id (D6/D9 reclaim keys).
+            with db_session(self.engine) as session:
+                # Idempotency check — scoped to THIS user (2.6): the same job id
+                # from a different user is a brand-new ingest, never a replay.
+                if extension_job_id:
+                    existing = session.execute(
+                        select(Page).where(
+                            Page.extension_job_id == extension_job_id,
+                            Page.user_id == user_id,
+                        )
+                    ).scalar_one_or_none()
+                    if existing:
+                        return archive_pb2.IngestPageResponse(success=True, page_id=existing.id)
+
+                error = reserve_quota(
+                    session,
+                    user_id,
+                    plan,
+                    total_size,
+                    reservation_id=page_id,
+                    job_id=extension_job_id or None,
+                    instance_id=self.instance_id,
+                )
+                if error:
+                    context.set_code(grpc.StatusCode.RESOURCE_EXHAUSTED)
+                    context.set_details(error)
+                    return archive_pb2.IngestPageResponse()
+
+            # D1 (fix-quota-meter-drift): ONE refunding envelope around everything
+            # after the reserve commit — sanitise/extract, R2 uploads, meta.json,
+            # confirm+insert, and the post-commit indexing below. Any exception
+            # other than the idempotency-race IntegrityError releases the
+            # reservation and best-effort cleans up the attempt's R2 prefix before
+            # the error is surfaced, so no failure path can leak the reservation.
+            over_quota_error = None
+            finalised = False  # True only once the confirm transaction commits
+            try:
+                # Sanitise and rewrite the HTML document ONLY (D4): text documents
+                # are stored verbatim — never sanitized, never asset-rewritten.
+                # D8: this is now the ONLY parse — it also yields the <title>
+                # fallback (replacing the separate BeautifulSoup pass this
+                # method used to start with) and decomposes its lxml tree
+                # before the upload phase begins.
+                title_fallback = None
+                if html_data is not None:
+                    rewritten_html, title_fallback, preview_text, body_text = (
+                        sanitise_and_rewrite(html_data, asset_map)
                     )
-                except Exception as exc:
-                    return f"{asset.filename}: {exc}"
-                return None
+                else:
+                    rewritten_html = None
+                    # Search/preview text derives from the text document itself (D4).
+                    preview_text, body_text = _text_document_extract(documents[0][1])
 
-            # Per-page documents (D7): stored verbatim at pages/<path> under
-            # the page prefix — never sanitized, never asset-rewritten. The
-            # content type is pinned from the path extension (the same shared
-            # serving map the /f/{path} routes use when delivering the file).
-            def _upload_page(page_doc):
-                try:
-                    self.r2.upload(
-                        f"{prefix}/pages/{page_doc.path}",
-                        page_doc.data,
-                        content_type_for_path(page_doc.path),
-                    )
-                except Exception as exc:
-                    return f"pages/{page_doc.path}: {exc}"
-                return None
+                # Title fallback chain — unchanged order: caller title → HTML
+                # <title> → url — with the <title> from the single sanitise
+                # parse (D8). title_fallback is None when the document has no
+                # title text (URL fallback); a whitespace-only <title> stays
+                # "" exactly as the separate parse produced it.
+                if request.title:
+                    title = request.title
+                elif title_fallback is not None:
+                    title = title_fallback
+                else:
+                    title = request.url
 
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                futures = {pool.submit(_upload_asset, a): a for a in request.assets}
-                futures.update({pool.submit(_upload_page, p): p for p in pages})
-                for future in as_completed(futures):
-                    err = future.result()
-                    if err:
-                        upload_errors.append(err)
+                # Fit the resolved title to the pages.title column (D2): strip,
+                # truncate to TITLE_MAX_CHARS characters, ellipsis only when
+                # cut. This one fitted value is stored in the pages row, in
+                # meta.json, and sent to IndexPage so all three agree and the
+                # column can never overflow.
+                title = _fit_title(title)
 
-            if upload_errors:
-                raise RuntimeError(f"R2 upload failures: {'; '.join(upload_errors)}")
+                # content_formats in canonical order html → markdown → text (D1/D4):
+                # recorded in meta.json and echoed on the ingest response.
+                content_formats = [
+                    fmt for fmt in _CONTENT_FORMATS
+                    if any(doc_fmt == fmt for doc_fmt, _ in documents)
+                ]
 
-            # One R2 object per content document (D1/D4): index.html beside
-            # index.md / index.txt, each with its pinned content type. HTML is
-            # stored sanitized/rewritten; text documents verbatim.
-            for fmt, data in documents:
-                object_name, content_type = _CONTENT_OBJECTS[fmt]
-                if fmt == "html":
-                    data = rewritten_html
-                self.r2.upload(f"{prefix}/{object_name}", data, content_type)
+                # Primary document (D4): index.html when present, else the first
+                # text document — the page row's r2_key. Captured now because
+                # the payload references are dropped after the uploads (D8).
+                r2_key = f"{prefix}/{_CONTENT_OBJECTS[documents[0][0]][0]}"
 
-            # Primary document (D4): index.html when present, else the first
-            # text document — the page row's r2_key.
-            r2_key = f"{prefix}/{_CONTENT_OBJECTS[documents[0][0]][0]}"
-
-            # Upload meta.json — gains content_formats (D1): html first when
-            # present, then markdown, then text. D7: pushes carrying per-page
-            # documents also record the pages manifest (path/title/url/
-            # content_format); a legacy ingest writes exactly the keys above.
-            meta_payload = {
-                "title": title,
-                "url": request.url,
-                "archived_at": datetime.now(UTC).isoformat(),
-                "size_bytes": total_size,
-                "content_formats": content_formats,
-            }
-            if pages:
-                meta_payload["pages"] = [
+                # D7: pushes carrying per-page documents record the pages
+                # manifest in meta.json (path/title/url/content_format) — the
+                # metadata is captured before `pages` is dropped (D8).
+                pages_manifest = [
                     {
                         "path": p.path,
                         "title": p.title,
@@ -621,90 +819,214 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
                     }
                     for p in pages
                 ]
-            meta = json.dumps(meta_payload)
-            self.r2.upload(f"{prefix}/meta.json", meta.encode(), "application/json")
-        except Exception:
-            # Failed ingest after partial R2 upload (2.14): release the
-            # reservation first, then best-effort delete everything this
-            # attempt uploaded. The exception keeps propagating so the caller
-            # sees the original failure.
-            self._release_reservation(user_id, total_size)
-            self._cleanup_failed_ingest(prefix)
-            raise
 
-        # Confirm the reservation + insert the page row (2.14): re-check the
-        # limits under the lock — concurrent ingests may have consumed the
-        # budget while this one uploaded — then commit authoritatively.
-        # search_indexed=False is the durable pending index record (3.8).
-        over_quota_error = None
-        try:
-            with db_session(self.engine) as session:
-                error = confirm_quota(session, user_id, plan, total_size)
-                if error:
-                    # The reservation was already refunded inside
-                    # confirm_quota; the uploaded R2 objects are cleaned up
-                    # below before answering.
-                    over_quota_error = error
-                else:
-                    page = Page(
-                        id=page_id,
+                # D8 (bind bytes once — measured): each payload is materialised
+                # from the protobuf message exactly ONCE — at its upload — and
+                # the spec references are dropped as their futures complete.
+                # upb materialises a FRESH bytes object on every `.data`
+                # access, but it does not cache them: pre-binding every
+                # payload into a local list was measured (3.6) to add ~115 MB
+                # of steady RSS (a second full copy of the payload alongside
+                # the upb message's own), so the binding happens per-upload
+                # instead and at most _R2_UPLOAD_CONCURRENCY payload copies
+                # are alive at any moment.
+                upload_specs = [
+                    (
+                        f"{prefix}/assets/{a.filename}",
+                        a,
+                        a.content_type or "application/octet-stream",
+                        a.filename,
+                    )
+                    for a in request.assets
+                ]
+                # Per-page documents (D7): stored verbatim at pages/<path> under
+                # the page prefix — never sanitized, never asset-rewritten. The
+                # content type is pinned from the path extension (the same shared
+                # serving map the /f/{path} routes use when delivering the file).
+                upload_specs += [
+                    (
+                        f"{prefix}/pages/{p.path}",
+                        p,
+                        content_type_for_path(p.path),
+                        f"pages/{p.path}",
+                    )
+                    for p in pages
+                ]
+
+                def _upload_blob(spec):
+                    key, message, content_type, label = spec
+                    try:
+                        # D8: the payload bytes are bound ONCE here — one
+                        # materialisation per upload — and released when this
+                        # upload finishes.
+                        self.r2.upload(key, message.data, content_type)
+                    except Exception as exc:
+                        return f"{label}: {exc}"
+                    return None
+
+                # Upload to R2 (parallel for throughput) — lock-free: the quota row
+                # lock was released with the reserve transaction (2.14). D8: the
+                # pool is the env-tunable _R2_UPLOAD_CONCURRENCY (default 4).
+                upload_errors = []
+                with ThreadPoolExecutor(max_workers=_R2_UPLOAD_CONCURRENCY) as pool:
+                    pending = {
+                        pool.submit(_upload_blob, spec): i
+                        for i, spec in enumerate(upload_specs)
+                    }
+                    for future in as_completed(pending):
+                        upload_specs[pending[future]] = None  # uploaded — drop the reference
+                        err = future.result()
+                        if err:
+                            upload_errors.append(err)
+
+                if upload_errors:
+                    raise RuntimeError(f"R2 upload failures: {'; '.join(upload_errors)}")
+
+                # One R2 object per content document (D1/D4): index.html beside
+                # index.md / index.txt, each with its pinned content type. HTML is
+                # stored sanitized/rewritten; text documents verbatim.
+                for fmt, data in documents:
+                    object_name, content_type = _CONTENT_OBJECTS[fmt]
+                    if fmt == "html":
+                        data = rewritten_html
+                    self.r2.upload(f"{prefix}/{object_name}", data, content_type)
+
+                # Upload meta.json — gains content_formats (D1): html first when
+                # present, then markdown, then text. D7: pushes carrying per-page
+                # documents also record the pages manifest (path/title/url/
+                # content_format); a legacy ingest writes exactly the keys above.
+                meta_payload = {
+                    "title": title,
+                    "url": request.url,
+                    "archived_at": datetime.now(UTC).isoformat(),
+                    "size_bytes": total_size,
+                    "content_formats": content_formats,
+                }
+                if pages_manifest:
+                    meta_payload["pages"] = pages_manifest
+                meta = json.dumps(meta_payload)
+                self.r2.upload(f"{prefix}/meta.json", meta.encode(), "application/json")
+
+                # D8 (release early): every payload is now in R2 — drop ALL
+                # large local references (the upload specs, the rewritten
+                # HTML, the request's document/page payload bindings) so the
+                # confirm and indexing phases do not keep the payload alive.
+                # body_text is the only large value still needed afterwards
+                # (and it is truncated for search anyway).
+                del upload_specs, rewritten_html, html_data, documents, pages
+                title_fallback = None
+
+                # Confirm the reservation + insert the page row (2.14): the
+                # ledger DELETE + limit re-check + INSERT are one transaction.
+                # search_indexed=False is the durable pending index record (3.8).
+                with db_session(self.engine) as session:
+                    error = confirm_quota(session, user_id, plan, page_id)
+                    if error == RESERVATION_EXPIRED:
+                        # fix-quota-meter-drift D3/D6: the reservation was already
+                        # released by the stale sweeper or the boot reclaim — the
+                        # counters were decremented by whoever released it, so
+                        # there is nothing left to refund and inserting the page
+                        # row would double-count. Abort cleanly (ABORTED,
+                        # "reservation expired"): no page row, the just-uploaded
+                        # prefix is cleaned best-effort, and server-app retries
+                        # as a fresh ingest. Returned from inside the try — a
+                        # return never triggers the refunding envelope below.
+                        self._cleanup_failed_ingest(prefix)
+                        context.set_code(grpc.StatusCode.ABORTED)
+                        context.set_details(RESERVATION_EXPIRED)
+                        return archive_pb2.IngestPageResponse()
+                    if error:
+                        # The reservation was already released inside
+                        # confirm_quota (both counters, by the ledger's stored
+                        # amounts); the uploaded R2 objects are cleaned up
+                        # right after the envelope below.
+                        over_quota_error = error
+                    else:
+                        page = Page(
+                            id=page_id,
+                            user_id=user_id,
+                            url=request.url,
+                            title=title,
+                            preview_text=preview_text,
+                            r2_key=r2_key,
+                            size_bytes=total_size,
+                            extension_job_id=extension_job_id or None,
+                            search_indexed=False,
+                        )
+                        session.add(page)
+
+                # D1: the confirm transaction committed — the reservation is now
+                # confirmed (it backs the page row) or released (inside
+                # confirm_quota). No failure after this point may release again.
+                finalised = True
+
+                if over_quota_error:
+                    self._cleanup_failed_ingest(prefix)
+                    context.set_code(grpc.StatusCode.RESOURCE_EXHAUSTED)
+                    context.set_details(over_quota_error)
+                    return archive_pb2.IngestPageResponse()
+
+                # Reliable search indexing (3.8): attempt delivery now with bounded
+                # retries; on failure the committed search_indexed=False row is
+                # retried later via RetryPendingIndexing — never silently dropped.
+                # Post-commit (finalised): any failure here propagates WITHOUT
+                # releasing the reservation — the page row already exists (D1).
+                search_stub = _get_search_stub()
+                if search_stub:
+                    indexed = self._index_page_with_retry(
+                        search_stub,
+                        page_id=page_id,
                         user_id=user_id,
                         url=request.url,
                         title=title,
-                        preview_text=preview_text,
-                        r2_key=r2_key,
-                        size_bytes=total_size,
-                        extension_job_id=extension_job_id or None,
-                        search_indexed=False,
+                        body_text=body_text,
                     )
-                    session.add(page)
-        except IntegrityError as exc:
-            return self._handle_ingest_race(
-                exc,
-                user_id=user_id,
-                extension_job_id=extension_job_id,
-                prefix=prefix,
-                request_size=total_size,
+                    if indexed:
+                        try:
+                            with db_session(self.engine) as session:
+                                page_row = session.execute(
+                                    select(Page).where(Page.id == page_id)
+                                ).scalar_one_or_none()
+                                if page_row is not None and not page_row.search_indexed:
+                                    page_row.search_indexed = True
+                        except Exception:
+                            logger.warning(
+                                "Could not mark page %s as indexed; RetryPendingIndexing will re-index it",
+                                page_id,
+                            )
+
+                cache_invalidate_pattern(pattern_pages(user_id))
+            except IntegrityError as exc:
+                return self._handle_ingest_race(
+                    exc,
+                    user_id=user_id,
+                    extension_job_id=extension_job_id,
+                    prefix=prefix,
+                    request_size=total_size,
+                    reservation_id=page_id,
+                )
+            except Exception:
+                if finalised:
+                    # D1: the page row is committed — a post-commit indexing or
+                    # cache-invalidation error must never release the reservation.
+                    raise
+                # Failed ingest after the reserve (2.14/D1): release the
+                # reservation first, then best-effort delete everything this
+                # attempt uploaded. The exception keeps propagating so the caller
+                # sees the original failure.
+                self._release_reservation(user_id, total_size, reservation_id=page_id)
+                self._cleanup_failed_ingest(prefix)
+                raise
+
+            return archive_pb2.IngestPageResponse(
+                success=True, page_id=page_id, content_formats=content_formats,
             )
-
-        if over_quota_error:
-            self._cleanup_failed_ingest(prefix)
-            context.set_code(grpc.StatusCode.RESOURCE_EXHAUSTED)
-            context.set_details(over_quota_error)
-            return archive_pb2.IngestPageResponse()
-
-        # Reliable search indexing (3.8): attempt delivery now with bounded
-        # retries; on failure the committed search_indexed=False row is
-        # retried later via RetryPendingIndexing — never silently dropped.
-        search_stub = _get_search_stub()
-        if search_stub:
-            indexed = self._index_page_with_retry(
-                search_stub,
-                page_id=page_id,
-                user_id=user_id,
-                url=request.url,
-                title=title,
-                body_text=body_text,
-            )
-            if indexed:
-                try:
-                    with db_session(self.engine) as session:
-                        page_row = session.execute(
-                            select(Page).where(Page.id == page_id)
-                        ).scalar_one_or_none()
-                        if page_row is not None and not page_row.search_indexed:
-                            page_row.search_indexed = True
-                except Exception:
-                    logger.warning(
-                        "Could not mark page %s as indexed; RetryPendingIndexing will re-index it",
-                        page_id,
-                    )
-
-        cache_invalidate_pattern(pattern_pages(user_id))
-
-        return archive_pb2.IngestPageResponse(
-            success=True, page_id=page_id, content_formats=content_formats,
-        )
+        finally:
+            # fix-quota-meter-drift D8: the admission grant is released on
+            # EVERY exit — success, quota rejections, the ABORTED
+            # reservation-expired path, failures and the race-convergence
+            # return — so a waiting ingest is never blocked by a dead one.
+            self.ingest_budget.release(admission.granted_bytes)
 
     def _read_page_meta(self, user_id: str, page_id: str) -> dict | None:
         """Best-effort meta.json read for the page-read path (GetPage).
@@ -1124,6 +1446,9 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
         # old order (R2 deletes inside the open transaction) could crash into
         # an unrecoverable zombie page whose objects were already gone.
         with db_session(self.engine) as session:
+            # Plain SELECT for the ownership check (D7 lock ordering): no
+            # locks, and nothing is staged yet, so no autoflush can precede
+            # the quota lock below.
             page = session.execute(
                 select(Page).where(Page.id == request.page_id)
             ).scalar_one_or_none()
@@ -1133,12 +1458,21 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
 
             size = page.size_bytes
             user_id = page.user_id
-            session.delete(page)
 
-            # Decrement quota in the SAME committed transaction
+            # D7 (fix-quota-meter-drift): take the quota row lock BEFORE the
+            # page delete is staged or flushed — the same quota-first order
+            # the ingest confirm/refund transactions use, so a concurrent
+            # delete and ingest of the same user cannot deadlock. Nothing is
+            # pending at this point, so the FOR UPDATE is issued unmodified.
             quota = session.execute(
                 select(UserQuota).where(UserQuota.user_id == request.user_id).with_for_update()
             ).scalar_one_or_none()
+
+            # Staged only after the quota lock: the DELETE FROM pages is
+            # flushed at commit, never before the lock above.
+            session.delete(page)
+
+            # Decrement quota in the SAME committed transaction
             if quota:
                 quota.total_bytes = max(0, quota.total_bytes - size)
 
@@ -1286,7 +1620,9 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
         html = self._load_page_html(user_id, page_id)
         if html is not None:
             try:
-                return sanitise_and_rewrite(html, {})[2]
+                # Index 3 = body_text (D8 single-parse signature:
+                # (rewritten, title_fallback, preview_text, body_text)).
+                return sanitise_and_rewrite(html, {})[3]
             except Exception as exc:
                 logger.warning(
                     "RetryPendingIndexing: body re-extraction failed for page %s: %s "
@@ -1509,4 +1845,43 @@ class ArchiveServicer(archive_pb2_grpc.ArchiveServiceServicer):
             deleted_prefixes=deleted_prefixes,
             deleted_objects=deleted_objects,
             errors=errors,
+        )
+
+    def SweepStaleReservations(self, request, context):
+        """Release pending quota reservations older than stale_after (D6).
+
+        fix-quota-meter-drift D6: a reservation whose ledger row outlives
+        this threshold belongs to an ingest that crashed/OOMed between
+        reserve and confirm — its counters are restored and its R2 prefix
+        deleted. Scheduled periodically by the archive-maintenance sidecar
+        (RESERVATION_SWEEP_INTERVAL_SECONDS / RESERVATION_STALE_SECONDS); a
+        live-but-slow ingest whose row is swept anyway hits the
+        ``rowcount == 0`` abort at confirm (one retry, never corrupt
+        counters).
+
+        Rows are processed oldest first, one release per transaction; one
+        row's failure never stops the sweep (each error is collected and
+        reported, and the ledger row survives for the next pass — D11).
+        Per-row ``quota_reservation_swept`` WARNING logs come from
+        reclaim_reservations, which this RPC delegates to.
+        """
+        stale_after = request.stale_after_seconds or _SWEEP_STALE_DEFAULT_SECONDS
+        limit = request.limit or _SWEEP_STALE_DEFAULT_LIMIT
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=stale_after)
+
+        summary = self.reclaim_reservations(
+            QuotaReservation.created_at < cutoff,
+            limit=limit,
+        )
+
+        logger.info(
+            "SweepStaleReservations summary: released=%d bytes_released=%d "
+            "errors=%d (stale_after=%ds limit=%d)",
+            summary["released"], summary["bytes_released"], len(summary["errors"]),
+            stale_after, limit,
+        )
+        return archive_pb2.SweepStaleReservationsResponse(
+            released=summary["released"],
+            bytes_released=summary["bytes_released"],
+            errors=summary["errors"],
         )

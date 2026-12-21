@@ -793,6 +793,10 @@ export function userRow(u) {
   const href = `#/user/${encodeURIComponent(u.id)}`;
   const drift = mbDiff(u.total_mb, u.stored_mb);
   const hot = Number(u.total_mb) >= HOT_MB;
+  // Pending quota reservations (fix-quota-meter-drift 4.5): the in-flight
+  // ingest ledger. Splits "meter > stored" into in-flight vs leaked.
+  const pending = Number(u.pending_reservations) || 0;
+  const pendingBytes = Number(u.pending_reservation_bytes) || 0;
 
   const emailCell = el(
     "td",
@@ -822,6 +826,12 @@ export function userRow(u) {
       : null,
   );
 
+  const driftTitle =
+    `Meter/actual drift: meter ${fmtMb(u.total_mb)} vs stored ${fmtMb(u.stored_mb)}` +
+    (pending > 0
+      ? ` — ${pending} pending reservation${pending === 1 ? "" : "s"} (${fmtSize(pendingBytes)}) in-flight, not leaked`
+      : "");
+
   const mbCell = el(
     "td",
     { class: hot ? "num mb-hot" : "num" },
@@ -841,9 +851,19 @@ export function userRow(u) {
           "span",
           {
             class: "warn",
-            title: `Meter/actual drift: meter ${fmtMb(u.total_mb)} vs stored ${fmtMb(u.stored_mb)}`,
+            title: driftTitle,
           },
           " ⚠",
+        )
+      : null,
+    pending > 0
+      ? el(
+          "span",
+          {
+            class: "muted",
+            title: `Pending quota reservations (in-flight ingests): ${pending} / ${fmtSize(pendingBytes)}`,
+          },
+          ` ⏳${pending}`,
         )
       : null,
   );
@@ -1028,6 +1048,10 @@ function metaPanel(user, stats) {
   ];
   const id = String(user.id ?? "");
   const drift = mbDiff(s.total_mb, s.stored_mb);
+  // Pending reservation ledger (fix-quota-meter-drift 4.5): in-flight
+  // ingests — part of the meter, NOT leaked bytes.
+  const pending = Number(s.pending_reservations) || 0;
+  const pendingBytes = Number(s.pending_reservation_bytes) || 0;
 
   const dl = el(
     "dl",
@@ -1075,6 +1099,12 @@ function metaPanel(user, stats) {
       ),
     ),
     ...dd("MB stored (actual)", fmtMb(s.stored_mb)),
+    ...dd(
+      "Pending reservations",
+      pending > 0
+        ? `${fmtNumber(pending)} (${fmtSize(pendingBytes)}) in-flight`
+        : "0",
+    ),
   );
 
   const panel = el(
@@ -1084,6 +1114,12 @@ function metaPanel(user, stats) {
     dl,
   );
   if (drift > DRIFT_MB) {
+    // meter − stored = leaked + in-flight reservations; name the in-flight
+    // share so the warning is actionable before/after a drift repair.
+    const split =
+      pending > 0
+        ? ` Of that, ${pending} pending reservation${pending === 1 ? " is" : "s are"} in-flight (${fmtSize(pendingBytes)}) — leaked ≈ ${Math.max(0, drift - pendingBytes / 1048576).toFixed(2)} MB.`
+        : "";
     panel.append(
       el(
         "p",
@@ -1092,7 +1128,7 @@ function metaPanel(user, stats) {
           title:
             "The usage meter can drift from the true sum of stored page sizes.",
         },
-        `⚠ Meter shows ${fmtMb(s.total_mb)} but actual stored size is ${fmtMb(s.stored_mb)} (difference ${drift.toFixed(2)} MB).`,
+        `⚠ Meter shows ${fmtMb(s.total_mb)} but actual stored size is ${fmtMb(s.stored_mb)} (difference ${drift.toFixed(2)} MB).${split}`,
       ),
     );
   }
