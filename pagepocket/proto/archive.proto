@@ -15,6 +15,12 @@ service ArchiveService {
   // RPCs. Not proxied by the gateway; reachable only on the service network.
   rpc RetryPendingIndexing(RetryPendingIndexingRequest) returns (RetryPendingIndexingResponse);
   rpc SweepOrphanR2Objects(SweepOrphanR2ObjectsRequest) returns (SweepOrphanR2ObjectsResponse);
+  // Additive (fix-quota-meter-drift 1.1/D6): releases pending quota
+  // reservations whose ledger row is older than stale_after_seconds — the
+  // crash-safe counterpart of reserve/confirm for ingests killed between
+  // reserve and confirm. Internal maintenance RPC like the two above: not
+  // proxied by the gateway, scheduled by the archive-maintenance sidecar.
+  rpc SweepStaleReservations(SweepStaleReservationsRequest) returns (SweepStaleReservationsResponse);
   // Additive (add-page-export-zip 1.1/D1): server-assembled ZIP download of
   // one archived page. The service lists the page's R2 prefix, spools a
   // zip64 ZIP to disk, and streams it back chunk-by-chunk; the gateway pipes
@@ -201,6 +207,23 @@ message SweepOrphanR2ObjectsResponse {
   int32 deleted_prefixes = 2;
   int32 deleted_objects = 3;
   repeated string errors = 4;
+}
+
+// fix-quota-meter-drift D6: stale pending-reservation sweep.
+message SweepStaleReservationsRequest {
+  // Reservations whose ledger row is older than this are released.
+  // 0 = service default (1800 s — three times the 600 s ingest deadline).
+  int64 stale_after_seconds = 1;
+  // Max rows released per pass; 0 = service default (200).
+  int32 limit = 2;
+}
+
+message SweepStaleReservationsResponse {
+  int32 released = 1;
+  int64 bytes_released = 2;
+  // Per-row release failures (reservation id + reason): the failed rows'
+  // ledger entries survive and are retried by the next pass (D11).
+  repeated string errors = 3;
 }
 
 message ExportPageRequest {

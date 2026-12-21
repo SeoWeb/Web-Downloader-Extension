@@ -2,7 +2,7 @@
 
 import re
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 _STRIP_PREFIX = re.compile(r"^\./+")
 # URLs that must never be rewritten to archive-relative paths.
@@ -95,17 +95,84 @@ def _rewrite_asset_url(val: str, asset_map: dict[str, str]) -> str | None:
     return None
 
 
-def sanitise_and_rewrite(html_bytes: bytes, asset_map: dict[str, str]) -> tuple[bytes, str, str]:
-    """Rewrite asset references in HTML and extract text.
+# Text extraction skips exactly these elements (fix-quota-meter-drift D8):
+# their text was decomposed away in the pre-refactor text soup, so skipping
+# their subtrees during extraction is byte-identical to that second parse.
+_TEXT_SKIP_TAGS = ["script", "style", "noscript"]
+
+
+def _extract_text(soup) -> str:
+    """Plain-text extraction from a PRISTINE soup (fix-quota-meter-drift D8).
+
+    Byte-identical to the pre-refactor two-parse behaviour — parsing a fresh
+    soup from the original HTML, decomposing every script/style/noscript
+    element, and calling ``get_text(separator=" ", strip=True)`` — implemented
+    as one pass over the SAME soup: the strings BeautifulSoup's get_text
+    would visit (its default ``interesting_string_types`` — plain
+    NavigableString/CData, so comments, doctypes and the script/style string
+    containers are excluded) in document order, stripped, empties dropped,
+    joined with single spaces — minus the text inside script/style/noscript,
+    which the decompose would have removed anyway.
+    """
+    skip_ids = set()
+    for skipped in soup.find_all(_TEXT_SKIP_TAGS):
+        for node in skipped.descendants:
+            skip_ids.add(id(node))
+
+    types = soup.interesting_string_types
+    parts = []
+    for node in soup.descendants:
+        if id(node) in skip_ids or not isinstance(node, NavigableString):
+            continue
+        if types is not None:
+            node_type = type(node)
+            if isinstance(types, type):
+                if node_type is not types:
+                    continue
+            elif node_type not in types:
+                continue
+        text = node.strip()
+        if text:
+            parts.append(text)
+    return " ".join(parts)
+
+
+def _title_fallback(soup) -> str | None:
+    """The ``<title>`` fallback from the SAME pristine parse (D8).
+
+    Returns the stripped title text, or None when the document carries no
+    title element / no title string — the caller's fallback chain
+    (request title → <title> → url) then falls back to the URL. Mirrors the
+    parse IngestPage used to do separately: ``t.string.strip()``.
+    """
+    t = soup.find("title")
+    return t.string.strip() if t and t.string else None
+
+
+def sanitise_and_rewrite(html_bytes: bytes, asset_map: dict[str, str]) -> tuple[bytes, str | None, str, str]:
+    """Rewrite asset references in HTML and extract text (single parse, D8).
 
     Args:
         html_bytes: Raw HTML content
         asset_map: Mapping of original filename -> new relative path
 
     Returns:
-        (rewritten_html, preview_text, body_text)
+        (rewritten_html, title_fallback, preview_text, body_text) where
+        title_fallback is the stripped ``<title>`` text of the document or
+        None when it has no title text, and ``preview_text == body_text[:500]``.
+
+    One lxml parse feeds everything (D8): text and title are extracted from
+    the pristine tree BEFORE any mutation — equivalent to the separate
+    pre-rewrite parses they replace — and the soup is decomposed and dropped
+    as soon as ``rewritten`` is produced.
     """
     soup = BeautifulSoup(html_bytes, "lxml")
+
+    # Extract text and the title fallback FIRST, on the pristine tree —
+    # before <base> removal, asset rewriting or script stripping touch it.
+    body_text = _extract_text(soup)
+    title_fallback = _title_fallback(soup)
+    preview_text = body_text[:500]
 
     # Remove <base> tags — they override relative path resolution
     for base_tag in soup.find_all("base"):
@@ -134,11 +201,9 @@ def sanitise_and_rewrite(html_bytes: bytes, asset_map: dict[str, str]) -> tuple[
 
     rewritten = str(soup).encode("utf-8")
 
-    # Extract plain text
-    text_soup = BeautifulSoup(html_bytes, "lxml")
-    for tag in text_soup(["script", "style", "noscript"]):
-        tag.decompose()
-    body_text = text_soup.get_text(separator=" ", strip=True)
-    preview_text = body_text[:500]
+    # D8: the parsed tree is dead weight now — free it immediately so the
+    # caller's upload phase does not carry the whole lxml tree in memory.
+    soup.decompose()
+    del soup
 
-    return rewritten, preview_text, body_text
+    return rewritten, title_fallback, preview_text, body_text

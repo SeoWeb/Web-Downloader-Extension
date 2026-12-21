@@ -4,7 +4,7 @@ admin-service owns NO tables: every statement here is a SELECT against the
 shared MySQL server using fully qualified schema names (``auth_db.*`` /
 ``archive_db.*``), so one connection bound to ``auth_db`` (only because
 pymysql needs a default schema in the URL) may read both schemas. The
-``pagepocket_admin`` MySQL user carries SELECT grants on exactly the four
+``pagepocket_admin`` MySQL user carries SELECT grants on exactly the five
 tables touched here — anything else fails at the database, not in code.
 
 SQL aggregation rules (admin dashboard contract):
@@ -12,10 +12,15 @@ SQL aggregation rules (admin dashboard contract):
 - ``last_download_at`` = MAX(pages.archived_at), NULL when the user has none
 - ``stored_bytes``    = COALESCE(SUM(pages.size_bytes), 0)
 - ``total_bytes``     = COALESCE(user_quotas.total_bytes, 0)
-Every aggregate query is a single statement with LEFT JOINs; GROUP BY lists
-every non-aggregated selected column explicitly so the queries stay legal
-under MySQL's ONLY_FULL_GROUP_BY without relying on functional-dependency
-inference.
+- ``pending_reservations``       = COUNT(archive_db.quota_reservations rows
+  for the user) — the in-flight ingest ledger (fix-quota-meter-drift D3)
+- ``pending_reservation_bytes``  = COALESCE(SUM(quota_reservations.bytes), 0)
+Both land as scalar subqueries, NOT as a third LEFT JOIN: joining a second
+one-to-many table would fan out the pages rows and inflate
+total_downloads/stored_bytes. Every aggregate query is a single statement
+with LEFT JOINs; GROUP BY lists every non-aggregated selected column
+explicitly so the queries stay legal under MySQL's ONLY_FULL_GROUP_BY
+without relying on functional-dependency inference.
 
 Datetimes are serialized as UTC ISO-8601 with a ``Z`` suffix. DB values are
 naive UTC, but drivers differ (pymysql can hand back aware datetimes, the
@@ -53,7 +58,11 @@ _USERS_OVERVIEW_SQL = text(
         COUNT(p.id)                AS total_downloads,
         MAX(p.archived_at)         AS last_download_at,
         COALESCE(SUM(p.size_bytes), 0) AS stored_bytes,
-        COALESCE(q.total_bytes, 0)     AS total_bytes
+        COALESCE(q.total_bytes, 0)     AS total_bytes,
+        (SELECT COUNT(*) FROM archive_db.quota_reservations r
+          WHERE r.user_id = u.id)                    AS pending_reservations,
+        (SELECT COALESCE(SUM(r.bytes), 0) FROM archive_db.quota_reservations r
+          WHERE r.user_id = u.id)                    AS pending_reservation_bytes
     FROM auth_db.users u
     LEFT JOIN archive_db.pages p ON p.user_id = u.id
     LEFT JOIN archive_db.user_quotas q ON q.user_id = u.id
@@ -83,7 +92,11 @@ _USER_DETAIL_SQL = text(
         COALESCE(q.total_bytes, 0)     AS total_bytes,
         COUNT(p.id)                    AS total_downloads,
         MAX(p.archived_at)             AS last_download_at,
-        COALESCE(SUM(p.size_bytes), 0) AS stored_bytes
+        COALESCE(SUM(p.size_bytes), 0) AS stored_bytes,
+        (SELECT COUNT(*) FROM archive_db.quota_reservations r
+          WHERE r.user_id = u.id)      AS pending_reservations,
+        (SELECT COALESCE(SUM(r.bytes), 0) FROM archive_db.quota_reservations r
+          WHERE r.user_id = u.id)      AS pending_reservation_bytes
     FROM auth_db.users u
     LEFT JOIN archive_db.pages p ON p.user_id = u.id
     LEFT JOIN archive_db.user_quotas q ON q.user_id = u.id
@@ -183,6 +196,10 @@ def fetch_users_overview(engine) -> list[dict]:
             "total_mb": _mb(r["total_bytes"]),
             "stored_bytes": int(r["stored_bytes"] or 0),
             "stored_mb": _mb(r["stored_bytes"]),
+            # Pending reservation ledger (fix-quota-meter-drift 4.5): how much
+            # of "meter > stored" is in-flight ingests rather than leaks.
+            "pending_reservations": int(r["pending_reservations"] or 0),
+            "pending_reservation_bytes": int(r["pending_reservation_bytes"] or 0),
         }
         for r in (_row_dict(row) for row in rows)
     ]
@@ -221,6 +238,9 @@ def fetch_user_detail(engine, user_id: str) -> dict | None:
                 int(r["pages_this_month"]) if r["pages_this_month"] is not None else None
             ),
             "quota_reset_at": utc_iso(r["quota_reset_at"]),
+            # Pending reservation ledger (fix-quota-meter-drift 4.5).
+            "pending_reservations": int(r["pending_reservations"] or 0),
+            "pending_reservation_bytes": int(r["pending_reservation_bytes"] or 0),
         },
     }
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -109,6 +110,7 @@ def _render(
     cmd += ["config", "--format", "json"]
     proc = subprocess.run(
         cmd,
+        check=False,
         capture_output=True,
         text=True,
         cwd=str(PAGEPOCKET_DIR),
@@ -401,3 +403,64 @@ def test_monolith_base_compose_is_standalone(tmp_path: Path) -> None:
         "base compose must not mount pagepocket certs/proto (overlay's job)"
     )
     assert not app.get("group_add"), "group_add 10002 belongs to the overlay"
+
+
+def _archive_shutdown_grace_default() -> int:
+    """SHUTDOWN_GRACE_SECONDS env default from archive-service/main.py (D9).
+
+    The compose contract test must stay self-contained (CI renders compose
+    without a running archive-service), so the in-process SIGTERM drain
+    budget is parsed from the entry point's env default — the single source
+    of truth for that number.
+    """
+    source = (
+        PAGEPOCKET_DIR / "services" / "archive-service" / "main.py"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"""SHUTDOWN_GRACE_SECONDS["']\s*,\s*["'](\d+)["']""", source)
+    assert match, (
+        "archive-service main.py must declare the SHUTDOWN_GRACE_SECONDS env "
+        "default (fix-quota-meter-drift D9)"
+    )
+    return int(match.group(1))
+
+
+def _compose_duration_seconds(value: str) -> int:
+    """Parse a compose-rendered duration ("150s", "2m30s", "1h5m") to seconds.
+
+    ``docker compose config`` normalizes stop_grace_period to its own Go-
+    style units, so the contract test must not assume the literal "<n>s"
+    written in the overlay.
+    """
+    match = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+)s)?(?:(\d+)ms)?", str(value).strip())
+    assert match, f"unparseable compose duration: {value!r}"
+    hours, minutes, seconds, millis = match.groups()
+    return (
+        int(hours or 0) * 3600
+        + int(minutes or 0) * 60
+        + int(seconds or 0)
+        + (1 if millis and int(millis) else 0)  # sub-second grace rounds up
+    )
+
+
+def test_archive_service_stop_grace_period_exceeds_shutdown_grace(tmp_path: Path) -> None:
+    """D9 (fix-quota-meter-drift): docker's stop_grace_period must sit ABOVE
+    the in-process SIGTERM drain budget (SHUTDOWN_GRACE_SECONDS), so the
+    SIGKILL never lands mid-drain — an in-flight ingest can always finish (or
+    be cut off and released by the shutdown release/boot reclaim) instead of
+    being killed with its reservation held."""
+    cfg = _render(tmp_path, BASE_COMPOSE, PROD_COMPOSE)
+    svc = cfg["services"]["archive-service"]
+
+    period = svc.get("stop_grace_period")
+    assert period, (
+        "archive-service must declare stop_grace_period in the prod overlay "
+        "(fix-quota-meter-drift D9)"
+    )
+
+    grace = _archive_shutdown_grace_default()
+    seconds = _compose_duration_seconds(period)
+    assert seconds > grace, (
+        f"archive-service stop_grace_period ({period!r} = {seconds}s) must "
+        f"exceed SHUTDOWN_GRACE_SECONDS ({grace}s) so docker never SIGKILLs "
+        "mid-drain"
+    )

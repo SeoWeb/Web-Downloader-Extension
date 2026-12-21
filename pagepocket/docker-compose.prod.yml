@@ -140,10 +140,21 @@ services:
     # D10/7A.2: pagepocket-certs group (see auth-service above).
     group_add:
       - "10002"
+    # fix-quota-meter-drift D9: SIGTERM drain budget — must stay ABOVE the
+    # in-process SHUTDOWN_GRACE_SECONDS (120 s default, services/archive-
+    # service/main.py) so docker never SIGKILLs the process mid-drain;
+    # reservations still pending after the drain are released at shutdown
+    # (instance-matched) or at the next boot (boot reclaim), and server-app
+    # retries them.
+    stop_grace_period: 150s
     deploy:
       resources:
         limits:
-          memory: 1G
+          # fix-quota-meter-drift 0.2 (user-approved after the 0.1 host check,
+          # design.md §0.1: 2G fits with ~3.5 GiB headroom): raised from 1G —
+          # the pre-fix baseline OOM-restarted roughly every 5 h under
+          # multi-ingest accumulation; D8 bounds the per-ingest footprint.
+          memory: 2G
     ports: !override []
 
   library-service:
@@ -308,6 +319,13 @@ services:
       # coordinated cert rotation (see scripts/prod/README.md).
       CLIENT_KEY: /certs/api-gateway-key.pem
       CLIENT_CERT: /certs/api-gateway.pem
+      # fix-quota-meter-drift D6: pending quota-reservation sweep cadence
+      # (5 min) and staleness threshold (30 min — three times the 600 s
+      # ingest deadline, so a slow-but-live ingest is never swept while it
+      # can still confirm). Defaults mirrored in
+      # scripts/prod/archive-maintenance/loop.py.
+      RESERVATION_SWEEP_INTERVAL_SECONDS: "300"
+      RESERVATION_STALE_SECONDS: "1800"
     volumes:
       - ./certs:/certs:ro
     # D10/7A.2: pagepocket-certs group (see auth-service above) — this

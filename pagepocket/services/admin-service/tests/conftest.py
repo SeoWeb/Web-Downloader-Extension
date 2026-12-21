@@ -65,8 +65,8 @@ from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 
 # Mirror of the prod schema admin-service reads (SELECT-only): auth_db.users,
-# archive_db.pages, archive_db.user_quotas. Column order matches the
-# respective ORM models in auth-/archive-service.
+# archive_db.pages, archive_db.user_quotas, archive_db.quota_reservations.
+# Column order matches the respective ORM models in auth-/archive-service.
 _DDL = (
     """
     CREATE TABLE auth_db.users (
@@ -101,6 +101,18 @@ _DDL = (
         pages_this_month INTEGER NOT NULL DEFAULT 0,
         total_bytes INTEGER NOT NULL DEFAULT 0,
         quota_reset_at DATETIME NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE archive_db.quota_reservations (
+        id VARCHAR(36) PRIMARY KEY,
+        user_id VARCHAR(36) NOT NULL,
+        extension_job_id VARCHAR(36),
+        bytes INTEGER NOT NULL,
+        pages INTEGER NOT NULL DEFAULT 1,
+        quota_window_reset_at DATETIME NOT NULL,
+        instance_id VARCHAR(36) NOT NULL,
+        created_at DATETIME NOT NULL
     )
     """,
 )

@@ -16,7 +16,8 @@
 # scripts/prod/create-admin-db-user.sh for the standalone one-time script):
 #
 #   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
-#                         archive_db.pages, archive_db.user_quotas
+#                         archive_db.pages, archive_db.user_quotas,
+#                         archive_db.quota_reservations
 #                         (password: DB_PASSWORD_ADMIN)
 #
 # After the grants, the services can be cut over from root: the prod
@@ -137,7 +138,7 @@ for svc in "${USERS[@]}"; do
   fi
 done
 log "  grants   : ALL PRIVILEGES on the user's OWN schema only; no global grants"
-log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas} (§18)"
+log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas,quota_reservations} (§18)"
 log "  recreate : the 5 service containers + admin-service (--no-deps) + gateway restart"
 log "  verify   : gateway GET /api/v1/health + no unhealthy containers"
 
@@ -188,14 +189,14 @@ fi
 # --- 2b. read-only admin dashboard user (§18; SELECT-only) --------------------
 # Same env pattern as the service users; standalone one-time equivalent:
 # scripts/prod/create-admin-db-user.sh. REVOKE first so a re-run converges to
-# exactly the four SELECTs (strips any stray grant); fresh users: no-op.
+# exactly the five SELECTs (strips any stray grant); fresh users: no-op.
 ADMIN_USER="pagepocket_admin"
 if [ -z "$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)" ]; then
   set_env_var "$PP_ENV" DB_PASSWORD_ADMIN "$(openssl rand -hex 24)"
   log "generated DB_PASSWORD_ADMIN -> $PP_ENV"
 fi
 ADMIN_PW="$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)"
-log "provisioning ${ADMIN_USER} (SELECT-only) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas ..."
+log "provisioning ${ADMIN_USER} (SELECT-only) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, archive_db.quota_reservations ..."
 if ! sql_exec "CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
@@ -203,6 +204,7 @@ GRANT SELECT ON \`auth_db\`.\`users\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`auth_db\`.\`refresh_tokens\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`archive_db\`.\`pages\` TO '${ADMIN_USER}'@'%';
 GRANT SELECT ON \`archive_db\`.\`user_quotas\` TO '${ADMIN_USER}'@'%';
+GRANT SELECT ON \`archive_db\`.\`quota_reservations\` TO '${ADMIN_USER}'@'%';
 FLUSH PRIVILEGES;"; then
   log "ERROR: grant pass FAILED for ${ADMIN_USER} — see mysql output above"
   log "  rollback: cp ${PP_ENV}.bak-${TS} $PP_ENV; fix the mysql error; re-run."

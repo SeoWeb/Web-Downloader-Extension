@@ -4,11 +4,12 @@
 #
 # Creates the admin page's DB user inside the pagepocket MySQL container:
 #
-#   pagepocket_admin  ->  SELECT ONLY on exactly four tables:
+#   pagepocket_admin  ->  SELECT ONLY on exactly five tables:
 #       auth_db.users
 #       auth_db.refresh_tokens
 #       archive_db.pages
 #       archive_db.user_quotas
+#       archive_db.quota_reservations
 #
 # password: DB_PASSWORD_ADMIN in pagepocket/.env (generated + written back
 # 0600 there if missing — same pattern as rotate-db-users.sh).
@@ -23,12 +24,12 @@
 #   1. read DB_PASSWORD_ADMIN from pagepocket/.env; missing = generated
 #      (openssl rand -hex 24) and written back (0600, .bak-<ts>)
 #   2. CREATE USER IF NOT EXISTS + ALTER USER (rotate) + REVOKE ALL (converge:
-#      any stray grant from elsewhere is stripped) + GRANT SELECT on the four
+#      any stray grant from elsewhere is stripped) + GRANT SELECT on the five
 #      tables + FLUSH PRIVILEGES, inside the running mysql container
 #      (credentials via a short-lived 0600 defaults file — never in argv,
 #      never in the host process list)
 #   3. evidence: SHOW GRANTS + a live least-privilege probe AS the new user
-#      (SELECT succeeds on all four tables; an UPDATE is DENIED)
+#      (SELECT succeeds on all five tables; an UPDATE is DENIED)
 #   4. print a summary WITHOUT secrets
 #
 # No container recreates are needed: no service runs as this user (nginx
@@ -56,7 +57,7 @@ TS="$(date +%Y%m%d_%H%M%S)"
 ADMIN_USER="pagepocket_admin"
 ADMIN_KEY="DB_PASSWORD_ADMIN"
 # table -> the SELECT grant list (kept in one place; §18 documents it too)
-GRANT_TABLES=(auth_db.users auth_db.refresh_tokens archive_db.pages archive_db.user_quotas)
+GRANT_TABLES=(auth_db.users auth_db.refresh_tokens archive_db.pages archive_db.user_quotas archive_db.quota_reservations)
 
 MODE="dry-run"
 [ "${1:-}" = "--yes" ] && MODE="yes"
