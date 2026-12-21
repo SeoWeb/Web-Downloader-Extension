@@ -808,14 +808,34 @@ values, not drift.
 
 ### Apply (guarded; explicit user approval required)
 
+The literal invocation does NOT work: `archive-service` has no bind mount for
+`/home/siim/backups/mysql` (its only mount is `/certs:ro`), so a HOST path as
+`--backup-file` fails the < 1 h freshness gate, and `--snapshot` would land on
+the container's ephemeral FS. The dump must be copied INTO the container first
+(`docker cp` preserves mtime, so the freshness gate passes) and the snapshot
+copied back OUT. Working procedure, as used for the 2026-12-21 repair (run
+from `/var/www/Web-Downloader-Extension/pagepocket`):
+
 ```bash
-cd /var/www/Web-Downloader-Extension/pagepocket
+# 1. backup on the host (runbook backup-mysql.sh section) → e.g.
+#    /home/siim/backups/mysql/pre-deploy/archive_db_pre-repair_<ts>.sql.gz
+# 2. copy the dump INTO the container (mtime is preserved → freshness gate passes):
+docker cp /home/siim/backups/mysql/pre-deploy/archive_db_pre-repair_<ts>.sql.gz \
+  pagepocket-archive-service-1:/tmp/
+# 3. apply (snapshot inside the container):
 docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T \
   archive-service python - --apply \
-  --backup-file /home/siim/backups/mysql/pre-deploy/archive_db_pre-repair_<ts>.sql.gz \
-  --snapshot /tmp/user_quotas_snapshot_$(date +%Y%m%d_%H%M%S).json \
+  --backup-file /tmp/archive_db_pre-repair_<ts>.sql.gz \
+  --snapshot /tmp/user_quotas_snapshot_<ts>.json \
   < ../scripts/prod/repair-quota-drift.py
+# 4. copy the snapshot OUT (same chain, immediately after):
+docker cp pagepocket-archive-service-1:/tmp/user_quotas_snapshot_<ts>.json \
+  /home/siim/backups/mysql/quota-snapshot-<ts>.json
 ```
+
+**The container-side copies are ephemeral** (they vanish when the container is
+recreated) — the host copies under `/home/siim/backups/mysql/` are the
+authoritative dump + snapshot; keep both.
 
 - `--backup-file` must exist and be < 1 h old, else the script exits
   non-zero WITHOUT writing. Operator override: `--skip-backup-check` needs

@@ -302,3 +302,10 @@ Recommendation:
 1. In this change (trivial, contained in `archive_client.py`): process-wide push budget — only one in-flight `push_to_archive` above ~64 MB payload; drop `request_kwargs`/`asset_msgs` after request build; release `merge_results` before push where the ZIP-fallback path allows. Lowers the floor for stuck RPCs; peak (arena+serialize moment) is irreducible with unary whole-message API.
 2. Follow-up change: client-streaming ingest RPC (proto pattern exists: `ExportPage` server-streaming) — drops client to ~1× payload and also fixes archive-service's own exposure.
 3. Optional stopgap: lower the 254 MB payload cap (peak scales linearly). User-visible trade-off — user's call.
+
+### 6.1–6.5 — Production rollout record (2026-12-21)
+
+- Deploy: commit `87db4ca` (cherry-pick of local `56ba2b1` onto origin/pagepocket), CI + deploy green; alembic `003 -> 004` ran on archive_db; archive-service recreated at 2G, 0 restarts; admin grant re-run (`pagepocket_admin` + SELECT on archive_db.quota_reservations); ledger empty and draining; sweep job active (released=0); no title DataErrors; no kernel OOM lines post-deploy.
+- Repair: backup `archive_db_pre-repair_20261221_161130.sql.gz` (sha256 `231a5bac…`) + snapshot `quota-snapshot-20261221_161227.json` (62 rows) under `/home/siim/backups/mysql/`; apply changed 62 rows, reclaimed 1.5 GB bytes + 173 pages, 0 raised; post-apply dry run: 0 drift across 419 rows; admin dashboard drift warnings gone; ledger 0 rows.
+- Known pre-existing issue (not this change): search-service rejects >4 MiB index payloads while ingest caps body text at 16 MiB − 4096 → some pages stay `search_indexed=False`; follow-up candidate.
+- Follow-up candidates from profiling: server-app push-path payload multiplier (~6×, streaming ingest recommended); api-gateway 512 MiB worker leak.

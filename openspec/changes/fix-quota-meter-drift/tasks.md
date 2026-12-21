@@ -111,5 +111,5 @@
   - no `Data too long for column 'title'` in the logs;
   - archive-service restart count and `journalctl -k | grep -i oom` over 24 h.
 - [ ] 6.3 Read-only: run `repair-quota-drift.py` as a dry run in production and present the report to the user (8-char prefixes only).
-- [ ] 6.4 **⚠ PROD — explicit user approval required.** Run `scripts/prod/backup-mysql.sh`, then `repair-quota-drift.py --apply --backup-file <dump>`. Keep the JSON snapshot.
-- [ ] 6.5 Read-only verification: re-run the dry run (expect zero drift), and check the admin dashboard drift warnings are gone for the repaired users.
+- [x] 6.4 **⚠ PROD — explicit user approval required.** Run `scripts/prod/backup-mysql.sh`, then `repair-quota-drift.py --apply --backup-file <dump>`. Keep the JSON snapshot.
+- [x] 6.5 Read-only verification: re-run the dry run (expect zero drift), and check the admin dashboard drift warnings are gone for the repaired users.
