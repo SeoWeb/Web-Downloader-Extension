@@ -17,8 +17,6 @@
 
 export type ErrorCode =
   | "unknown"
-  | "invalidCredentials"
-  | "emailTaken"
   | "authFailed"
   | "rateLimited"
   | "sessionLimit"
@@ -45,8 +43,6 @@ export type ErrorCode =
 /** Translation key per code (existing keys reused where one fits). */
 export const ERROR_CODE_KEYS: Record<ErrorCode, string> = {
   unknown: "errors.unknown",
-  invalidCredentials: "errors.invalidCredentials",
-  emailTaken: "errors.emailTaken",
   authFailed: "status.authFailed",
   rateLimited: "errors.rateLimited",
   sessionLimit: "status.sessionLimitExceeded",
@@ -160,12 +156,10 @@ export function classifyError(err: unknown, hintStatus?: number): ErrorCode {
 
   if (status === 413) return "sessionFull";
   if (status === 429) return "rateLimited";
-  if (status === 409 && o.name === "PagePocketAuthError") return "emailTaken";
-  if (status === 401) {
-    return o.name === "PagePocketAuthError"
-      ? "invalidCredentials"
-      : "authFailed";
-  }
+  // google-only-auth: there is no email/password sign-in any more, so a
+  // 401 (Google code exchange, refresh, or API call) is always a plain
+  // authentication failure — never "incorrect email or password".
+  if (status === 401) return "authFailed";
   if (status !== undefined && status >= 500) return "serverUnavailable";
   if (
     (typeof o.name === "string" && /timeout/i.test(o.name)) ||

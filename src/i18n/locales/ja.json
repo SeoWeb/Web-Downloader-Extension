@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Google ログインに失敗しました。もう一度お試しください。",
       "textOnlyNotApplicable": "テキストのみのダウンロードには適用されません",
       "downloadContentAsMarkdown": "コンテンツを Markdown としてダウンロード",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "パスワードでのログインは廃止されました。以前のパスワードアカウントをお使いの場合は、お送りした移行用リンクを開いてください。"
     },
     "actions": {
       "title": "アクション:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "予期しないエラーが発生しました。もう一度お試しください。",
-      "invalidCredentials": "メールアドレスまたはパスワードが正しくありません。",
-      "emailTaken": "このメールアドレスのアカウントはすでに存在します。",
       "rateLimited": "リクエストが多すぎます。しばらく待ってからもう一度お試しください。",
       "sessionFull": "このセッションはサイズ上限に達しました。",
       "urlNotAllowed": "このページのアドレスはアーカイブできません（非公開または未対応の URL）。",
@@ -341,6 +339,14 @@
           "enable": "許可を有効にする"
         },
         "footer": "ブラウザの設定でいつでも取り消せます"
+      },
+      "identity": {
+        "title": "Google ログインを許可",
+        "description": "Google でログインするには、PagePocket に Chrome の「identity」権限が必要です。「Google で続行」を選んだときに Google のログイン画面を開くためだけに使用されます。",
+        "privacy": "Chrome から確認を求められる場合があります。この権限は Chrome の拡張機能設定からいつでも取り消せます。",
+        "grant": "許可",
+        "deny": "今はしない",
+        "denied": "Google ログインにはこの権限が必要です。もう一度試すには、「{{continueLabel}}」をクリックしてから「{{allowLabel}}」をクリックしてください。"
       }
     },
     "download": {

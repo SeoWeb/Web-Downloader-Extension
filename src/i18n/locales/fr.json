@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Échec de la connexion avec Google. Veuillez réessayer.",
       "textOnlyNotApplicable": "Non applicable aux téléchargements en texte seul",
       "downloadContentAsMarkdown": "Télécharger le contenu en Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "La connexion par mot de passe a été supprimée. Vous utilisez un ancien compte avec mot de passe ? Ouvrez le lien de migration qui vous a été envoyé."
     },
     "actions": {
       "title": "Actions :",
@@ -289,8 +289,6 @@
     },
     "errors": {
       "unknown": "Une erreur inattendue s'est produite. Veuillez réessayer.",
-      "invalidCredentials": "E-mail ou mot de passe incorrect.",
-      "emailTaken": "Un compte avec cet e-mail existe déjà.",
       "rateLimited": "Trop de requêtes. Veuillez patienter un instant et réessayer.",
       "sessionFull": "Cette session a atteint sa limite de taille.",
       "urlNotAllowed": "L'adresse de cette page ne peut pas être archivée (URL privée ou non prise en charge).",
@@ -346,6 +344,14 @@
           "enable": "Activer l'autorisation"
         },
         "footer": "Révoquer à tout moment dans les paramètres du navigateur"
+      },
+      "identity": {
+        "title": "Autoriser la connexion Google",
+        "description": "Pour se connecter avec Google, PagePocket a besoin de l'autorisation Chrome « identity ». Elle sert uniquement à ouvrir la fenêtre de connexion Google lorsque vous choisissez « Continuer avec Google ».",
+        "privacy": "Chrome peut vous demander de confirmer. Vous pouvez révoquer cette autorisation à tout moment dans les paramètres des extensions Chrome.",
+        "grant": "Autoriser",
+        "deny": "Pas maintenant",
+        "denied": "La connexion Google nécessite cette autorisation. Pour réessayer, cliquez sur « {{continueLabel}} », puis sur « {{allowLabel}} »."
       }
     },
     "download": {

@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google-inloggningen avbröts.",
       "cloudGoogleFailed": "Google-inloggningen misslyckades. Försök igen.",
       "textOnlyNotApplicable": "Gäller inte nedladdningar med endast text",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Inloggning med lösenord har upphört. Använder du ett gammalt konto med lösenord? Öppna migreringslänken som du har fått."
     },
     "actions": {
       "title": "Åtgärder:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Ett oväntat fel uppstod. Försök igen.",
-      "invalidCredentials": "Felaktig e-postadress eller lösenord.",
-      "emailTaken": "Det finns redan ett konto med den här e-postadressen.",
       "rateLimited": "För många förfrågningar. Vänta en stund och försök igen.",
       "sessionFull": "Den här sessionen har nått sin storleksgräns.",
       "urlNotAllowed": "Den här sidadressen kan inte arkiveras (privat eller URL som inte stöds).",
@@ -355,6 +353,14 @@
           "enable": "Aktivera behörighet"
         },
         "footer": "Återkalla när som helst i webbläsarinställningar"
+      },
+      "identity": {
+        "title": "Tillåt Google-inloggning",
+        "description": "För att logga in med Google behöver PagePocket Chrome-behörigheten \"identity\". Den används bara för att öppna Googles inloggningsfönster när du väljer \"Fortsätt med Google\".",
+        "privacy": "Chrome kan be dig bekräfta. Du kan när som helst återkalla den här behörigheten i Chromes tilläggsinställningar.",
+        "grant": "Tillåt",
+        "deny": "Inte nu",
+        "denied": "Google-inloggning kräver den här behörigheten. Klicka på \"{{continueLabel}}\" och sedan på \"{{allowLabel}}\" för att försöka igen."
       }
     },
     "generated": {

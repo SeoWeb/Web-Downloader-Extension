@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "A Google-bejelentkezés sikertelen. Kérjük, próbálja újra.",
       "textOnlyNotApplicable": "Nem alkalmazható csak szöveges letöltéseknél",
       "downloadContentAsMarkdown": "Tartalom letöltése Markdown formátumban",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "A jelszavas bejelentkezés megszűnt. Régi, jelszavas fiókot használ? Nyissa meg az Önnek elküldött átköltöztetési linket."
     },
     "actions": {
       "title": "Műveletek:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "Váratlan hiba történt. Kérjük, próbálja újra.",
-      "invalidCredentials": "Helytelen e-mail-cím vagy jelszó.",
-      "emailTaken": "Ezzel az e-mail-címmel már létezik fiók.",
       "rateLimited": "Túl sok kérés. Kérjük, várjon egy pillanatot, és próbálja újra.",
       "sessionFull": "Ez a munkamenet elérte a méretkorlátot.",
       "urlNotAllowed": "Ez az oldalcím nem archiválható (privát vagy nem támogatott URL).",
@@ -341,6 +339,14 @@
           "enable": "Engedélyezés"
         },
         "footer": "Bármikor visszavonható a böngésző beállításaiban"
+      },
+      "identity": {
+        "title": "Google-bejelentkezés engedélyezése",
+        "description": "A Google-bejelentkezéshez a PagePocketnek szüksége van a Chrome \"identity\" engedélyére. Csak a Google bejelentkezési ablakának megnyitására szolgál, amikor a \"Folytatás Google-lel\" lehetőséget választja.",
+        "privacy": "A Chrome megerősítést kérhet. Ezt az engedélyt bármikor visszavonhatja a Chrome bővítménybeállításaiban.",
+        "grant": "Engedélyezés",
+        "deny": "Most nem",
+        "denied": "A Google-bejelentkezéshez szükség van erre az engedélyre. Az újrapróbálkozáshoz kattintson a \"{{continueLabel}}\", majd az \"{{allowLabel}}\" gombra."
       }
     },
     "download": {

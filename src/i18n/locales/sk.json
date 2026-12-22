@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Prihlásenie cez Google bolo zrušené.",
       "cloudGoogleFailed": "Prihlásenie cez Google zlyhalo. Skúste to znova.",
       "textOnlyNotApplicable": "Nevzťahuje sa na sťahovanie len textu",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Prihlasovanie heslom bolo ukončené. Používate starý účet s heslom? Otvorte odkaz na migráciu, ktorý vám bol zaslaný."
     },
     "actions": {
       "title": "Akcie:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Vyskytla sa neočakávaná chyba. Skúste to znova.",
-      "invalidCredentials": "Nesprávny e-mail alebo heslo.",
-      "emailTaken": "Účet s týmto e-mailom už existuje.",
       "rateLimited": "Príliš veľa požiadaviek. Chvíľu počkajte a skúste to znova.",
       "sessionFull": "Táto relácia dosiahla limit veľkosti.",
       "urlNotAllowed": "Túto adresu stránky nemožno archivovať (súkromná alebo nepodporovaná URL).",
@@ -355,6 +353,14 @@
           "enable": "Povoliť povolenie"
         },
         "footer": "Kedykoľvek odvolať v nastaveniach prehliadača"
+      },
+      "identity": {
+        "title": "Povoliť prihlásenie cez Google",
+        "description": "Na prihlásenie cez Google potrebuje PagePocket oprávnenie Chrome \"identity\". Používa sa len na otvorenie prihlasovacieho okna Google, keď zvolíte \"Pokračovať cez Google\".",
+        "privacy": "Chrome vás môže požiadať o potvrdenie. Toto oprávnenie môžete kedykoľvek odobrať v nastaveniach rozšírení Chrome.",
+        "grant": "Povoliť",
+        "deny": "Teraz nie",
+        "denied": "Prihlásenie cez Google vyžaduje toto oprávnenie. Ak to chcete skúsiť znova, kliknite na \"{{continueLabel}}\" a potom na \"{{allowLabel}}\"."
       }
     },
     "generated": {

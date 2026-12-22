@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Google 로그인에 실패했습니다. 다시 시도해 주세요.",
       "textOnlyNotApplicable": "텍스트 전용 다운로드에는 적용되지 않음",
       "downloadContentAsMarkdown": "콘텐츠를 Markdown으로 다운로드",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "비밀번호 로그인은 더 이상 지원되지 않습니다. 기존 비밀번호 계정을 사용 중이신가요? 받으신 이전(마이그레이션) 링크를 여세요."
     },
     "actions": {
       "title": "작업:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "예기치 않은 오류가 발생했습니다. 다시 시도해 주세요.",
-      "invalidCredentials": "이메일 또는 비밀번호가 올바르지 않습니다.",
-      "emailTaken": "이 이메일로 만든 계정이 이미 있습니다.",
       "rateLimited": "요청이 너무 많습니다. 잠시 기다린 후 다시 시도해 주세요.",
       "sessionFull": "이 세션이 크기 제한에 도달했습니다.",
       "urlNotAllowed": "이 페이지 주소는 보관할 수 없습니다(비공개 또는 지원되지 않는 URL).",
@@ -341,6 +339,14 @@
           "enable": "권한 활성화"
         },
         "footer": "브라우저 설정에서 언제든지 철회 가능"
+      },
+      "identity": {
+        "title": "Google 로그인 허용",
+        "description": "Google로 로그인하려면 PagePocket에 Chrome의 \"identity\" 권한이 필요합니다. \"Google로 계속하기\"를 선택할 때 Google 로그인 창을 여는 용도로만 사용됩니다.",
+        "privacy": "Chrome에서 확인을 요청할 수 있습니다. Chrome 확장 프로그램 설정에서 언제든지 이 권한을 취소할 수 있습니다.",
+        "grant": "허용",
+        "deny": "나중에",
+        "denied": "Google 로그인에는 이 권한이 필요합니다. 다시 시도하려면 \"{{continueLabel}}\"를 클릭한 다음 \"{{allowLabel}}\"을 클릭하세요."
       }
     },
     "download": {

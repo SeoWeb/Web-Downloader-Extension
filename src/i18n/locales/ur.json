@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google سائن اِن منسوخ کر دیا گیا۔",
       "cloudGoogleFailed": "Google سائن اِن ناکام ہو گیا۔ براہ کرم دوبارہ کوشش کریں۔",
       "textOnlyNotApplicable": "صرف متن والے ڈاؤن لوڈز پر لاگو نہیں ہوتا",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "پاس ورڈ کے ساتھ سائن ان بند کر دیا گیا ہے۔ کیا آپ پرانا پاس ورڈ والا اکاؤنٹ استعمال کر رہے ہیں؟ آپ کو بھیجا گیا منتقلی کا لنک کھولیں۔"
     },
     "actions": {
       "title": "اقدامات:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "ایک غیر متوقع خرابی پیش آ گئی۔ براہ کرم دوبارہ کوشش کریں۔",
-      "invalidCredentials": "ای میل یا پاس ورڈ غلط ہے۔",
-      "emailTaken": "اس ای میل کے ساتھ اکاؤنٹ پہلے سے موجود ہے۔",
       "rateLimited": "بہت زیادہ درخواستیں۔ براہ کرم کچھ دیر انتظار کریں اور دوبارہ کوشش کریں۔",
       "sessionFull": "یہ سیشن اپنی سائز کی حد تک پہنچ گیا۔",
       "urlNotAllowed": "اس صفحے کا پتہ آرکائیو نہیں کیا جا سکتا (نجی یا غیر معاون URL)۔",
@@ -355,6 +353,14 @@
           "enable": "اجازت فعال کریں"
         },
         "footer": "براؤزر کی ترتیبات میں کسی bhi waqt منسوخ کریں"
+      },
+      "identity": {
+        "title": "Google کے ساتھ سائن ان کی اجازت دیں",
+        "description": "Google کے ساتھ سائن ان کرنے کے لیے PagePocket کو Chrome کی \"identity\" اجازت درکار ہے۔ یہ صرف اس وقت Google کی سائن ان ونڈو کھولنے کے لیے استعمال ہوتی ہے جب آپ \"Google کے ساتھ جاری رکھیں\" منتخب کرتے ہیں۔",
+        "privacy": "Chrome آپ سے تصدیق مانگ سکتا ہے۔ آپ کسی بھی وقت Chrome کی ایکسٹینشن سیٹنگز میں یہ اجازت واپس لے سکتے ہیں۔",
+        "grant": "اجازت دیں",
+        "deny": "ابھی نہیں",
+        "denied": "Google سائن ان کے لیے یہ اجازت درکار ہے۔ دوبارہ کوشش کرنے کے لیے \"{{continueLabel}}\" پر کلک کریں، پھر \"{{allowLabel}}\" پر کلک کریں۔"
       }
     },
     "generated": {

@@ -14,8 +14,9 @@ export const IS_PAGEPOCKET_AVAILABLE =
 /**
  * easier-auth D7 (task 3.5): `VITE_GOOGLE_CLIENT_ID` is set at build time
  * from the Google Cloud Console OAuth client (task 4.1). When unset, the
- * "Continue with Google" button is hidden and the extension behaves
- * exactly as in Phase 1 (password only).
+ * "Continue with Google" button is hidden. (google-only-auth: Google is
+ * the only sign-in method, so such a build offers no sign-in at all —
+ * release builds MUST set it.)
  */
 export const GOOGLE_CLIENT_ID: string | undefined = import.meta.env
   .VITE_GOOGLE_CLIENT_ID;

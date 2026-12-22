@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google'iga sisselogimine tühistati.",
       "cloudGoogleFailed": "Google'iga sisselogimine ebaõnnestus. Proovi uuesti.",
       "textOnlyNotApplicable": "Ei kehti ainult teksti allalaadimistele",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Parooliga sisselogimine on lõpetatud. Kasutate vana parooliga kontot? Avage teile saadetud üleviimise link."
     },
     "actions": {
       "title": "Tegevused:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Ilmnes ootamatu viga. Palun proovi uuesti.",
-      "invalidCredentials": "Vale e-post või parool.",
-      "emailTaken": "Selle e-posti aadressiga konto on juba olemas.",
       "rateLimited": "Liiga palju päringuid. Oota hetk ja proovi uuesti.",
       "sessionFull": "See seanss on jõudnud suurusepiirini.",
       "urlNotAllowed": "Selle lehe aadressi ei saa arhiveerida (privaatne või toetamata URL).",
@@ -355,6 +353,14 @@
           "enable": "Luba"
         },
         "footer": "Tühistage igal ajal brauseri seadetes"
+      },
+      "identity": {
+        "title": "Luba Google'iga sisselogimine",
+        "description": "Google'iga sisselogimiseks vajab PagePocket Chrome'i õigust \"identity\". Seda kasutatakse ainult Google'i sisselogimisakna avamiseks, kui valite \"Jätka Google'iga\".",
+        "privacy": "Chrome võib paluda kinnitust. Saate selle õiguse igal ajal Chrome'i laienduste seadetes tühistada.",
+        "grant": "Luba",
+        "deny": "Mitte praegu",
+        "denied": "Google'iga sisselogimine vajab seda õigust. Uuesti proovimiseks klõpsake \"{{continueLabel}}\" ja seejärel \"{{allowLabel}}\"."
       }
     },
     "generated": {

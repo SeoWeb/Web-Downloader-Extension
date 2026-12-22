@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Accesso con Google non riuscito. Riprova.",
       "textOnlyNotApplicable": "Non applicabile ai download di solo testo",
       "downloadContentAsMarkdown": "Scarica contenuto come Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "L'accesso con password è stato dismesso. Usi un vecchio account con password? Apri il link di migrazione che ti è stato inviato."
     },
     "actions": {
       "title": "Azioni:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "Si è verificato un errore imprevisto. Riprova.",
-      "invalidCredentials": "Email o password non corretta.",
-      "emailTaken": "Esiste già un account con questa email.",
       "rateLimited": "Troppe richieste. Attendi un momento e riprova.",
       "sessionFull": "Questa sessione ha raggiunto il limite di dimensione.",
       "urlNotAllowed": "L'indirizzo di questa pagina non può essere archiviato (URL privato o non supportato).",
@@ -341,6 +339,14 @@
           "enable": "Abilita autorizzazione"
         },
         "footer": "Revoca in qualsiasi momento nelle impostazioni del browser"
+      },
+      "identity": {
+        "title": "Consenti l'accesso con Google",
+        "description": "Per accedere con Google, PagePocket ha bisogno dell'autorizzazione Chrome \"identity\". Viene usata solo per aprire la finestra di accesso Google quando scegli \"Continua con Google\".",
+        "privacy": "Chrome potrebbe chiederti una conferma. Puoi revocare questa autorizzazione in qualsiasi momento nelle impostazioni delle estensioni di Chrome.",
+        "grant": "Consenti",
+        "deny": "Non ora",
+        "denied": "L'accesso con Google richiede questa autorizzazione. Per riprovare, fai clic su \"{{continueLabel}}\" e poi su \"{{allowLabel}}\"."
       }
     },
     "download": {

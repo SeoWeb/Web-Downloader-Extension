@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Prisijungti su Google nepavyko. Bandykite dar kartą.",
       "textOnlyNotApplicable": "Netaikoma tik teksto atsisiuntimams",
       "downloadContentAsMarkdown": "Atsisiųsti turinį kaip Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Prisijungimas slaptažodžiu nutrauktas. Naudojate seną paskyrą su slaptažodžiu? Atidarykite jums atsiųstą perkėlimo nuorodą."
     },
     "actions": {
       "title": "Veiksmai:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "Įvyko netikėta klaida. Bandykite dar kartą.",
-      "invalidCredentials": "Neteisingas el. paštas arba slaptažodis.",
-      "emailTaken": "Paskyra su šiuo el. paštu jau egzistuoja.",
       "rateLimited": "Per daug užklausų. Šiek tiek palaukite ir bandykite dar kartą.",
       "sessionFull": "Ši sesija pasiekė dydžio limitą.",
       "urlNotAllowed": "Šio puslapio adreso negalima archyvuoti (privatus arba nepalaikomas URL).",
@@ -341,6 +339,14 @@
           "enable": "Įgalinti leidimą"
         },
         "footer": "Atšaukite bet kuriuo metu naršyklės nustatymuose"
+      },
+      "identity": {
+        "title": "Leisti prisijungti su Google",
+        "description": "Norint prisijungti su Google, PagePocket reikia Chrome leidimo \"identity\". Jis naudojamas tik Google prisijungimo langui atidaryti, kai pasirenkate \"Tęsti su Google\".",
+        "privacy": "Chrome gali paprašyti patvirtinimo. Šį leidimą galite bet kada atšaukti Chrome plėtinių nustatymuose.",
+        "grant": "Leisti",
+        "deny": "Ne dabar",
+        "denied": "Prisijungimui su Google reikia šio leidimo. Norėdami bandyti dar kartą, spustelėkite \"{{continueLabel}}\", tada \"{{allowLabel}}\"."
       }
     },
     "download": {

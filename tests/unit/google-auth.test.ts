@@ -9,6 +9,7 @@
  */
 
 import * as nodeCrypto from "node:crypto";
+import { vi } from "vitest";
 import {
   GOOGLE_AUTH_FLOW_KEY,
   GOOGLE_AUTH_FLOW_TTL_MS,
@@ -395,5 +396,29 @@ describe("availability guard", () => {
       name: "GoogleSignInError",
       code: "unavailable",
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Optional `identity` permission (store-update safety)
+// ---------------------------------------------------------------------------
+
+describe("optional identity permission guard", () => {
+  it("reports permission_required (not a crash) when identity is not granted", async () => {
+    const chromeRef = globalThis.chrome as unknown as Record<string, unknown>;
+    const prevPermissions = chromeRef.permissions;
+    const contains = vi.fn(async () => false);
+    chromeRef.permissions = { contains };
+    try {
+      const { launchGoogleSignIn } =
+        await import("../../src/background/google-auth");
+      await expect(launchGoogleSignIn()).rejects.toMatchObject({
+        name: "GoogleSignInError",
+        code: "permission_required",
+      });
+      expect(contains).toHaveBeenCalledWith({ permissions: ["identity"] });
+    } finally {
+      chromeRef.permissions = prevPermissions;
+    }
   });
 });

@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Autentificarea cu Google a fost anulată.",
       "cloudGoogleFailed": "Autentificarea cu Google a eșuat. Încercați din nou.",
       "textOnlyNotApplicable": "Nu se aplică descărcărilor doar cu text",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Conectarea cu parolă a fost întreruptă. Folosiți un cont vechi cu parolă? Deschideți linkul de migrare care v-a fost trimis."
     },
     "actions": {
       "title": "Acțiuni:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "A apărut o eroare neașteptată. Încercați din nou.",
-      "invalidCredentials": "E-mail sau parolă incorectă.",
-      "emailTaken": "Există deja un cont cu acest e-mail.",
       "rateLimited": "Prea multe solicitări. Așteptați puțin și încercați din nou.",
       "sessionFull": "Această sesiune a atins limita de dimensiune.",
       "urlNotAllowed": "Această adresă de pagină nu poate fi arhivată (URL privat sau neacceptat).",
@@ -355,6 +353,14 @@
           "enable": "Activați permisiunea"
         },
         "footer": "Revocați oricând în setările browserului"
+      },
+      "identity": {
+        "title": "Permite conectarea cu Google",
+        "description": "Pentru conectarea cu Google, PagePocket are nevoie de permisiunea Chrome \"identity\". Este folosită doar pentru a deschide fereastra de conectare Google când alegeți \"Continuă cu Google\".",
+        "privacy": "Chrome vă poate cere confirmarea. Puteți revoca această permisiune oricând din setările extensiilor Chrome.",
+        "grant": "Permite",
+        "deny": "Nu acum",
+        "denied": "Conectarea cu Google necesită această permisiune. Pentru a încerca din nou, faceți clic pe \"{{continueLabel}}\", apoi pe \"{{allowLabel}}\"."
       }
     },
     "generated": {

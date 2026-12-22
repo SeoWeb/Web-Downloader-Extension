@@ -26,6 +26,7 @@ import {
   GOOGLE_CLIENT_ID,
   IS_GOOGLE_SIGN_IN_AVAILABLE,
 } from "../common/pagepocket-mode";
+import { hasIdentityPermission } from "../common/permissions";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -37,6 +38,7 @@ import {
  */
 export type GoogleSignInErrorCode =
   | "unavailable" // no client ID at build time / no chrome.identity
+  | "permission_required" // optional `identity` permission not granted yet
   | "cancelled" // user closed the window or denied consent
   | "state_mismatch" // redirect state != stored state (CSRF guard)
   | "stale_flow" // pending flow expired or missing (TTL)
@@ -55,7 +57,9 @@ export class GoogleSignInError extends Error {
 
 const GOOGLE_ERROR_MESSAGES: Record<GoogleSignInErrorCode, string> = {
   unavailable:
-    "Google sign-in is not available (no build-time client ID, or chrome.identity missing at runtime — if the manifest already has the 'identity' permission, fully remove and re-add the extension so Chrome re-grants manifest permissions)",
+    "Google sign-in is not available (no build-time client ID, or chrome.identity missing at runtime)",
+  permission_required:
+    "Google sign-in needs the optional 'identity' permission — the side panel must request it (user gesture) before starting the flow",
   cancelled: "Google sign-in was cancelled",
   state_mismatch: "Google sign-in failed (state mismatch)",
   stale_flow: "Google sign-in expired, please try again",
@@ -310,6 +314,18 @@ export async function clearPendingFlow(state: string): Promise<void> {
 export async function launchGoogleSignIn(): Promise<GoogleAuthCode> {
   if (!IS_GOOGLE_SIGN_IN_AVAILABLE || !GOOGLE_CLIENT_ID) {
     throw new GoogleSignInError("unavailable");
+  }
+  // `identity` is an OPTIONAL permission (no re-approval prompt on store
+  // update): chrome.identity is undefined until the side panel has
+  // requested and been granted it. The service worker cannot request it
+  // (no user gesture), so report a typed code the panel answers with its
+  // permission modal. Skipped when the permissions API itself is absent
+  // (non-extension contexts) — the identity check below covers that.
+  if (
+    typeof chrome?.permissions?.contains === "function" &&
+    !(await hasIdentityPermission())
+  ) {
+    throw new GoogleSignInError("permission_required");
   }
   const extensionId = chrome?.runtime?.id;
   if (

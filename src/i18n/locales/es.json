@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Se canceló el inicio de sesión con Google.",
       "cloudGoogleFailed": "Error al iniciar sesión con Google. Inténtalo de nuevo.",
       "textOnlyNotApplicable": "No aplicable a descargas solo de texto",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "El inicio de sesión con contraseña ya no está disponible. ¿Usas una cuenta antigua con contraseña? Abre el enlace de migración que te enviamos."
     },
     "actions": {
       "title": "Acciones:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Se ha producido un error inesperado. Inténtalo de nuevo.",
-      "invalidCredentials": "Correo electrónico o contraseña incorrectos.",
-      "emailTaken": "Ya existe una cuenta con este correo electrónico.",
       "rateLimited": "Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.",
       "sessionFull": "Esta sesión alcanzó su límite de tamaño.",
       "urlNotAllowed": "Esta dirección de página no se puede archivar (URL privada o no compatible).",
@@ -355,6 +353,14 @@
           "enable": "Habilitar permiso"
         },
         "footer": "Revocar en cualquier momento en la configuración del navegador"
+      },
+      "identity": {
+        "title": "Permitir inicio de sesión con Google",
+        "description": "Para iniciar sesión con Google, PagePocket necesita el permiso \"identity\" de Chrome. Solo se usa para abrir la ventana de inicio de sesión de Google cuando eliges \"Continuar con Google\".",
+        "privacy": "Chrome puede pedirte que lo confirmes. Puedes revocar este permiso cuando quieras en la configuración de extensiones de Chrome.",
+        "grant": "Permitir",
+        "deny": "Ahora no",
+        "denied": "El inicio de sesión con Google necesita este permiso. Para volver a intentarlo, haz clic en \"{{continueLabel}}\" y luego en \"{{allowLabel}}\"."
       }
     },
     "generated": {

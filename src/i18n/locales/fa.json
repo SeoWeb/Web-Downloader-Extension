@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "ورود با Google لغو شد.",
       "cloudGoogleFailed": "ورود با Google ناموفق بود. لطفاً دوباره تلاش کنید.",
       "textOnlyNotApplicable": "برای دانلودهای فقط‌متنی کاربرد ندارد",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "ورود با رمز عبور متوقف شده است. از حساب قدیمی با رمز عبور استفاده می‌کنید؟ پیوند انتقالی را که برایتان ارسال شده باز کنید."
     },
     "actions": {
       "title": "اقدامات:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "خطای غیرمنتظره‌ای رخ داد. لطفاً دوباره تلاش کنید.",
-      "invalidCredentials": "ایمیل یا گذرواژه نادرست است.",
-      "emailTaken": "حسابی با این ایمیل از قبل وجود دارد.",
       "rateLimited": "درخواست‌ها بیش از حد است. لطفاً کمی صبر کنید و دوباره تلاش کنید.",
       "sessionFull": "این نشست به حد مجاز حجم رسیده است.",
       "urlNotAllowed": "آدرس این صفحه قابل بایگانی نیست (نشانی خصوصی یا پشتیبانی‌نشده).",
@@ -355,6 +353,14 @@
           "enable": "فعال‌سازی مجوز"
         },
         "footer": "لغو در هر زمان در تنظیمات مرورگر"
+      },
+      "identity": {
+        "title": "اجازه ورود با Google",
+        "description": "برای ورود با Google، PagePocket به مجوز \"identity\" کروم نیاز دارد. این مجوز فقط برای باز کردن پنجره ورود Google هنگام انتخاب \"ادامه با Google\" استفاده می‌شود.",
+        "privacy": "ممکن است کروم از شما تأیید بخواهد. هر زمان می‌توانید این مجوز را در تنظیمات افزونه‌های کروم لغو کنید.",
+        "grant": "اجازه دادن",
+        "deny": "اکنون نه",
+        "denied": "ورود با Google به این مجوز نیاز دارد. برای تلاش دوباره، روی \"{{continueLabel}}\" و سپس روی \"{{allowLabel}}\" کلیک کنید."
       }
     },
     "generated": {

@@ -34,9 +34,9 @@ describe("classifyError", () => {
       classifyError({
         name: "PagePocketAuthError",
         statusCode: 401,
-        message: "login: bad",
+        message: "googleLogin: bad",
       }),
-    ).toBe("invalidCredentials");
+    ).toBe("authFailed");
     expect(classifyError({ statusCode: 429, message: "x" })).toBe(
       "rateLimited",
     );

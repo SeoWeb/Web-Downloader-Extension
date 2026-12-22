@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Masuk dengan Google gagal. Silakan coba lagi.",
       "textOnlyNotApplicable": "Tidak berlaku untuk unduhan teks saja",
       "downloadContentAsMarkdown": "Unduh konten sebagai Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Masuk dengan sandi telah dihentikan. Menggunakan akun lama dengan sandi? Buka tautan migrasi yang dikirimkan kepada Anda."
     },
     "actions": {
       "title": "Tindakan:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "Terjadi kesalahan yang tidak terduga. Silakan coba lagi.",
-      "invalidCredentials": "Email atau kata sandi salah.",
-      "emailTaken": "Akun dengan email ini sudah ada.",
       "rateLimited": "Terlalu banyak permintaan. Harap tunggu sebentar dan coba lagi.",
       "sessionFull": "Sesi ini telah mencapai batas ukurannya.",
       "urlNotAllowed": "Alamat halaman ini tidak dapat diarsipkan (URL pribadi atau tidak didukung).",
@@ -341,6 +339,14 @@
           "enable": "Aktifkan Izin"
         },
         "footer": "Cabut kapan saja di pengaturan browser"
+      },
+      "identity": {
+        "title": "Izinkan masuk dengan Google",
+        "description": "Untuk masuk dengan Google, PagePocket memerlukan izin Chrome \"identity\". Izin ini hanya digunakan untuk membuka jendela masuk Google saat Anda memilih \"Lanjutkan dengan Google\".",
+        "privacy": "Chrome mungkin meminta konfirmasi. Anda dapat mencabut izin ini kapan saja di setelan ekstensi Chrome.",
+        "grant": "Izinkan",
+        "deny": "Lain kali",
+        "denied": "Masuk dengan Google memerlukan izin ini. Untuk mencoba lagi, klik \"{{continueLabel}}\", lalu klik \"{{allowLabel}}\"."
       }
     },
     "download": {

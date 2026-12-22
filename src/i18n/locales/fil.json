@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Nabigo ang pag-sign in gamit ang Google. Pakisubukang muli.",
       "textOnlyNotApplicable": "Hindi naaangkop sa mga text-only na download",
       "downloadContentAsMarkdown": "I-download ang content bilang Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Hindi na available ang pag-sign in gamit ang password. Gumagamit ka ba ng lumang account na may password? Buksan ang migration link na ipinadala sa iyo."
     },
     "actions": {
       "title": "Mga Aksyon:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "Nagkaroon ng hindi inaasahang error. Pakisubukang muli.",
-      "invalidCredentials": "Maling email o password.",
-      "emailTaken": "May account na gamit ang email na ito.",
       "rateLimited": "Masyadong maraming request. Maghintay sandali at subukang muli.",
       "sessionFull": "Naabot na ng session na ito ang limitasyon sa laki.",
       "urlNotAllowed": "Hindi maaaring i-archive ang address ng page na ito (pribado o hindi sinusuportahang URL).",
@@ -341,6 +339,14 @@
           "enable": "Paganahin ang Pahintulot"
         },
         "footer": "Bawiin anumang oras sa mga setting ng browser"
+      },
+      "identity": {
+        "title": "Payagan ang pag-sign in gamit ang Google",
+        "description": "Para mag-sign in gamit ang Google, kailangan ng PagePocket ang \"identity\" na pahintulot ng Chrome. Ginagamit lang ito para buksan ang sign-in window ng Google kapag pinili mo ang \"Magpatuloy gamit ang Google\".",
+        "privacy": "Maaaring hilingin ng Chrome na kumpirmahin mo. Maaari mong bawiin ang pahintulot na ito anumang oras sa mga setting ng extension ng Chrome.",
+        "grant": "Payagan",
+        "deny": "Hindi ngayon",
+        "denied": "Kailangan ng Google sign-in ang pahintulot na ito. Para subukang muli, i-click ang \"{{continueLabel}}\" at pagkatapos ay ang \"{{allowLabel}}\"."
       }
     },
     "download": {

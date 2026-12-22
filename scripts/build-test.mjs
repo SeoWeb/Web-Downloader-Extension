@@ -1,4 +1,11 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync } from "fs";
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+} from "fs";
 import { execSync } from "child_process";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -31,7 +38,7 @@ try {
   const zipTestDir = join(rootDir, "zip_test");
   if (!existsSync(zipTestDir)) mkdirSync(zipTestDir, { recursive: true });
 
-  const zipName = `web-page-downloader${manifest.version}.zip`;
+  const zipName = `pagepocket${manifest.version}.zip`;
   const zipPath = join(zipDir, zipName);
 
   if (existsSync(zipPath)) {

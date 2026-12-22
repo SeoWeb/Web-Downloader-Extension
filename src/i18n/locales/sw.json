@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Kuingia kwa Google kumeghairiwa.",
       "cloudGoogleFailed": "Kuingia kwa Google kumeshindikana. Tafadhali jaribu tena.",
       "textOnlyNotApplicable": "Haitumiki kwa upakuaji wa maandishi pekee",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Kuingia kwa nenosiri kumesitishwa. Unatumia akaunti ya zamani yenye nenosiri? Fungua kiungo cha uhamisho ulichotumiwa."
     },
     "actions": {
       "title": "Vitendo:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Hitilafu isiyotarajiwa imetokea. Tafadhali jaribu tena.",
-      "invalidCredentials": "Barua pepe au nenosiri si sahihi.",
-      "emailTaken": "Akaunti yenye barua pepe hii tayari ipo.",
       "rateLimited": "Maombi mengi mno. Tafadhali subiri kidogo kisha ujaribu tena.",
       "sessionFull": "Kipindi hiki kimefikia kikomo cha ukubwa.",
       "urlNotAllowed": "Anwani hii ya ukurasa haiwezi kuhifadhiwa kwenye kumbukumbu (URL ya faragha au isiyotumika).",
@@ -355,6 +353,14 @@
           "enable": "Washa Idhini"
         },
         "footer": "Batilisha wakati wowote katika mipangilio ya kivinjari"
+      },
+      "identity": {
+        "title": "Ruhusu kuingia kwa Google",
+        "description": "Ili kuingia kwa Google, PagePocket inahitaji ruhusa ya Chrome \"identity\". Inatumika tu kufungua dirisha la kuingia la Google unapochagua \"Endelea na Google\".",
+        "privacy": "Chrome inaweza kukuomba uthibitishe. Unaweza kubatilisha ruhusa hii wakati wowote katika mipangilio ya viendelezi vya Chrome.",
+        "grant": "Ruhusu",
+        "deny": "Si sasa",
+        "denied": "Kuingia kwa Google kunahitaji ruhusa hii. Ili kujaribu tena, bofya \"{{continueLabel}}\" kisha \"{{allowLabel}}\"."
       }
     },
     "generated": {

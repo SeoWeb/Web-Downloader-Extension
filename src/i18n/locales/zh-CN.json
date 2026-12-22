@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google 登录已取消。",
       "cloudGoogleFailed": "Google 登录失败。请重试。",
       "textOnlyNotApplicable": "不适用于纯文本下载",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "密码登录已停用。仍在使用旧的密码账户？请打开发送给您的迁移链接。"
     },
     "actions": {
       "title": "操作：",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "发生意外错误。请重试。",
-      "invalidCredentials": "邮箱或密码不正确。",
-      "emailTaken": "此邮箱对应的账号已存在。",
       "rateLimited": "请求过多。请稍等片刻后重试。",
       "sessionFull": "此会话已达到大小上限。",
       "urlNotAllowed": "无法归档此页面地址（私有或不受支持的 URL）。",
@@ -355,6 +353,14 @@
           "enable": "启用权限"
         },
         "footer": "随时在浏览器设置中撤销"
+      },
+      "identity": {
+        "title": "允许使用 Google 登录",
+        "description": "要使用 Google 登录，PagePocket 需要 Chrome 的“identity”权限。该权限仅在您选择“使用 Google 继续”时用于打开 Google 登录窗口。",
+        "privacy": "Chrome 可能会要求您确认。您可随时在 Chrome 扩展程序设置中撤销此权限。",
+        "grant": "允许",
+        "deny": "暂不",
+        "denied": "Google 登录需要此权限。如需重试，请点击“{{continueLabel}}”，然后点击“{{allowLabel}}”。"
       }
     },
     "generated": {

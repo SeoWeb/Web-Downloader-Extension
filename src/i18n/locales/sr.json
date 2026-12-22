@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Пријава преко Google-а је отказана.",
       "cloudGoogleFailed": "Пријава преко Google-а није успела. Покушајте поново.",
       "textOnlyNotApplicable": "Није примењиво на преузимања само текста",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Пријава лозинком је укинута. Користите стари налог са лозинком? Отворите линк за миграцију који вам је послат."
     },
     "actions": {
       "title": "Акције:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Дошло је до неочекиване грешке. Покушајте поново.",
-      "invalidCredentials": "Неисправна е-пошта или лозинка.",
-      "emailTaken": "Налог са овом адресом е-поште већ постоји.",
       "rateLimited": "Превише захтева. Сачекајте тренутак и покушајте поново.",
       "sessionFull": "Ова сесија је достигла ограничење величине.",
       "urlNotAllowed": "Ова адреса странице не може да се архивира (приватна или неподржана URL адреса).",
@@ -355,6 +353,14 @@
           "enable": "Омогући дозволу"
         },
         "footer": "Опозовите било када у поставкама претраживача"
+      },
+      "identity": {
+        "title": "Дозволи пријаву преко Google-а",
+        "description": "За пријаву преко Google-а PagePocket треба Chrome дозволу \"identity\". Користи се само за отварање Google прозора за пријаву када изаберете \"Настави помоћу Google-а\".",
+        "privacy": "Chrome може тражити потврду. Ову дозволу можете опозвати у било ком тренутку у подешавањима Chrome проширења.",
+        "grant": "Дозволи",
+        "deny": "Не сада",
+        "denied": "Пријава преко Google-а захтева ову дозволу. Да бисте покушали поново, кликните на \"{{continueLabel}}\", а затим на \"{{allowLabel}}\"."
       }
     },
     "generated": {

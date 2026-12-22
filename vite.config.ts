@@ -24,7 +24,7 @@ function zipDistContents() {
     writeBundle() {
       const distPath = resolve(__dirname, "dist");
       const zipPath = resolve(__dirname, "zip");
-      const zipName = `web-page-downloader${version}.zip`;
+      const zipName = `pagepocket${version}.zip`;
 
       const zip = new JSZip();
 

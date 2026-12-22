@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "O login com o Google foi cancelado.",
       "cloudGoogleFailed": "Falha no login com o Google. Tente novamente.",
       "textOnlyNotApplicable": "Não se aplica a downloads somente de texto",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "O login com senha foi descontinuado. Usa uma conta antiga com senha? Abra o link de migração que enviamos para você."
     },
     "actions": {
       "title": "Ações:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Ocorreu um erro inesperado. Tente novamente.",
-      "invalidCredentials": "E-mail ou senha incorretos.",
-      "emailTaken": "Já existe uma conta com este e-mail.",
       "rateLimited": "Muitas solicitações. Aguarde um momento e tente novamente.",
       "sessionFull": "Esta sessão atingiu o limite de tamanho.",
       "urlNotAllowed": "Este endereço de página não pode ser arquivado (URL privado ou não compatível).",
@@ -355,6 +353,14 @@
           "enable": "Ativar permissão"
         },
         "footer": "Revogar a qualquer momento nas configurações do navegador"
+      },
+      "identity": {
+        "title": "Permitir login com Google",
+        "description": "Para entrar com o Google, o PagePocket precisa da permissão \"identity\" do Chrome. Ela é usada apenas para abrir a janela de login do Google quando você escolhe \"Continuar com o Google\".",
+        "privacy": "O Chrome pode pedir sua confirmação. Você pode revogar esta permissão a qualquer momento nas configurações de extensões do Chrome.",
+        "grant": "Permitir",
+        "deny": "Agora não",
+        "denied": "O login com Google precisa desta permissão. Para tentar novamente, clique em \"{{continueLabel}}\" e depois em \"{{allowLabel}}\"."
       }
     },
     "generated": {

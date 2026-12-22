@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "An unexpected error occurred. Please try again.",
-      "invalidCredentials": "Incorrect email or password.",
-      "emailTaken": "An account with this email already exists.",
       "rateLimited": "Too many requests. Please wait a moment and try again.",
       "sessionFull": "This session reached its size limit.",
       "urlNotAllowed": "This page address cannot be archived (private or unsupported URL).",
@@ -355,6 +353,14 @@
           "enable": "Enable Permission"
         },
         "footer": "Revoke anytime in browser settings"
+      },
+      "identity": {
+        "title": "Allow Google sign-in",
+        "description": "To sign in with Google, PagePocket needs Chrome's \"identity\" permission. It is used only to open Google's sign-in window when you choose \"Continue with Google\".",
+        "privacy": "Chrome may ask you to confirm. You can revoke this permission at any time in Chrome's extension settings.",
+        "grant": "Allow",
+        "deny": "Not now",
+        "denied": "Google sign-in needs this permission. To try again, click \"{{continueLabel}}\" and then \"{{allowLabel}}\"."
       }
     },
     "generated": {

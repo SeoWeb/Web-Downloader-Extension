@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Google साइन-इन विफल रहा। कृपया पुनः प्रयास करें।",
       "textOnlyNotApplicable": "केवल-टेक्स्ट डाउनलोड पर लागू नहीं",
       "downloadContentAsMarkdown": "सामग्री को Markdown के रूप में डाउनलोड करें",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "पासवर्ड से साइन इन बंद कर दिया गया है। क्या आप पुराना पासवर्ड वाला खाता इस्तेमाल कर रहे हैं? आपको भेजा गया माइग्रेशन लिंक खोलें।"
     },
     "actions": {
       "title": "क्रियाएं:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "एक अप्रत्याशित त्रुटि हुई। कृपया पुनः प्रयास करें।",
-      "invalidCredentials": "ईमेल या पासवर्ड गलत है।",
-      "emailTaken": "इस ईमेल से पहले से एक खाता मौजूद है।",
       "rateLimited": "बहुत अधिक अनुरोध। कृपया थोड़ी देर प्रतीक्षा करें और पुनः प्रयास करें।",
       "sessionFull": "यह सत्र अपनी आकार सीमा तक पहुंच गया है।",
       "urlNotAllowed": "इस पृष्ठ का पता संग्रहीत नहीं किया जा सकता (निजी या असमर्थित URL)।",
@@ -341,6 +339,14 @@
           "enable": "अनुमति सक्षम करें"
         },
         "footer": "ब्राउज़र सेटिंग्स में कभी भी रद्द करें"
+      },
+      "identity": {
+        "title": "Google से साइन इन की अनुमति दें",
+        "description": "Google से साइन इन करने के लिए PagePocket को Chrome की \"identity\" अनुमति चाहिए। इसका उपयोग केवल तब Google की साइन-इन विंडो खोलने के लिए होता है जब आप \"Google के साथ जारी रखें\" चुनते हैं।",
+        "privacy": "Chrome आपसे पुष्टि करने को कह सकता है। आप Chrome की एक्सटेंशन सेटिंग में कभी भी यह अनुमति वापस ले सकते हैं।",
+        "grant": "अनुमति दें",
+        "deny": "अभी नहीं",
+        "denied": "Google साइन-इन के लिए यह अनुमति ज़रूरी है। फिर से कोशिश करने के लिए \"{{continueLabel}}\" पर क्लिक करें, फिर \"{{allowLabel}}\" पर क्लिक करें।"
       }
     },
     "download": {

@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "Prijava putem Googlea nije uspjela. Pokušajte ponovno.",
       "textOnlyNotApplicable": "Nije primjenjivo na preuzimanja samo teksta",
       "downloadContentAsMarkdown": "Preuzmi sadržaj kao Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Prijava lozinkom je ukinuta. Koristite stari račun s lozinkom? Otvorite poveznicu za migraciju koja vam je poslana."
     },
     "actions": {
       "title": "Radnje:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "Došlo je do neočekivane pogreške. Pokušajte ponovno.",
-      "invalidCredentials": "Neispravna e-adresa ili lozinka.",
-      "emailTaken": "Račun s ovom e-adresom već postoji.",
       "rateLimited": "Previše zahtjeva. Pričekajte trenutak i pokušajte ponovno.",
       "sessionFull": "Ova je sesija dosegnula ograničenje veličine.",
       "urlNotAllowed": "Adresa ove stranice ne može se arhivirati (privatni ili nepodržani URL).",
@@ -341,6 +339,14 @@
           "enable": "Omogući dozvolu"
         },
         "footer": "Opozovite bilo kada u postavkama preglednika"
+      },
+      "identity": {
+        "title": "Dopusti prijavu putem Googlea",
+        "description": "Za prijavu putem Googlea PagePocket treba Chromeovo dopuštenje \"identity\". Koristi se samo za otvaranje Googleova prozora za prijavu kada odaberete \"Nastavi s Googleom\".",
+        "privacy": "Chrome vas može tražiti potvrdu. Ovo dopuštenje možete bilo kada opozvati u postavkama proširenja Chromea.",
+        "grant": "Dopusti",
+        "deny": "Ne sada",
+        "denied": "Prijava putem Googlea treba ovo dopuštenje. Za ponovni pokušaj kliknite \"{{continueLabel}}\", a zatim \"{{allowLabel}}\"."
       }
     },
     "download": {

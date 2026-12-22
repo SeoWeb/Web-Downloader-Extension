@@ -68,7 +68,7 @@
       "cloudGoogleFailed": "ההתחברות עם Google נכשלה. נסה שוב.",
       "textOnlyNotApplicable": "לא רלוונטי להורדות של טקסט בלבד",
       "downloadContentAsMarkdown": "הורד תוכן כ-Markdown",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "ההתחברות באמצעות סיסמה הופסקה. משתמשים בחשבון ישן עם סיסמה? יש לפתוח את קישור ההעברה שנשלח אליכם."
     },
     "actions": {
       "title": "פעולות:",
@@ -284,8 +284,6 @@
     },
     "errors": {
       "unknown": "אירעה שגיאה לא צפויה. אנא נסה שוב.",
-      "invalidCredentials": "כתובת האימייל או הסיסמה שגויות.",
-      "emailTaken": "כבר קיים חשבון עם כתובת האימייל הזו.",
       "rateLimited": "יותר מדי בקשות. אנא המתן רגע ונסה שוב.",
       "sessionFull": "ההפעלה הזו הגיעה למגבלת הגודל שלה.",
       "urlNotAllowed": "לא ניתן לארכב את כתובת הדף הזו (כתובת פרטית או לא נתמכת).",
@@ -341,6 +339,14 @@
           "enable": "הפעל הרשאה"
         },
         "footer": "בטל בכל עת בהגדרות הדפדפן"
+      },
+      "identity": {
+        "title": "לאפשר התחברות עם Google",
+        "description": "כדי להתחבר עם Google, PagePocket צריך את הרשאת Chrome \"identity\". היא משמשת רק לפתיחת חלון ההתחברות של Google כשבוחרים \"המשך עם Google\".",
+        "privacy": "ייתכן ש-Chrome יבקש אישור. אפשר לבטל את ההרשאה הזו בכל עת בהגדרות התוספים של Chrome.",
+        "grant": "אפשר",
+        "deny": "לא עכשיו",
+        "denied": "התחברות עם Google דורשת הרשאה זו. כדי לנסות שוב, יש ללחוץ על \"{{continueLabel}}\" ולאחר מכן על \"{{allowLabel}}\"."
       }
     },
     "download": {

@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Pieteikšanās ar Google tika atcelta.",
       "cloudGoogleFailed": "Pieteikšanās ar Google neizdevās. Lūdzu, mēģiniet vēlreiz.",
       "textOnlyNotApplicable": "Nav piemērojams tikai teksta lejupielādēm",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Pierakstīšanās ar paroli ir pārtraukta. Izmantojat vecu kontu ar paroli? Atveriet jums nosūtīto migrācijas saiti."
     },
     "actions": {
       "title": "Darbības:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Radās neparedzēta kļūda. Lūdzu, mēģiniet vēlreiz.",
-      "invalidCredentials": "Nepareizs e-pasts vai parole.",
-      "emailTaken": "Konts ar šo e-pastu jau pastāv.",
       "rateLimited": "Pārāk daudz pieprasījumu. Lūdzu, brīdi uzgaidiet un mēģiniet vēlreiz.",
       "sessionFull": "Šī sesija sasniedza izmēra ierobežojumu.",
       "urlNotAllowed": "Šo lapas adresi nevar arhivēt (privāts vai neatbalstīts URL).",
@@ -355,6 +353,14 @@
           "enable": "Iespējot atļauju"
         },
         "footer": "Atsaukt jebkurā laikā pārlūkprogrammas iestatījumos"
+      },
+      "identity": {
+        "title": "Atļaut pierakstīšanos ar Google",
+        "description": "Lai pierakstītos ar Google, PagePocket nepieciešama Chrome atļauja \"identity\". Tā tiek izmantota tikai Google pierakstīšanās loga atvēršanai, kad izvēlaties \"Turpināt ar Google\".",
+        "privacy": "Chrome var lūgt apstiprinājumu. Jūs jebkurā laikā varat atsaukt šo atļauju Chrome paplašinājumu iestatījumos.",
+        "grant": "Atļaut",
+        "deny": "Ne tagad",
+        "denied": "Pierakstīšanās ar Google prasa šo atļauju. Lai mēģinātu vēlreiz, noklikšķiniet uz \"{{continueLabel}}\" un pēc tam uz \"{{allowLabel}}\"."
       }
     },
     "generated": {

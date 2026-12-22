@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Log masuk Google telah dibatalkan.",
       "cloudGoogleFailed": "Log masuk Google gagal. Sila cuba lagi.",
       "textOnlyNotApplicable": "Tidak berkenaan untuk muat turun teks sahaja",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Log masuk dengan kata laluan telah dihentikan. Menggunakan akaun lama dengan kata laluan? Buka pautan pemindahan yang dihantar kepada anda."
     },
     "actions": {
       "title": "Tindakan:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Ralat tidak dijangka berlaku. Sila cuba lagi.",
-      "invalidCredentials": "E-mel atau kata laluan tidak betul.",
-      "emailTaken": "Akaun dengan e-mel ini sudah wujud.",
       "rateLimited": "Terlalu banyak permintaan. Sila tunggu sebentar dan cuba lagi.",
       "sessionFull": "Sesi ini telah mencapai had saiznya.",
       "urlNotAllowed": "Alamat halaman ini tidak boleh diarkibkan (URL persendirian atau tidak disokong).",
@@ -355,6 +353,14 @@
           "enable": "Benarkan"
         },
         "footer": "Tarik balik pada bila-bila masa dalam tetapan penyemak imbas"
+      },
+      "identity": {
+        "title": "Benarkan log masuk dengan Google",
+        "description": "Untuk log masuk dengan Google, PagePocket memerlukan kebenaran Chrome \"identity\". Ia hanya digunakan untuk membuka tetingkap log masuk Google apabila anda memilih \"Teruskan dengan Google\".",
+        "privacy": "Chrome mungkin meminta anda mengesahkan. Anda boleh menarik balik kebenaran ini pada bila-bila masa dalam tetapan sambungan Chrome.",
+        "grant": "Benarkan",
+        "deny": "Bukan sekarang",
+        "denied": "Log masuk Google memerlukan kebenaran ini. Untuk mencuba lagi, klik \"{{continueLabel}}\", kemudian klik \"{{allowLabel}}\"."
       }
     },
     "generated": {

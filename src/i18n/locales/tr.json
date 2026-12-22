@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google ile giriş iptal edildi.",
       "cloudGoogleFailed": "Google ile giriş başarısız oldu. Lütfen tekrar deneyin.",
       "textOnlyNotApplicable": "Yalnızca metin indirmeleri için geçerli değil",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Parolayla giriş kaldırıldı. Eski, parolalı bir hesap mı kullanıyorsunuz? Size gönderilen taşıma bağlantısını açın."
     },
     "actions": {
       "title": "İşlemler:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin.",
-      "invalidCredentials": "E-posta veya parola hatalı.",
-      "emailTaken": "Bu e-posta ile zaten bir hesap var.",
       "rateLimited": "Çok fazla istek. Lütfen biraz bekleyip tekrar deneyin.",
       "sessionFull": "Bu oturum boyut sınırına ulaştı.",
       "urlNotAllowed": "Bu sayfa adresi arşivlenemez (özel veya desteklenmeyen URL).",
@@ -355,6 +353,14 @@
           "enable": "İzni Etkinleştir"
         },
         "footer": "Tarayıcı ayarlarından istediğiniz zaman iptal edebilirsiniz"
+      },
+      "identity": {
+        "title": "Google ile girişe izin ver",
+        "description": "Google ile giriş yapmak için PagePocket'in Chrome \"identity\" iznine ihtiyacı var. Yalnızca \"Google ile devam et\" seçildiğinde Google giriş penceresini açmak için kullanılır.",
+        "privacy": "Chrome onaylamanızı isteyebilir. Bu izni istediğiniz zaman Chrome uzantı ayarlarından iptal edebilirsiniz.",
+        "grant": "İzin ver",
+        "deny": "Şimdi değil",
+        "denied": "Google ile giriş bu izni gerektirir. Tekrar denemek için \"{{continueLabel}}\" düğmesine, ardından \"{{allowLabel}}\" düğmesine tıklayın."
       }
     },
     "generated": {

@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Logowanie przez Google zostało anulowane.",
       "cloudGoogleFailed": "Logowanie przez Google nie powiodło się. Spróbuj ponownie.",
       "textOnlyNotApplicable": "Nie dotyczy pobierania samego tekstu",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Logowanie hasłem zostało wycofane. Używasz starego konta z hasłem? Otwórz wysłany do Ciebie link do migracji."
     },
     "actions": {
       "title": "Akcje:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie.",
-      "invalidCredentials": "Nieprawidłowy adres e-mail lub hasło.",
-      "emailTaken": "Konto z tym adresem e-mail już istnieje.",
       "rateLimited": "Zbyt wiele żądań. Poczekaj chwilę i spróbuj ponownie.",
       "sessionFull": "Ta sesja osiągnęła limit rozmiaru.",
       "urlNotAllowed": "Tego adresu strony nie można zarchiwizować (prywatny lub nieobsługiwany adres URL).",
@@ -355,6 +353,14 @@
           "enable": "Włącz uprawnienie"
         },
         "footer": "Możesz cofnąć w dowolnym momencie w ustawieniach przeglądarki"
+      },
+      "identity": {
+        "title": "Zezwól na logowanie przez Google",
+        "description": "Aby zalogować się przez Google, PagePocket potrzebuje uprawnienia Chrome \"identity\". Służy ono wyłącznie do otwarcia okna logowania Google po wybraniu \"Kontynuuj przez Google\".",
+        "privacy": "Chrome może poprosić o potwierdzenie. W każdej chwili możesz cofnąć to uprawnienie w ustawieniach rozszerzeń Chrome.",
+        "grant": "Zezwól",
+        "deny": "Nie teraz",
+        "denied": "Logowanie przez Google wymaga tego uprawnienia. Aby spróbować ponownie, kliknij \"{{continueLabel}}\", a następnie \"{{allowLabel}}\"."
       }
     },
     "generated": {

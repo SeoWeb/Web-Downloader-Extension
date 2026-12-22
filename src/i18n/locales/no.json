@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google-innloggingen ble avbrutt.",
       "cloudGoogleFailed": "Google-innloggingen mislyktes. Prøv igjen.",
       "textOnlyNotApplicable": "Ikke aktuelt for nedlastinger med bare tekst",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Pålogging med passord er avviklet. Bruker du en gammel konto med passord? Åpne migreringslenken du har fått tilsendt."
     },
     "actions": {
       "title": "Handlinger:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Det oppstod en uventet feil. Prøv igjen.",
-      "invalidCredentials": "Feil e-postadresse eller passord.",
-      "emailTaken": "Det finnes allerede en konto med denne e-postadressen.",
       "rateLimited": "For mange forespørsler. Vent litt og prøv igjen.",
       "sessionFull": "Denne økten har nådd størrelsesgrensen.",
       "urlNotAllowed": "Denne sideadressen kan ikke arkiveres (privat eller ikke støttet URL).",
@@ -355,6 +353,14 @@
           "enable": "Aktiver tillatelse"
         },
         "footer": "Tilbakekall når som helst i nettleserinnstillingene"
+      },
+      "identity": {
+        "title": "Tillat Google-pålogging",
+        "description": "For å logge på med Google trenger PagePocket Chrome-tillatelsen \"identity\". Den brukes bare til å åpne Googles påloggingsvindu når du velger \"Fortsett med Google\".",
+        "privacy": "Chrome kan be deg bekrefte. Du kan når som helst trekke tilbake denne tillatelsen i Chromes utvidelsesinnstillinger.",
+        "grant": "Tillat",
+        "deny": "Ikke nå",
+        "denied": "Google-pålogging krever denne tillatelsen. Klikk på \"{{continueLabel}}\" og deretter på \"{{allowLabel}}\" for å prøve igjen."
       }
     },
     "generated": {

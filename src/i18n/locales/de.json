@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Die Google-Anmeldung wurde abgebrochen.",
       "cloudGoogleFailed": "Die Google-Anmeldung ist fehlgeschlagen. Bitte versuchen Sie es erneut.",
       "textOnlyNotApplicable": "Nicht anwendbar auf reine Text-Downloads",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Die Anmeldung mit Passwort wurde eingestellt. Sie nutzen noch ein altes Konto mit Passwort? Öffnen Sie den Migrationslink, den Sie erhalten haben."
     },
     "actions": {
       "title": "Aktionen:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Ein unerwarteter Fehler ist aufgetreten. Bitte versuchen Sie es erneut.",
-      "invalidCredentials": "E-Mail oder Passwort ist falsch.",
-      "emailTaken": "Ein Konto mit dieser E-Mail-Adresse existiert bereits.",
       "rateLimited": "Zu viele Anfragen. Bitte warten Sie einen Moment und versuchen Sie es erneut.",
       "sessionFull": "Diese Sitzung hat ihr Größenlimit erreicht.",
       "urlNotAllowed": "Diese Seitenadresse kann nicht archiviert werden (private oder nicht unterstützte URL).",
@@ -355,6 +353,14 @@
           "enable": "Berechtigung aktivieren"
         },
         "footer": "Jederzeit in den Browsereinstellungen widerrufbar"
+      },
+      "identity": {
+        "title": "Google-Anmeldung erlauben",
+        "description": "Für die Anmeldung mit Google benötigt PagePocket die Chrome-Berechtigung „identity“. Sie wird nur verwendet, um das Google-Anmeldefenster zu öffnen, wenn Sie „Weiter mit Google“ wählen.",
+        "privacy": "Chrome fragt eventuell nach einer Bestätigung. Sie können diese Berechtigung jederzeit in den Chrome-Erweiterungseinstellungen widerrufen.",
+        "grant": "Erlauben",
+        "deny": "Nicht jetzt",
+        "denied": "Die Google-Anmeldung benötigt diese Berechtigung. Um es erneut zu versuchen, klicken Sie auf „{{continueLabel}}“ und dann auf „{{allowLabel}}“."
       }
     },
     "generated": {

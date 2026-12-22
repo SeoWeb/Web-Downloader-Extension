@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Prijava z Googlom je bila preklicana.",
       "cloudGoogleFailed": "Prijava z Googlom ni uspela. Poskusite znova.",
       "textOnlyNotApplicable": "Ni uporabno za prenose samo besedila",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Prijava z geslom je bila ukinjena. Uporabljate star račun z geslom? Odprite povezavo za selitev, ki ste jo prejeli."
     },
     "actions": {
       "title": "Dejanja:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Prišlo je do nepričakovane napake. Poskusite znova.",
-      "invalidCredentials": "Napačen e-poštni naslov ali geslo.",
-      "emailTaken": "Račun s tem e-poštnim naslovom že obstaja.",
       "rateLimited": "Preveč zahtevkov. Počakajte trenutek in poskusite znova.",
       "sessionFull": "Ta seja je dosegla omejitev velikosti.",
       "urlNotAllowed": "Tega naslova strani ni mogoče arhivirati (zasebni ali nepodprti URL).",
@@ -355,6 +353,14 @@
           "enable": "Omogoči dovoljenje"
         },
         "footer": "Preklicati kadarkoli v nastavitvah brskalnika"
+      },
+      "identity": {
+        "title": "Dovoli prijavo z Googlom",
+        "description": "Za prijavo z Googlom PagePocket potrebuje dovoljenje Chrome \"identity\". Uporablja se samo za odpiranje Googlovega okna za prijavo, ko izberete \"Nadaljuj z Googlom\".",
+        "privacy": "Chrome vas lahko prosi za potrditev. To dovoljenje lahko kadar koli prekličete v nastavitvah razširitev Chrome.",
+        "grant": "Dovoli",
+        "deny": "Ne zdaj",
+        "denied": "Prijava z Googlom potrebuje to dovoljenje. Če želite poskusiti znova, kliknite \"{{continueLabel}}\" in nato \"{{allowLabel}}\"."
       }
     },
     "generated": {

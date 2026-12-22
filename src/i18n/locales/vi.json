@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Đã hủy đăng nhập Google.",
       "cloudGoogleFailed": "Đăng nhập Google thất bại. Vui lòng thử lại.",
       "textOnlyNotApplicable": "Không áp dụng cho các lượt tải xuống chỉ văn bản",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Đăng nhập bằng mật khẩu đã bị ngừng. Bạn đang dùng tài khoản cũ có mật khẩu? Hãy mở liên kết chuyển đổi đã được gửi cho bạn."
     },
     "actions": {
       "title": "Hành động:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Đã xảy ra lỗi không mong muốn. Vui lòng thử lại.",
-      "invalidCredentials": "Email hoặc mật khẩu không chính xác.",
-      "emailTaken": "Đã có tài khoản sử dụng email này.",
       "rateLimited": "Quá nhiều yêu cầu. Vui lòng chờ một lát rồi thử lại.",
       "sessionFull": "Phiên này đã đạt giới hạn kích thước.",
       "urlNotAllowed": "Không thể lưu trữ địa chỉ trang này (URL riêng tư hoặc không được hỗ trợ).",
@@ -355,6 +353,14 @@
           "enable": "Bật quyền"
         },
         "footer": "Thu hồi bất cứ lúc nào trong cài đặt trình duyệt"
+      },
+      "identity": {
+        "title": "Cho phép đăng nhập bằng Google",
+        "description": "Để đăng nhập bằng Google, PagePocket cần quyền \"identity\" của Chrome. Quyền này chỉ được dùng để mở cửa sổ đăng nhập Google khi bạn chọn \"Tiếp tục với Google\".",
+        "privacy": "Chrome có thể yêu cầu bạn xác nhận. Bạn có thể thu hồi quyền này bất kỳ lúc nào trong cài đặt tiện ích của Chrome.",
+        "grant": "Cho phép",
+        "deny": "Để sau",
+        "denied": "Đăng nhập bằng Google cần quyền này. Để thử lại, hãy nhấp vào \"{{continueLabel}}\" rồi nhấp vào \"{{allowLabel}}\"."
       }
     },
     "generated": {

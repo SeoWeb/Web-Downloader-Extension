@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Google-kirjautuminen peruttiin.",
       "cloudGoogleFailed": "Google-kirjautuminen epäonnistui. Yritä uudelleen.",
       "textOnlyNotApplicable": "Ei koske vain tekstin latauksia",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Salasanalla kirjautuminen on lopetettu. Käytätkö vanhaa salasanatiliä? Avaa sinulle lähetetty siirtolinkki."
     },
     "actions": {
       "title": "Toiminnot:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Tapahtui odottamaton virhe. Yritä uudelleen.",
-      "invalidCredentials": "Virheellinen sähköposti tai salasana.",
-      "emailTaken": "Tällä sähköpostiosoitteella on jo tili.",
       "rateLimited": "Liian monta pyyntöä. Odota hetki ja yritä uudelleen.",
       "sessionFull": "Tämä istunto on saavuttanut kokorajansa.",
       "urlNotAllowed": "Tämän sivun osoitetta ei voi arkistoida (yksityinen tai ei tuettu URL).",
@@ -355,6 +353,14 @@
           "enable": "Ota lupa käyttöön"
         },
         "footer": "Peruuta milloin tahansa selaimen asetuksissa"
+      },
+      "identity": {
+        "title": "Salli Google-kirjautuminen",
+        "description": "Googlella kirjautumiseen PagePocket tarvitsee Chromen \"identity\"-luvan. Sitä käytetään vain Googlen kirjautumisikkunan avaamiseen, kun valitset \"Jatka Googlella\".",
+        "privacy": "Chrome saattaa pyytää vahvistusta. Voit peruuttaa tämän luvan milloin tahansa Chromen laajennusasetuksista.",
+        "grant": "Salli",
+        "deny": "Ei nyt",
+        "denied": "Google-kirjautuminen tarvitsee tämän luvan. Yritä uudelleen napsauttamalla \"{{continueLabel}}\" ja sitten \"{{allowLabel}}\"."
       }
     },
     "generated": {

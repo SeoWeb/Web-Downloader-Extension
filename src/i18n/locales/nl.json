@@ -72,7 +72,7 @@
       "cloudGoogleCancelled": "Inloggen met Google is geannuleerd.",
       "cloudGoogleFailed": "Inloggen met Google is mislukt. Probeer het opnieuw.",
       "textOnlyNotApplicable": "Niet van toepassing op downloads met alleen tekst",
-      "cloudGoogleOnlyNote": "Password sign-in has been discontinued. Using an old password account? Open the migration link you were sent."
+      "cloudGoogleOnlyNote": "Inloggen met een wachtwoord is stopgezet. Gebruik je nog een oud account met wachtwoord? Open de migratielink die je hebt ontvangen."
     },
     "actions": {
       "title": "Acties:",
@@ -298,8 +298,6 @@
     },
     "errors": {
       "unknown": "Er is een onverwachte fout opgetreden. Probeer het opnieuw.",
-      "invalidCredentials": "Onjuist e-mailadres of wachtwoord.",
-      "emailTaken": "Er bestaat al een account met dit e-mailadres.",
       "rateLimited": "Te veel verzoeken. Wacht even en probeer het opnieuw.",
       "sessionFull": "Deze sessie heeft de groottelimiet bereikt.",
       "urlNotAllowed": "Dit pagina-adres kan niet worden gearchiveerd (privé of niet-ondersteunde URL).",
@@ -355,6 +353,14 @@
           "enable": "Toestemming inschakelen"
         },
         "footer": "Op elk moment intrekken in browserinstellingen"
+      },
+      "identity": {
+        "title": "Inloggen met Google toestaan",
+        "description": "Om met Google in te loggen heeft PagePocket de Chrome-machtiging \"identity\" nodig. Deze wordt alleen gebruikt om het Google-inlogvenster te openen wanneer je \"Doorgaan met Google\" kiest.",
+        "privacy": "Chrome kan je om bevestiging vragen. Je kunt deze machtiging op elk moment intrekken in de extensie-instellingen van Chrome.",
+        "grant": "Toestaan",
+        "deny": "Niet nu",
+        "denied": "Inloggen met Google vereist deze machtiging. Klik op \"{{continueLabel}}\" en daarna op \"{{allowLabel}}\" om het opnieuw te proberen."
       }
     },
     "generated": {
