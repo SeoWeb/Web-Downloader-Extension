@@ -362,6 +362,14 @@
           "enable": "Aktivera behörighet"
         },
         "footer": "Återkalla när som helst i webbläsarinställningar"
+      },
+      "identity": {
+        "title": "Tillåt Google-inloggning",
+        "description": "För att logga in med Google behöver PagePocket Chrome-behörigheten \"identity\". Den används bara för att öppna Googles inloggningsfönster när du väljer \"Fortsätt med Google\".",
+        "privacy": "Chrome kan be dig bekräfta. Du kan alltid logga in med e-post och lösenord och återkalla behörigheten när som helst i Chromes tilläggsinställningar.",
+        "grant": "Tillåt",
+        "deny": "Inte nu",
+        "denied": "Google-inloggning kräver den här behörigheten. Logga in med e-post och lösenord eller försök igen."
       }
     },
     "generated": {

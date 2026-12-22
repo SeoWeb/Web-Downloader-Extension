@@ -362,6 +362,14 @@
           "enable": "Iespējot atļauju"
         },
         "footer": "Atsaukt jebkurā laikā pārlūkprogrammas iestatījumos"
+      },
+      "identity": {
+        "title": "Atļaut pierakstīšanos ar Google",
+        "description": "Lai pierakstītos ar Google, PagePocket nepieciešama Chrome atļauja \"identity\". Tā tiek izmantota tikai Google pierakstīšanās loga atvēršanai, kad izvēlaties \"Turpināt ar Google\".",
+        "privacy": "Chrome var lūgt apstiprinājumu. Jūs vienmēr varat pierakstīties ar e-pastu un paroli un jebkurā laikā atsaukt atļauju Chrome paplašinājumu iestatījumos.",
+        "grant": "Atļaut",
+        "deny": "Ne tagad",
+        "denied": "Pierakstīšanās ar Google prasa šo atļauju. Pierakstieties ar e-pastu un paroli vai mēģiniet vēlreiz."
       }
     },
     "generated": {

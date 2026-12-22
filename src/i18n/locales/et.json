@@ -362,6 +362,14 @@
           "enable": "Luba"
         },
         "footer": "Tühistage igal ajal brauseri seadetes"
+      },
+      "identity": {
+        "title": "Luba Google'iga sisselogimine",
+        "description": "Google'iga sisselogimiseks vajab PagePocket Chrome'i õigust \"identity\". Seda kasutatakse ainult Google'i sisselogimisakna avamiseks, kui valite \"Jätka Google'iga\".",
+        "privacy": "Chrome võib paluda kinnitust. Saate alati sisse logida e-posti ja parooliga ning õiguse igal ajal Chrome'i laienduste seadetes tühistada.",
+        "grant": "Luba",
+        "deny": "Mitte praegu",
+        "denied": "Google'iga sisselogimine vajab seda õigust. Logige sisse e-posti ja parooliga või proovige uuesti."
       }
     },
     "generated": {

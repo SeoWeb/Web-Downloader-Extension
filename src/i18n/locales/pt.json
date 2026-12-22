@@ -362,6 +362,14 @@
           "enable": "Ativar permissão"
         },
         "footer": "Revogar a qualquer momento nas definições do navegador"
+      },
+      "identity": {
+        "title": "Permitir início de sessão com Google",
+        "description": "Para iniciar sessão com o Google, o PagePocket precisa da permissão \"identity\" do Chrome. É usada apenas para abrir a janela de início de sessão do Google quando escolhe \"Continuar com o Google\".",
+        "privacy": "O Chrome pode pedir-lhe confirmação. Pode sempre iniciar sessão com e-mail e palavra-passe e revogar a permissão a qualquer momento nas definições de extensões do Chrome.",
+        "grant": "Permitir",
+        "deny": "Agora não",
+        "denied": "O início de sessão com o Google precisa desta permissão. Inicie sessão com e-mail e palavra-passe ou tente novamente."
       }
     },
     "generated": {

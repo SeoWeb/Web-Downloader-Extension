@@ -348,6 +348,14 @@
           "enable": "許可を有効にする"
         },
         "footer": "ブラウザの設定でいつでも取り消せます"
+      },
+      "identity": {
+        "title": "Google ログインを許可",
+        "description": "Google でログインするには、PagePocket に Chrome の「identity」権限が必要です。「Google で続行」を選んだときに Google のログイン画面を開くためだけに使用されます。",
+        "privacy": "Chrome から確認を求められる場合があります。メールアドレスとパスワードでいつでもログインでき、Chrome の拡張機能設定からいつでも権限を取り消せます。",
+        "grant": "許可",
+        "deny": "今はしない",
+        "denied": "Google ログインにはこの権限が必要です。メールアドレスとパスワードでログインするか、もう一度お試しください。"
       }
     },
     "download": {

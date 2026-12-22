@@ -362,6 +362,14 @@
           "enable": "Berechtigung aktivieren"
         },
         "footer": "Jederzeit in den Browsereinstellungen widerrufbar"
+      },
+      "identity": {
+        "title": "Google-Anmeldung erlauben",
+        "description": "Für die Anmeldung mit Google benötigt PagePocket die Chrome-Berechtigung „identity“. Sie wird nur verwendet, um das Google-Anmeldefenster zu öffnen, wenn Sie „Mit Google fortfahren“ wählen.",
+        "privacy": "Chrome fragt eventuell nach einer Bestätigung. Sie können sich stattdessen jederzeit mit E-Mail und Passwort anmelden und die Berechtigung in den Chrome-Erweiterungseinstellungen widerrufen.",
+        "grant": "Erlauben",
+        "deny": "Nicht jetzt",
+        "denied": "Die Google-Anmeldung benötigt diese Berechtigung. Melden Sie sich mit E-Mail und Passwort an oder versuchen Sie es erneut."
       }
     },
     "generated": {

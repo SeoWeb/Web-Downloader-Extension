@@ -362,6 +362,14 @@
           "enable": "Omogoči dovoljenje"
         },
         "footer": "Preklicati kadarkoli v nastavitvah brskalnika"
+      },
+      "identity": {
+        "title": "Dovoli prijavo z Googlom",
+        "description": "Za prijavo z Googlom PagePocket potrebuje dovoljenje Chrome \"identity\". Uporablja se samo za odpiranje Googlovega okna za prijavo, ko izberete \"Nadaljuj z Googlom\".",
+        "privacy": "Chrome vas lahko prosi za potrditev. Vedno se lahko prijavite z e-pošto in geslom ter dovoljenje kadar koli prekličete v nastavitvah razširitev Chrome.",
+        "grant": "Dovoli",
+        "deny": "Ne zdaj",
+        "denied": "Prijava z Googlom potrebuje to dovoljenje. Prijavite se z e-pošto in geslom ali poskusite znova."
       }
     },
     "generated": {

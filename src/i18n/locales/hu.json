@@ -348,6 +348,14 @@
           "enable": "Engedélyezés"
         },
         "footer": "Bármikor visszavonható a böngésző beállításaiban"
+      },
+      "identity": {
+        "title": "Google-bejelentkezés engedélyezése",
+        "description": "A Google-bejelentkezéshez a PagePocketnek szüksége van a Chrome \"identity\" engedélyére. Csak a Google bejelentkezési ablakának megnyitására szolgál, amikor a \"Folytatás Google-fiókkal\" lehetőséget választja.",
+        "privacy": "A Chrome megerősítést kérhet. Mindig bejelentkezhet e-maillel és jelszóval, és az engedélyt bármikor visszavonhatja a Chrome bővítménybeállításaiban.",
+        "grant": "Engedélyezés",
+        "deny": "Most nem",
+        "denied": "A Google-bejelentkezéshez szükség van erre az engedélyre. Jelentkezzen be e-maillel és jelszóval, vagy próbálja újra."
       }
     },
     "download": {

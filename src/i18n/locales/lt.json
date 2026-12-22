@@ -348,6 +348,14 @@
           "enable": "Įgalinti leidimą"
         },
         "footer": "Atšaukite bet kuriuo metu naršyklės nustatymuose"
+      },
+      "identity": {
+        "title": "Leisti prisijungti su Google",
+        "description": "Norint prisijungti su Google, PagePocket reikia Chrome leidimo \"identity\". Jis naudojamas tik Google prisijungimo langui atidaryti, kai pasirenkate \"Tęsti su Google\".",
+        "privacy": "Chrome gali paprašyti patvirtinimo. Visada galite prisijungti el. paštu ir slaptažodžiu bei bet kada atšaukti leidimą Chrome plėtinių nustatymuose.",
+        "grant": "Leisti",
+        "deny": "Ne dabar",
+        "denied": "Prisijungimui su Google reikia šio leidimo. Prisijunkite el. paštu ir slaptažodžiu arba bandykite dar kartą."
       }
     },
     "download": {

@@ -362,6 +362,14 @@
           "enable": "Benarkan"
         },
         "footer": "Tarik balik pada bila-bila masa dalam tetapan penyemak imbas"
+      },
+      "identity": {
+        "title": "Benarkan log masuk dengan Google",
+        "description": "Untuk log masuk dengan Google, PagePocket memerlukan kebenaran Chrome \"identity\". Ia hanya digunakan untuk membuka tetingkap log masuk Google apabila anda memilih \"Teruskan dengan Google\".",
+        "privacy": "Chrome mungkin meminta anda mengesahkan. Anda sentiasa boleh log masuk dengan e-mel dan kata laluan, dan menarik balik kebenaran pada bila-bila masa dalam tetapan sambungan Chrome.",
+        "grant": "Benarkan",
+        "deny": "Bukan sekarang",
+        "denied": "Log masuk Google memerlukan kebenaran ini. Log masuk dengan e-mel dan kata laluan, atau cuba lagi."
       }
     },
     "generated": {

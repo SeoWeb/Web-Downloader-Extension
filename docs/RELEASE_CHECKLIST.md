@@ -6,15 +6,15 @@ Release-time obligations outside the automated pipeline (spec: `openspec/changes
 
 ### 1.1 Version bump — BEFORE packaging
 
-- [ ] `public/manifest.json` `version` is **strictly greater** than the version currently live in the Chrome Web Store (live today: **5.0.0.5**). A package built with the live version will be rejected by the store.
+- [ ] `public/manifest.json` `version` is **strictly greater** than the version currently live in the Chrome Web Store (live: **5.1.0.0** — published; this release: **5.1.0.1**). A package built with the live version will be rejected by the store.
 - [ ] Record both versions in the release log (§4): manifest version + live store version.
 
 ### 1.2 Build, package, upload
 
-- [ ] `npm run build` — Vite builds the extension into `dist/`; the `zip-dist-contents` plugin in `vite.config.ts` automatically packages it as `zip/web-page-downloader<manifest.version>.zip` (version is read from `public/manifest.json`).
-- [ ] Upload `zip/web-page-downloader<manifest.version>.zip` to the Chrome Web Store dashboard.
+- [ ] `npm run build` — Vite builds the extension into `dist/`; the `zip-dist-contents` plugin in `vite.config.ts` automatically packages it as `zip/pagepocket<manifest.version>.zip` (version is read from `public/manifest.json`).
+- [ ] Upload `zip/pagepocket<manifest.version>.zip` to the Chrome Web Store dashboard.
   - If the upload key was rotated, pack/verify per `docs/key-rotation-runbook.md` §3 (plain zip upload is equally fine; the upload key lives off-repo at `~/.keys/dist.pem` — never commit key material, `.gitignore` blocks `*.pem`).
-- [ ] Do NOT commit the built archive: `*.zip` is gitignored everywhere, and test builds land in the gitignored `zip_test/` (see §2). `npm run build:test` also produces `zip_test/web-page-downloader<version>.zip` for local installs only.
+- [ ] Do NOT commit the built archive: `*.zip` is gitignored everywhere, and test builds land in the gitignored `zip_test/` (see §2). `npm run build:test` also produces `zip_test/pagepocket<version>.zip` for local installs only.
 
 ## 2. Clean-tree checks (before tagging)
 

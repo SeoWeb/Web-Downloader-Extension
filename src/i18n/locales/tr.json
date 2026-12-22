@@ -362,6 +362,14 @@
           "enable": "İzni Etkinleştir"
         },
         "footer": "Tarayıcı ayarlarından istediğiniz zaman iptal edebilirsiniz"
+      },
+      "identity": {
+        "title": "Google ile girişe izin ver",
+        "description": "Google ile giriş yapmak için PagePocket'in Chrome \"identity\" iznine ihtiyacı var. Yalnızca \"Google ile devam et\" seçildiğinde Google giriş penceresini açmak için kullanılır.",
+        "privacy": "Chrome onaylamanızı isteyebilir. Her zaman e-posta ve şifreyle giriş yapabilir, izni istediğiniz zaman Chrome uzantı ayarlarından iptal edebilirsiniz.",
+        "grant": "İzin ver",
+        "deny": "Şimdi değil",
+        "denied": "Google ile giriş bu izni gerektirir. E-posta ve şifreyle giriş yapın veya tekrar deneyin."
       }
     },
     "generated": {

@@ -104,12 +104,12 @@
 
 ## 6. Production rollout (each step needs a separate explicit user approval)
 
-- [ ] 6.1 **⚠ PROD — explicit user approval required.** Deploy via the `deploy-to-production` skill (push to `pagepocket` triggers the CI-gated deploy; the deploy runs `alembic upgrade head` for `archive_db` → `004`).
-- [ ] 6.2 Read-only post-deploy checks:
+- [x] 6.1 **⚠ PROD — explicit user approval required.** Deploy via the `deploy-to-production` skill (push to `pagepocket` triggers the CI-gated deploy; the deploy runs `alembic upgrade head` for `archive_db` → `004`).
+- [x] 6.2 Read-only post-deploy checks:
   - `quota_reservations` row count stays small and drains;
   - `quota_reservation_swept` / boot-reclaim log lines;
   - no `Data too long for column 'title'` in the logs;
   - archive-service restart count and `journalctl -k | grep -i oom` over 24 h.
-- [ ] 6.3 Read-only: run `repair-quota-drift.py` as a dry run in production and present the report to the user (8-char prefixes only).
-- [ ] 6.4 **⚠ PROD — explicit user approval required.** Run `scripts/prod/backup-mysql.sh`, then `repair-quota-drift.py --apply --backup-file <dump>`. Keep the JSON snapshot.
-- [ ] 6.5 Read-only verification: re-run the dry run (expect zero drift), and check the admin dashboard drift warnings are gone for the repaired users.
+- [x] 6.3 Read-only: run `repair-quota-drift.py` as a dry run in production and present the report to the user (8-char prefixes only).
+- [x] 6.4 **⚠ PROD — explicit user approval required.** Run `scripts/prod/backup-mysql.sh`, then `repair-quota-drift.py --apply --backup-file <dump>`. Keep the JSON snapshot.
+- [x] 6.5 Read-only verification: re-run the dry run (expect zero drift), and check the admin dashboard drift warnings are gone for the repaired users.

@@ -362,6 +362,14 @@
           "enable": "Ativar permissão"
         },
         "footer": "Revogar a qualquer momento nas configurações do navegador"
+      },
+      "identity": {
+        "title": "Permitir login com Google",
+        "description": "Para entrar com o Google, o PagePocket precisa da permissão \"identity\" do Chrome. Ela é usada apenas para abrir a janela de login do Google quando você escolhe \"Continuar com o Google\".",
+        "privacy": "O Chrome pode pedir sua confirmação. Você sempre pode entrar com e-mail e senha e revogar a permissão a qualquer momento nas configurações de extensões do Chrome.",
+        "grant": "Permitir",
+        "deny": "Agora não",
+        "denied": "O login com Google precisa desta permissão. Entre com e-mail e senha ou tente novamente."
       }
     },
     "generated": {

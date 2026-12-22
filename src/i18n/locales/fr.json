@@ -353,6 +353,14 @@
           "enable": "Activer l'autorisation"
         },
         "footer": "Révoquer à tout moment dans les paramètres du navigateur"
+      },
+      "identity": {
+        "title": "Autoriser la connexion Google",
+        "description": "Pour se connecter avec Google, PagePocket a besoin de l'autorisation Chrome « identity ». Elle sert uniquement à ouvrir la fenêtre de connexion Google lorsque vous choisissez « Continuer avec Google ».",
+        "privacy": "Chrome peut vous demander de confirmer. Vous pouvez toujours vous connecter avec e-mail et mot de passe, et révoquer l'autorisation à tout moment dans les paramètres des extensions Chrome.",
+        "grant": "Autoriser",
+        "deny": "Pas maintenant",
+        "denied": "La connexion Google nécessite cette autorisation. Connectez-vous avec e-mail et mot de passe, ou réessayez."
       }
     },
     "download": {

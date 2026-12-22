@@ -362,6 +362,14 @@
           "enable": "Włącz uprawnienie"
         },
         "footer": "Możesz cofnąć w dowolnym momencie w ustawieniach przeglądarki"
+      },
+      "identity": {
+        "title": "Zezwól na logowanie przez Google",
+        "description": "Aby zalogować się przez Google, PagePocket potrzebuje uprawnienia Chrome \"identity\". Służy ono wyłącznie do otwarcia okna logowania Google po wybraniu \"Kontynuuj z Google\".",
+        "privacy": "Chrome może poprosić o potwierdzenie. Zawsze możesz zalogować się e-mailem i hasłem oraz w każdej chwili cofnąć uprawnienie w ustawieniach rozszerzeń Chrome.",
+        "grant": "Zezwól",
+        "deny": "Nie teraz",
+        "denied": "Logowanie przez Google wymaga tego uprawnienia. Zaloguj się e-mailem i hasłem lub spróbuj ponownie."
       }
     },
     "generated": {

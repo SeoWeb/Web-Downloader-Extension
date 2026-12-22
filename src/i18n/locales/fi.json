@@ -362,6 +362,14 @@
           "enable": "Ota lupa käyttöön"
         },
         "footer": "Peruuta milloin tahansa selaimen asetuksissa"
+      },
+      "identity": {
+        "title": "Salli Google-kirjautuminen",
+        "description": "Googlella kirjautumiseen PagePocket tarvitsee Chromen \"identity\"-luvan. Sitä käytetään vain Googlen kirjautumisikkunan avaamiseen, kun valitset \"Jatka Googlella\".",
+        "privacy": "Chrome saattaa pyytää vahvistusta. Voit aina kirjautua sähköpostilla ja salasanalla ja peruuttaa luvan milloin tahansa Chromen laajennusasetuksista.",
+        "grant": "Salli",
+        "deny": "Ei nyt",
+        "denied": "Google-kirjautuminen tarvitsee tämän luvan. Kirjaudu sähköpostilla ja salasanalla tai yritä uudelleen."
       }
     },
     "generated": {

@@ -348,6 +348,14 @@
           "enable": "Paganahin ang Pahintulot"
         },
         "footer": "Bawiin anumang oras sa mga setting ng browser"
+      },
+      "identity": {
+        "title": "Payagan ang pag-sign in gamit ang Google",
+        "description": "Para mag-sign in gamit ang Google, kailangan ng PagePocket ang \"identity\" na pahintulot ng Chrome. Ginagamit lang ito para buksan ang sign-in window ng Google kapag pinili mo ang \"Magpatuloy gamit ang Google\".",
+        "privacy": "Maaaring hilingin ng Chrome na kumpirmahin mo. Palagi kang makakapag-sign in gamit ang email at password, at maaari mong bawiin ang pahintulot anumang oras sa mga setting ng extension ng Chrome.",
+        "grant": "Payagan",
+        "deny": "Hindi ngayon",
+        "denied": "Kailangan ng Google sign-in ang pahintulot na ito. Mag-sign in gamit ang email at password, o subukang muli."
       }
     },
     "download": {

@@ -31,7 +31,7 @@ try {
   const zipTestDir = join(rootDir, "zip_test");
   if (!existsSync(zipTestDir)) mkdirSync(zipTestDir, { recursive: true });
 
-  const zipName = `web-page-downloader${manifest.version}.zip`;
+  const zipName = `pagepocket${manifest.version}.zip`;
   const zipPath = join(zipDir, zipName);
 
   if (existsSync(zipPath)) {

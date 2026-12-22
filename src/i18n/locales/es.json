@@ -362,6 +362,14 @@
           "enable": "Habilitar permiso"
         },
         "footer": "Revocar en cualquier momento en la configuración del navegador"
+      },
+      "identity": {
+        "title": "Permitir inicio de sesión con Google",
+        "description": "Para iniciar sesión con Google, PagePocket necesita el permiso \"identity\" de Chrome. Solo se usa para abrir la ventana de inicio de sesión de Google cuando eliges \"Continuar con Google\".",
+        "privacy": "Chrome puede pedirte que lo confirmes. Siempre puedes iniciar sesión con correo y contraseña, y revocar el permiso cuando quieras en la configuración de extensiones de Chrome.",
+        "grant": "Permitir",
+        "deny": "Ahora no",
+        "denied": "El inicio de sesión con Google necesita este permiso. Inicia sesión con correo y contraseña o inténtalo de nuevo."
       }
     },
     "generated": {

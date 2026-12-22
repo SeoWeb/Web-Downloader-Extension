@@ -362,6 +362,14 @@
           "enable": "Washa Idhini"
         },
         "footer": "Batilisha wakati wowote katika mipangilio ya kivinjari"
+      },
+      "identity": {
+        "title": "Ruhusu kuingia kwa Google",
+        "description": "Ili kuingia kwa Google, PagePocket inahitaji ruhusa ya Chrome \"identity\". Inatumika tu kufungua dirisha la kuingia la Google unapochagua \"Endelea na Google\".",
+        "privacy": "Chrome inaweza kukuomba uthibitishe. Unaweza kuingia kwa barua pepe na nenosiri wakati wowote, na kubatilisha ruhusa wakati wowote katika mipangilio ya viendelezi vya Chrome.",
+        "grant": "Ruhusu",
+        "deny": "Si sasa",
+        "denied": "Kuingia kwa Google kunahitaji ruhusa hii. Ingia kwa barua pepe na nenosiri, au jaribu tena."
       }
     },
     "generated": {

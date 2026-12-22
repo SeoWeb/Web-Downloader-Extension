@@ -348,6 +348,14 @@
           "enable": "Omogući dozvolu"
         },
         "footer": "Opozovite bilo kada u postavkama preglednika"
+      },
+      "identity": {
+        "title": "Dopusti prijavu putem Googlea",
+        "description": "Za prijavu putem Googlea PagePocket treba Chromeovo dopuštenje \"identity\". Koristi se samo za otvaranje Googleova prozora za prijavu kada odaberete \"Nastavi s Googleom\".",
+        "privacy": "Chrome vas može tražiti potvrdu. Uvijek se možete prijaviti e-poštom i lozinkom te dopuštenje bilo kada opozvati u postavkama proširenja Chromea.",
+        "grant": "Dopusti",
+        "deny": "Ne sada",
+        "denied": "Prijava putem Googlea treba ovo dopuštenje. Prijavite se e-poštom i lozinkom ili pokušajte ponovno."
       }
     },
     "download": {

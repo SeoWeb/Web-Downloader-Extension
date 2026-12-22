@@ -362,6 +362,14 @@
           "enable": "Activați permisiunea"
         },
         "footer": "Revocați oricând în setările browserului"
+      },
+      "identity": {
+        "title": "Permite conectarea cu Google",
+        "description": "Pentru conectarea cu Google, PagePocket are nevoie de permisiunea Chrome \"identity\". Este folosită doar pentru a deschide fereastra de conectare Google când alegeți \"Continuați cu Google\".",
+        "privacy": "Chrome vă poate cere confirmarea. Vă puteți conecta oricând cu e-mail și parolă și puteți revoca permisiunea oricând din setările extensiilor Chrome.",
+        "grant": "Permite",
+        "deny": "Nu acum",
+        "denied": "Conectarea cu Google necesită această permisiune. Conectați-vă cu e-mail și parolă sau încercați din nou."
       }
     },
     "generated": {

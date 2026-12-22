@@ -348,6 +348,14 @@
           "enable": "Abilita autorizzazione"
         },
         "footer": "Revoca in qualsiasi momento nelle impostazioni del browser"
+      },
+      "identity": {
+        "title": "Consenti l'accesso con Google",
+        "description": "Per accedere con Google, PagePocket ha bisogno dell'autorizzazione Chrome \"identity\". Viene usata solo per aprire la finestra di accesso Google quando scegli \"Continua con Google\".",
+        "privacy": "Chrome potrebbe chiederti una conferma. Puoi sempre accedere con email e password e revocare l'autorizzazione in qualsiasi momento nelle impostazioni delle estensioni di Chrome.",
+        "grant": "Consenti",
+        "deny": "Non ora",
+        "denied": "L'accesso con Google richiede questa autorizzazione. Accedi con email e password oppure riprova."
       }
     },
     "download": {

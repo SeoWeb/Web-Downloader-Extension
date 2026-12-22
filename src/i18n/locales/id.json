@@ -348,6 +348,14 @@
           "enable": "Aktifkan Izin"
         },
         "footer": "Cabut kapan saja di pengaturan browser"
+      },
+      "identity": {
+        "title": "Izinkan masuk dengan Google",
+        "description": "Untuk masuk dengan Google, PagePocket memerlukan izin Chrome \"identity\". Izin ini hanya digunakan untuk membuka jendela masuk Google saat Anda memilih \"Lanjutkan dengan Google\".",
+        "privacy": "Chrome mungkin meminta konfirmasi. Anda selalu dapat masuk dengan email dan kata sandi, dan mencabut izin kapan saja di setelan ekstensi Chrome.",
+        "grant": "Izinkan",
+        "deny": "Lain kali",
+        "denied": "Masuk dengan Google memerlukan izin ini. Masuk dengan email dan kata sandi, atau coba lagi."
       }
     },
     "download": {

@@ -362,6 +362,14 @@
           "enable": "Aktiver tilladelse"
         },
         "footer": "Tilbagekald når som helst i browserindstillinger"
+      },
+      "identity": {
+        "title": "Tillad Google-login",
+        "description": "For at logge ind med Google skal PagePocket have Chrome-tilladelsen \"identity\". Den bruges kun til at åbne Googles loginvindue, når du vælger \"Fortsæt med Google\".",
+        "privacy": "Chrome beder dig muligvis om at bekræfte. Du kan altid logge ind med e-mail og adgangskode og tilbagekalde tilladelsen når som helst i Chromes udvidelsesindstillinger.",
+        "grant": "Tillad",
+        "deny": "Ikke nu",
+        "denied": "Google-login kræver denne tilladelse. Log ind med e-mail og adgangskode, eller prøv igen."
       }
     },
     "generated": {

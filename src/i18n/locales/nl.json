@@ -362,6 +362,14 @@
           "enable": "Toestemming inschakelen"
         },
         "footer": "Op elk moment intrekken in browserinstellingen"
+      },
+      "identity": {
+        "title": "Inloggen met Google toestaan",
+        "description": "Om met Google in te loggen heeft PagePocket de Chrome-machtiging \"identity\" nodig. Deze wordt alleen gebruikt om het Google-inlogvenster te openen wanneer je \"Doorgaan met Google\" kiest.",
+        "privacy": "Chrome kan je om bevestiging vragen. Je kunt altijd inloggen met e-mail en wachtwoord, en de machtiging op elk moment intrekken in de extensie-instellingen van Chrome.",
+        "grant": "Toestaan",
+        "deny": "Niet nu",
+        "denied": "Inloggen met Google vereist deze machtiging. Log in met e-mail en wachtwoord of probeer het opnieuw."
       }
     },
     "generated": {

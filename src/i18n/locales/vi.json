@@ -362,6 +362,14 @@
           "enable": "Bật quyền"
         },
         "footer": "Thu hồi bất cứ lúc nào trong cài đặt trình duyệt"
+      },
+      "identity": {
+        "title": "Cho phép đăng nhập bằng Google",
+        "description": "Để đăng nhập bằng Google, PagePocket cần quyền \"identity\" của Chrome. Quyền này chỉ được dùng để mở cửa sổ đăng nhập Google khi bạn chọn \"Tiếp tục với Google\".",
+        "privacy": "Chrome có thể yêu cầu bạn xác nhận. Bạn luôn có thể đăng nhập bằng email và mật khẩu, và thu hồi quyền bất kỳ lúc nào trong cài đặt tiện ích của Chrome.",
+        "grant": "Cho phép",
+        "deny": "Để sau",
+        "denied": "Đăng nhập bằng Google cần quyền này. Hãy đăng nhập bằng email và mật khẩu hoặc thử lại."
       }
     },
     "generated": {

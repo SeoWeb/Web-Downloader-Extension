@@ -362,6 +362,14 @@
           "enable": "Povoliť povolenie"
         },
         "footer": "Kedykoľvek odvolať v nastaveniach prehliadača"
+      },
+      "identity": {
+        "title": "Povoliť prihlásenie cez Google",
+        "description": "Na prihlásenie cez Google potrebuje PagePocket oprávnenie Chrome \"identity\". Používa sa len na otvorenie prihlasovacieho okna Google, keď zvolíte \"Pokračovať cez Google\".",
+        "privacy": "Chrome vás môže požiadať o potvrdenie. Vždy sa môžete prihlásiť e-mailom a heslom a oprávnenie kedykoľvek odobrať v nastaveniach rozšírení Chrome.",
+        "grant": "Povoliť",
+        "deny": "Teraz nie",
+        "denied": "Prihlásenie cez Google vyžaduje toto oprávnenie. Prihláste sa e-mailom a heslom alebo to skúste znova."
       }
     },
     "generated": {

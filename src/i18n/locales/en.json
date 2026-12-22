@@ -362,6 +362,14 @@
           "enable": "Enable Permission"
         },
         "footer": "Revoke anytime in browser settings"
+      },
+      "identity": {
+        "title": "Allow Google sign-in",
+        "description": "To sign in with Google, PagePocket needs Chrome's \"identity\" permission. It is used only to open Google's sign-in window when you choose \"Continue with Google\".",
+        "privacy": "Chrome may ask you to confirm. You can always sign in with email and password instead, and you can revoke the permission any time in Chrome's extension settings.",
+        "grant": "Allow",
+        "deny": "Not now",
+        "denied": "Google sign-in needs this permission. Sign in with email and password instead, or try again."
       }
     },
     "generated": {

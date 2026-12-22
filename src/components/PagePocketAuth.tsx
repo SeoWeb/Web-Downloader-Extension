@@ -8,6 +8,11 @@ import { PagePocketAuthError } from "../background/pagepocket-client";
 import { GoogleSignInError } from "../background/google-auth";
 import { IS_GOOGLE_SIGN_IN_AVAILABLE } from "../common/pagepocket-mode";
 import { Checkbox } from "./Checkbox";
+import { GooglePermissionModal } from "./GooglePermissionModal";
+import {
+  hasIdentityPermission,
+  requestIdentityPermission,
+} from "../common/permissions";
 
 type AuthTab = "login" | "register";
 
@@ -65,6 +70,9 @@ export function PagePocketAuth() {
   // restart) behavior.
   const [keepSignedIn, setKeepSignedIn] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Optional `identity` permission: the explainer modal is shown only when
+  // the user picks Google sign-in and the permission is not granted yet.
+  const [showIdentityModal, setShowIdentityModal] = useState(false);
 
   const handleKeepSignedInChange = (checked: CheckedState) => {
     setKeepSignedIn(checked === true);
@@ -92,12 +100,20 @@ export function PagePocketAuth() {
   // easier-auth D4/D7 (task 3.5): the store runs launchWebAuthFlow +
   // POST /api/v1/auth/google; typed GoogleSignInError codes map to
   // friendly, localized messages — never raw provider errors.
-  const handleGoogleSignIn = async () => {
-    setError(null);
-
+  const runGoogleSignIn = async () => {
     try {
       await googleLogin(keepSignedIn);
     } catch (err) {
+      // Permission revoked between the panel check and the background
+      // flow (or never granted): answer with the explainer modal instead
+      // of a generic failure.
+      if (
+        err instanceof GoogleSignInError &&
+        err.code === "permission_required"
+      ) {
+        setShowIdentityModal(true);
+        return;
+      }
       // (google-sign-in-via-background) Panel-side diagnosis: the typed code
       // (or the raw failure if it is not a GoogleSignInError) lands in the
       // panel console alongside the background's own [GoogleSignIn] warn.
@@ -119,6 +135,39 @@ export function PagePocketAuth() {
     }
   };
 
+  // `identity` is an OPTIONAL manifest permission (so a store update never
+  // triggers Chrome's "new permissions" re-approval). Checked on every
+  // click — not cached — so a grant/revoke in chrome://extensions is
+  // always honoured without onAdded/onRemoved bookkeeping.
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    if (await hasIdentityPermission()) {
+      await runGoogleSignIn();
+    } else {
+      setShowIdentityModal(true);
+    }
+  };
+
+  // Modal "Allow" click: chrome.permissions.request() must be the FIRST
+  // call in the handler (user gesture; side panel context, never the
+  // service worker). Only after the grant does the background flow start.
+  const handleAllowIdentity = () => {
+    const request = requestIdentityPermission();
+    setShowIdentityModal(false);
+    void request.then((granted) => {
+      if (granted) {
+        void runGoogleSignIn();
+      } else {
+        setError(t("permissions.identity.denied"));
+      }
+    });
+  };
+
+  const handleCancelIdentity = () => {
+    setShowIdentityModal(false);
+    setError(t("permissions.identity.denied"));
+  };
+
   const switchTab = (newTab: AuthTab) => {
     setTab(newTab);
     setError(null);
@@ -126,6 +175,13 @@ export function PagePocketAuth() {
 
   return (
     <div className="animate-fade-in space-y-4">
+      {showIdentityModal && (
+        <GooglePermissionModal
+          onAllow={handleAllowIdentity}
+          onCancel={handleCancelIdentity}
+        />
+      )}
+
       {/* Header */}
       <div className="flex items-center gap-3 mb-2">
         <Cloud className="w-6 h-6 text-indigo-500" />

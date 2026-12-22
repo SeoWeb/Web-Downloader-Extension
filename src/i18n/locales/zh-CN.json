@@ -362,6 +362,14 @@
           "enable": "启用权限"
         },
         "footer": "随时在浏览器设置中撤销"
+      },
+      "identity": {
+        "title": "允许使用 Google 登录",
+        "description": "要使用 Google 登录，PagePocket 需要 Chrome 的“identity”权限。该权限仅在您选择“使用 Google 继续”时用于打开 Google 登录窗口。",
+        "privacy": "Chrome 可能会要求您确认。您始终可以使用邮箱和密码登录，并可随时在 Chrome 扩展程序设置中撤销该权限。",
+        "grant": "允许",
+        "deny": "暂不",
+        "denied": "Google 登录需要此权限。请使用邮箱和密码登录，或重试。"
       }
     },
     "generated": {
