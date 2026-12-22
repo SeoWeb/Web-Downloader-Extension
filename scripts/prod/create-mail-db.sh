@@ -123,12 +123,15 @@ MAIL_TABLE_GRANTS=(
 
 # §18/§18a table grants RE-ESTABLISHED on every run (this script regrants
 # the complete pagepocket_admin set after the REVOKE — kept in one place,
-# identical to create-admin-db-user.sh):
+# identical to create-admin-db-user.sh). The archive_db.quota_reservations
+# SELECT (fix-quota-meter-drift) is part of the same converged set: without
+# it a re-run of this script strips the admin pending-reservation columns.
 GRANT_TABLES=(
   "auth_db.users:SELECT"
   "auth_db.refresh_tokens:SELECT"
   "archive_db.pages:SELECT"
   "archive_db.user_quotas:SELECT"
+  "archive_db.quota_reservations:SELECT"
   "auth_db.migration_tokens:SELECT,INSERT,UPDATE"
   "auth_db.pro_grant_tokens:SELECT,INSERT,UPDATE"
 )
