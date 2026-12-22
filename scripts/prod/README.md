@@ -2232,7 +2232,9 @@ act; nginx site configs are edited ON THE HOST, repo copies are reference):
    env keys (0600, `.bak-<ts>`) and stages
    `~/.admin-page-staging/admin-api-token.conf` (0600).
 2. **sudo bundle** (printed verbatim by step 1 — run in order):
-   rsync UI → `/var/www/admin.pagepocket.app/` (`D755,F644`), install the
+   rsync UI → `/var/www/admin.pagepocket.app/` (`D755,F644`,
+   `--exclude '*.test.*' --delete-excluded` — unit tests are never
+   published), install the
    token conf from the staging file (`0600 root:root`), then
    `sudo htpasswd -c /etc/nginx/.htpasswd-admin <user>` (**interactive**;
    `-c` ONLY the first time — it truncates; later users:
@@ -2697,3 +2699,7 @@ any fresh bootstrap to converge.
 - Static UI: `rsync -rc --delete --chmod=D755,F644 scripts/prod/admin-page/
 /var/www/admin.pagepocket.app/` run as siim (the dir is siim-owned, so no
   sudo was needed); `app.js` sha256 matches the repo copy (6d3b1771…).
+  That command also published `error-message.test.mjs`; it was deleted from
+  the host the same day, and the command is now
+  `rsync -rc --delete --delete-excluded --exclude '*.test.*' --chmod=D755,F644
+  scripts/prod/admin-page/ /var/www/admin.pagepocket.app/`.

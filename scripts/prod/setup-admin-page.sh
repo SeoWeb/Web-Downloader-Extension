@@ -134,7 +134,7 @@ cat <<BUNDLE
 # 1. static UI (rsync from the HOST checkout — run this script there so the
 #    paths below resolve to the host's repo)
 sudo mkdir -p $UI_DEST
-sudo rsync -rc --delete --chmod=D755,F644 $UI_SRC/ $UI_DEST/
+sudo rsync -rc --delete --delete-excluded --exclude '*.test.*' --chmod=D755,F644 $UI_SRC/ $UI_DEST/
 
 # 2. admin API token — nginx include for location /api/ (0600 root:root;
 #    installed from the 0600 staging file so the token never hits argv/scrollback)
