@@ -26,7 +26,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 # Make `python main.py` work from a repo checkout (pagepocket/shared next to
@@ -83,6 +83,8 @@ from queries import (
 
 enforce_startup_config()
 configure_logging()
+
+logger = logging.getLogger(__name__)
 
 ADMIN_TOKEN_HEADER = "X-Admin-Token"
 MAIL_INGEST_HEADER = "X-Mail-Ingest-Token"
@@ -326,6 +328,89 @@ def _token_matches(provided: str, expected: str) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
+# -- Self-diagnosing grant failures (harden-admin-grants D5) ---------------
+# A REVOKE-first grant-script run whose list missed a privilege once turned
+# every admin mail endpoint into a bare 500 (2026-12-21). MySQL permission
+# denials are now answered with a JSON diagnosis naming the fix command and
+# logged with a stable, greppable marker. ONLY these errnos qualify:
+#   1142 ER_TABLEACCESS_DENIED_ERROR   "<PRIV> command denied ... for table"
+#   1143 ER_COLUMNACCESS_DENIED_ERROR  "... for column '<c>' in table '<t>'"
+#   1044 ER_DBACCESS_DENIED_ERROR      "Access denied for user ... to database"
+# NOT 1141 (ER_NONEXISTING_GRANT — a GRANT/REVOKE/SHOW GRANTS statement
+# error a denied query never raises) and NOT 1045 (login failure: a
+# credentials problem the fix command would not solve).
+GRANT_MISSING_MARKER = "admin_grant_missing"
+GRANT_MISSING_ERRNOS = frozenset({1142, 1143, 1044})
+GRANT_FIX_COMMAND = "scripts/prod/create-admin-db-user.sh --yes"
+GRANT_MISSING_HINT = (
+    f"admin DB user missing grants — run {GRANT_FIX_COMMAND} on the host"
+)
+
+_DENIED_PRIV_RE = re.compile(r"^\s*([A-Z][A-Z ]*?) command denied", re.IGNORECASE)
+_DENIED_TABLE_RE = re.compile(r"\bin table '([^']+)'|\bfor table '([^']+)'", re.IGNORECASE)
+_DENIED_DB_RE = re.compile(r"to database '([^']+)'", re.IGNORECASE)
+
+
+def _mysql_errno(exc: BaseException) -> tuple[int, str] | None:
+    """(errno, message) when ``exc`` is a DBAPI (pymysql) error, else None."""
+    args = getattr(exc, "args", None)
+    if not args or not isinstance(args[0], int) or isinstance(args[0], bool):
+        return None
+    if not type(exc).__module__.startswith("pymysql"):
+        return None
+    return args[0], str(args[1]) if len(args) > 1 else ""
+
+
+def _find_grant_error(exc: BaseException):
+    """Walk the chain (SQLAlchemy ``.orig``, ``__cause__``, ``__context__``)
+    for a MySQL permission denial. Returns (errno, message, sql) or None."""
+    seen: set[int] = set()
+    stack: list[tuple[BaseException, str]] = [(exc, "")]
+    while stack:
+        cur, sql_text = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        sql_text = getattr(cur, "statement", None) or sql_text
+        hit = _mysql_errno(cur)
+        if hit is not None and hit[0] in GRANT_MISSING_ERRNOS:
+            return hit[0], hit[1], sql_text or ""
+        for nxt in (getattr(cur, "orig", None), cur.__cause__, cur.__context__):
+            if isinstance(nxt, BaseException):
+                stack.append((nxt, sql_text))
+    return None
+
+
+def parse_grant_error(errno: int, message: str, sql_text: str = "") -> tuple[str, str]:
+    """(privilege, table) from a MySQL permission-denied message.
+
+    ``table`` is ``schema.table`` when the schema is in the message or can
+    be read off the failing statement, the bare table name otherwise, and
+    ``schema.*`` for a database-level (1044) denial. ``unknown`` when the
+    text does not parse.
+    """
+    privilege = "unknown"
+    table = "unknown"
+    m = _DENIED_PRIV_RE.search(message or "")
+    if m:
+        privilege = " ".join(m.group(1).upper().split())
+    if errno == 1044:
+        d = _DENIED_DB_RE.search(message or "")
+        if d:
+            table = f"{d.group(1)}.*"
+        return privilege, table
+    t = _DENIED_TABLE_RE.search(message or "")
+    if t:
+        table = t.group(1) or t.group(2)
+        if "." not in table and sql_text:
+            q = re.search(
+                r"`?([A-Za-z0-9_$]+)`?\.`?" + re.escape(table) + r"`?\b", sql_text
+            )
+            if q:
+                table = f"{q.group(1)}.{table}"
+    return privilege, table
+
+
 def create_app(
     engine=None,
     expected_token: str | None = None,
@@ -383,6 +468,39 @@ def create_app(
         redoc_url=None,
         openapi_url=None,  # read-only surface = the routes below; no schema publishing
     )
+
+    @app.exception_handler(Exception)
+    async def grant_failure_handler(request, exc):
+        """Self-diagnosing 500 for missing DB grants (design D5).
+
+        Matches only MySQL errnos 1142/1143/1044 anywhere in the exception
+        chain; everything else keeps the previous bare plain-text 500
+        (Starlette's ServerErrorMiddleware still re-raises, so the
+        traceback is logged exactly as before)."""
+        found = _find_grant_error(exc)
+        if found is None:
+            return PlainTextResponse("Internal Server Error", status_code=500)
+        errno, message, sql_text = found
+        privilege, table = parse_grant_error(errno, message, sql_text)
+        logger.error(
+            '%s errno=%s privilege=%s table=%s route=%s %s fix="run %s on the host"',
+            GRANT_MISSING_MARKER,
+            errno,
+            privilege,
+            table,
+            request.method,
+            request.url.path,
+            GRANT_FIX_COMMAND,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": GRANT_MISSING_MARKER,
+                "table": table,
+                "privilege": privilege,
+                "hint": GRANT_MISSING_HINT,
+            },
+        )
 
     @app.middleware("http")
     async def admin_token_guard(request, call_next):

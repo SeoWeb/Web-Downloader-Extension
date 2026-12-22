@@ -450,6 +450,22 @@ and the compose changes interlock (prod compose requires `REDIS_PASSWORD`).
    commit (falls back to deploying everything when unknown), not
    `github.event.before`.
 
+**Post-deploy admin check (harden-admin-grants; operator, on the host, no
+sudo — after EVERY backend deploy, once the health gate above passed):**
+
+```bash
+cd /var/www/Web-Downloader-Extension
+bash scripts/prod/verify-admin-grants.sh   # EXPECT: "VERDICT: OK — zero drift", exit 0
+bash scripts/prod/smoke-admin.sh           # EXPECT: every check PASS, "VERDICT: PASS", exit 0
+```
+
+Record both verdicts in the deploy log / the `docs/RELEASE_CHECKLIST.md`
+release log. The gateway health gate does NOT cover the admin surface: on
+2026-12-21 every admin mail endpoint returned 500 while
+`/api/admin/users` answered 200. Drift → converge per "Admin DB grant
+convergence" (§19a); smoke exit 2 (`INCOMPLETE`, e.g. zero users) is not a
+pass — record the WARNING.
+
 Frontend deploys are CI-gated too (D13/4.3 + 1.1/D1): `deploy-frontend`
 asserts `needs.ci-gate.result == 'success'` BY VALUE (plus backend
 success/skipped), so a frontend-only push can no longer ship with red or
@@ -693,6 +709,11 @@ coordinate the change with the nginx operator.
    restart so the overlay's scoped `DB_URL`s go live
 5. verifies gateway `GET /api/v1/health` + no unhealthy containers
 
+It also converges the admin dashboard user `pagepocket_admin` (REVOKE-first)
+onto the canonical set in `lib-admin-grants.sh` — a privilege-destructuring
+operation: follow it with `verify-admin-grants.sh` + `smoke-admin.sh`
+(§19a rule 1; the script prints this as its `NEXT:` line).
+
 Cross-schema access then FAILS at the database level (grants are the
 boundary, not convention). Fresh datadirs are seeded by the mysql
 container's `init-users.sh` from the same env values — no drift.
@@ -894,11 +915,13 @@ authoritative dump + snapshot; keep both.
 
 `admin-service` now also SELECTs `archive_db.quota_reservations` (pending
 reservation count/bytes per user). The least-privilege `pagepocket_admin`
-user is granted EXACTLY the tables the service reads — add
-`archive_db.quota_reservations` to `GRANT_TABLES` in
-`scripts/prod/create-admin-db-user.sh` (and the matching list in
-`scripts/prod/rotate-db-users.sh`, §12/§18) and re-run it as part of this
-deploy, otherwise the admin users/detail endpoints fail at the database.
+user is granted EXACTLY the tables the service reads —
+`archive_db.quota_reservations` is part of the canonical set in
+`scripts/prod/lib-admin-grants.sh` (the single source of truth since
+harden-admin-grants, §19a; it was originally added to the per-script lists,
+which no longer exist). Re-run `create-admin-db-user.sh` as part of this
+deploy, then `verify-admin-grants.sh` + `smoke-admin.sh`, otherwise the
+admin users/detail endpoints fail at the database.
 
 ## Memory limits & host swap (7A.5/7A.7, D11)
 
@@ -1318,12 +1341,15 @@ the repo and on the host together.
 | `systemd/pagepocket-monolith-health.*` | 2-min detection-only monolith health timer (§4b — install steps in the unit headers): oneshot service `User=siim`, `NoNewPrivileges=yes`, ExecStarts the root-owned `/usr/local/sbin/pagepocket-monolith-health`; no restart action, no sudoers rule (§4b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `restore-drill.sh`                     | restore a backup into `<db>_drill_<ts>` (explicitly CREATEd), verify row counts vs source, run the scratch-only canary (marker row asserted ABSENT from the source DB), drop scratch (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `rotate-credentials.sh`                | generate + install MySQL credentials in host env files, ALTER USER in both containers, scoped recreates, health verification (dry-run by default). Monolith recreate is overlay-safe: runs `docker compose -f docker-compose.yml -f docker-compose.pagepocket.yml` in server/ (equivalently guarded by the REQUIRED COMPOSE_FILE line in server/.env)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `rotate-db-users.sh`                   | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only) + the read-only admin user `pagepocket_admin` (SELECT on four tables, §18), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `rotate-db-users.sh`                   | create/rotate the per-service least-privilege users (`pagepocket_<svc>` → own schema only) + the admin dashboard user `pagepocket_admin` (the canonical 9-grant set from `lib-admin-grants.sh`, REVOKE-first, §18/§19a), write `DB_PASSWORD_*` into `pagepocket/.env`, cutover recreate + health verification (dry-run by default; D12/2.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `roll-redis-password.sh`               | set `REDIS_PASSWORD`, coordinated redis-first rolling restart, AUTH + health verification (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `setup-admin-page.sh`                  | provision the admin dashboard vhost inputs (§18): generate-if-missing `ADMIN_API_TOKEN` + `DB_PASSWORD_ADMIN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated), stage the nginx token conf as a 0600 file, print the exact sudo bundle (rsync UI → `/var/www/admin.pagepocket.app/`, token conf install, INTERACTIVE htpasswd, port-80 edit, §15b cert expand, 443 site, reload, Cloudflare DNS). Runs as siim, never calls sudo (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `create-admin-db-user.sh`              | one-time admin DB user (§18/§18a): `pagepocket_admin`@`%` with SELECT ONLY on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas`, `archive_db.quota_reservations` plus SELECT,INSERT,UPDATE on `auth_db.migration_tokens` (REVOKE-first convergence), evidence via SHOW GRANTS + a live probe (SELECT-ok ×6, migration_tokens INSERT/UPDATE-ok rolled back, users UPDATE-denied); no container restarts (dry-run by default)                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `create-admin-db-user.sh`              | admin DB user (§18/§18a/§19a): `pagepocket_admin`@`%` converged (REVOKE-first) onto the canonical 9-grant set from `lib-admin-grants.sh` — no list of its own; evidence via SHOW GRANTS + a live probe (SELECT-ok on every granted table + both mail tables, migration_tokens/pro_grant_tokens INSERT/UPDATE-ok rolled back, users UPDATE-denied); no container restarts. `[--dry-run\|--yes\|--print-grants]`, dry-run by default; ends with `NEXT: verify-admin-grants.sh && smoke-admin.sh` |
+| `lib-admin-grants.sh`                  | SOURCED, never run: the ONE canonical `pagepocket_admin` grant set (`ADMIN_SCHEMA_GRANTS` / `ADMIN_TABLE_GRANTS`) + `admin_grant_lines` (the only GRANT emitter; schema wildcard never backtick-quoted) + `admin_grants_summary`. A new admin table's privilege is added HERE and in the pinned set of `pagepocket/tests/test_admin_grant_scripts.py`, in the feature's own change (§19a) |
+| `verify-admin-grants.sh`               | READ-ONLY live drift check (§19a): `SHOW GRANTS FOR 'pagepocket_admin'@'%'` (root creds via a 0600 defaults file inside the container) diffed per privilege per object against the lib; ignores the `USAGE ON *.*` baseline, masks `IDENTIFIED BY`, fails on unparseable lines. Exit 0 zero drift / 1 drift (MISSING/EXTRA table) / 2 user missing / 3 unparseable or query error. `--input FILE` parses saved output offline |
+| `smoke-admin.sh`                       | GET-only smoke of EVERY admin read surface (§19a): users (+quota fields), user detail (+`stats` quota fields), pages, emails, mail list, templates, template detail — never `GET /api/admin/mail/{id}` (marks mail read). Token `ADMIN_API_TOKEN` from `pagepocket/.env` (header file, never argv), target `ADMIN_SMOKE_URL`/`--url` (default `http://127.0.0.1:8091`; never `BASE_URL`). Exit 0 pass / 1 fail / 2 INCOMPLETE (zero users/templates → SKIP + WARNING) / 64 config; `--json`. A route rename must update it in the same change |                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `setup-mail-inbox.sh`                  | provision the admin mail inbox env keys (§19): generate-if-missing `MAIL_INGEST_TOKEN` in `pagepocket/.env` (0600, reuse-on-rerun — never rotated; values never printed, only masked lengths), WARN loudly if the owner-provided `SMTP_PASSWORD` is missing (never generated; outbound is backend → Cloudflare Email Service SMTP — no relay keys), print the post-steps checklist (create-mail-db.sh → Cloudflare worker deploy per `cloudflare/email-worker/README.md` → operator-ensure `SMTP_*`/`MAIL_FROM` + admin-service restart → sudo vhost edit for the ingest location → probes). Runs as siim, never calls sudo (dry-run by default)
-| `create-mail-db.sh`                    | one-time mail inbox schema (§19): `mail_db` (utf8mb4, init.sql-style) + `mail_db.emails` (§19 schema, `provider_message_id` UNIQUE dedupe key, template-send columns `user_id`/`template_id`/`template_name` with `idx_user`/`idx_template`) + `mail_db.email_templates` (reusable outbound templates; the "Google login switch" seed is INSERT IGNORE with a fixed id — re-runs never overwrite owner edits) + `pagepocket_admin` grant convergence — SELECT,INSERT,UPDATE on `mail_db.*` plus DELETE on `email_templates` ONLY (template definitions are hard-deleted; sent rows keep their denormalized `template_name` — `emails` history is never deletable) plus the re-granted §18/§18a tables (REVOKE ALL first; no DDL), evidence via SHOW GRANTS + rolled-back INSERT/UPDATE/SELECT probe (zero residue) + rolled-back templates INSERT+DELETE probe + DELETE-denied probe; no container restarts (dry-run by default)
+| `create-mail-db.sh`                    | one-time mail inbox schema (§19): `mail_db` (utf8mb4, init.sql-style) + `mail_db.emails` (§19 schema, `provider_message_id` UNIQUE dedupe key, template-send columns `user_id`/`template_id`/`template_name` with `idx_user`/`idx_template`) + `mail_db.email_templates` (reusable outbound templates; the "Google login switch" seed is INSERT IGNORE with a fixed id — re-runs never overwrite owner edits) + `pagepocket_admin` grant convergence onto the canonical 9-grant set from `lib-admin-grants.sh` (REVOKE ALL first; no DDL; no list of its own) — incl. SELECT,INSERT,UPDATE on `mail_db.*` plus DELETE on `email_templates` ONLY (template definitions are hard-deleted; sent rows keep their denormalized `template_name` — `emails` history is never deletable), `--print-grants` mode, evidence via SHOW GRANTS + rolled-back INSERT/UPDATE/SELECT probe (zero residue) + rolled-back templates INSERT+DELETE probe + DELETE-denied probe; no container restarts (dry-run by default)
 | `archive-maintenance/loop.py`          | the 5.9 sidecar loop (RetryPendingIndexing / SweepOrphanR2Objects over mTLS)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `repair-quota-drift.py`                | one-off quota meter drift repair (fix-quota-meter-drift D10, §8b): dry-run by default (report per drifting user, no writes), refuses without the `quota_reservations` ledger; `--apply` needs a fresh `--backup-file` (< 1 h) + writes a JSON snapshot of every changed `user_quotas` row first, then lowers counters per user under `FOR UPDATE` (raise only with `--allow-increase`; `--skip-backup-check` needs `--yes`); runs INSIDE the archive-service container via `python - < script`. **Production apply requires explicit user approval**                                                                                                                                                                                                                                                                                                                                    |
 
@@ -2169,7 +2195,7 @@ backend, both behind nginx basic auth, reachable only through Cloudflare
 | API       | `location /api/` → `http://127.0.0.1:8091` (admin-service, loopback only, JSON under `/api/admin/*` + `/healthz`)                                                                                                                                                                             |
 | Auth 1    | HTTP basic auth on the WHOLE vhost — `/etc/nginx/.htpasswd-admin` (`0640 root:www-data`), password chosen INTERACTIVELY by the user, never in scripts/repo                                                                                                                                    |
 | Auth 2    | nginx injects `X-Admin-Token: <ADMIN_API_TOKEN>` toward :8091 only (include `/etc/nginx/admin-api-token.conf`, `0600 root:root`); the token never reaches a browser                                                                                                                           |
-| DB        | `pagepocket_admin`@`%` — **SELECT-only** on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas`, `archive_db.quota_reservations`, plus SELECT+INSERT+UPDATE on **`auth_db.migration_tokens`** — the ONE write-scoped table (one-time Google migration links, §18a; no DELETE/DDL anywhere) |
+| DB        | `pagepocket_admin`@`%` — the canonical 9-grant set defined ONCE in `scripts/prod/lib-admin-grants.sh` (§19a): SELECT on `auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`, `archive_db.user_quotas`, `archive_db.quota_reservations`; SELECT+INSERT+UPDATE on `auth_db.migration_tokens` and `auth_db.pro_grant_tokens` (one-time links, §18a); SELECT+INSERT+UPDATE on `mail_db.*` and DELETE on `mail_db.email_templates` only (§19). No DDL/global grants; user-data tables stay read-only |
 
 Repo artifacts (reference/provisioning only — the host rollout is an operator
 act; nginx site configs are edited ON THE HOST, repo copies are reference):
@@ -2179,10 +2205,14 @@ act; nginx site configs are edited ON THE HOST, repo copies are reference):
   expansion note)
 - `scripts/prod/setup-admin-page.sh` — host-side provisioning as siim
   (env keys + token staging file) and printer of the exact sudo bundle
-- `scripts/prod/create-admin-db-user.sh` — one-time `pagepocket_admin`
-  creation (no sudo; `docker exec pagepocket-mysql-1`), with a live
-  least-privilege probe: SELECT-ok on all five tables, INSERT/UPDATE-ok on
-  `auth_db.migration_tokens` (rolled back), UPDATE-denied on `auth_db.users`
+- `scripts/prod/create-admin-db-user.sh` — `pagepocket_admin` creation and
+  REVOKE-first convergence onto the lib's canonical set (no sudo;
+  `docker exec pagepocket-mysql-1`), with a live least-privilege probe:
+  SELECT-ok on every granted table, INSERT/UPDATE-ok on the two link tables
+  (rolled back), UPDATE-denied on `auth_db.users`
+- `scripts/prod/lib-admin-grants.sh`, `verify-admin-grants.sh`,
+  `smoke-admin.sh` — the canonical grant set, the read-only live drift
+  check and the admin smoke (§19a)
 - `scripts/prod/admin-page/` — the static UI (index.html/style.css/app.js,
   separate change)
 
@@ -2222,10 +2252,11 @@ act; nginx site configs are edited ON THE HOST, repo copies are reference):
 6. **siim, no sudo** — `bash scripts/prod/create-admin-db-user.sh` (dry-run)
    → `--yes`. Creates the user + runs the least-privilege probe.
    (Future rotations: `rotate-db-users.sh` includes it; re-running
-   `create-admin-db-user.sh` REVOKEs first, converging to the §18a grant set.
-   **After the google-only-auth deploy, RE-RUN it with `--yes` on the host**
-   — the pre-feature grant set cannot INSERT migration_tokens, so link
-   generation would 500 until the grants converge; see §18a.)
+   `create-admin-db-user.sh` REVOKEs first, converging to the canonical
+   set in `lib-admin-grants.sh`, §19a.)
+   **Then `bash scripts/prod/verify-admin-grants.sh` (expect zero drift)
+   + `bash scripts/prod/smoke-admin.sh` (expect all checks 200, exit 0)** —
+   the run is not done until both pass (§19a rule 1).
 7. **Cloudflare dashboard (user, manual — no API token on file)**: add a
    PROXIED A/CNAME record `admin` → same target as `app`/`pagepocket`.
 8. Record the probe results below.
@@ -2237,8 +2268,14 @@ act; nginx site configs are edited ON THE HOST, repo copies are reference):
 curl -sI https://admin.pagepocket.app/
 # EXPECT: 401 (no creds) — proves the vhost + basic auth + CF path
 curl -s -u <user> https://admin.pagepocket.app/ -o /dev/null -w '%{http_code}\n'
-# EXPECT: 200 (UI); then curl -su <user> https://admin.pagepocket.app/api/admin/<endpoint>
+# EXPECT: 200 (UI); then curl -su <user> https://admin.pagepocket.app/api/admin/users
 # EXPECT: JSON (nginx → :8091 proxy works; NO X-Admin-Token visible in the response)
+#   This proves only the vhost/proxy path. The SERVICE-level check is the
+#   admin smoke over every read surface (on the host, loopback, no basic auth):
+#     bash scripts/prod/verify-admin-grants.sh && bash scripts/prod/smoke-admin.sh
+#   EXPECT: zero drift, then every smoke check PASS (exit 0). A single
+#   /api/admin/<endpoint> probe is NOT enough — on 2026-12-21 /users
+#   answered 200 while every mail endpoint returned 500.
 #   service health itself is loopback-only on the host (NOT exposed through the
 #   vhost — /healthz would hit the static location): curl -s http://127.0.0.1:8091/healthz
 
@@ -2276,19 +2313,20 @@ mistake passes `-t`).
    `/etc/nginx/admin-api-token.conf`, `/etc/nginx/.htpasswd-admin`.
    `ADMIN_API_TOKEN` / `DB_PASSWORD_ADMIN` may stay in `pagepocket/.env`
    (documented §2-style keys; unused values are inert).
-4. **DB grants are left in place and harmless**: `pagepocket_admin` is
-   SELECT-only on four tables plus SELECT/INSERT/UPDATE on
-   `auth_db.migration_tokens` — it grants access to nothing beyond what
-   the dashboard already showed/wrote. Full removal (optional):
+4. **DB grants are left in place and harmless**: `pagepocket_admin` holds
+   only the canonical set from `lib-admin-grants.sh` (read-only on user
+   data; writes limited to the two link tables and the mail inbox) — it
+   grants access to nothing beyond what the dashboard already showed/wrote. Full removal (optional):
    `DROP USER 'pagepocket_admin'@'%';` (grants vanish with the user).
 
-**Note (by design): the admin DB user is read-only everywhere except ONE
-table.** No DELETE/DDL/global grants on anything; the single write surface
-is `auth_db.migration_tokens` (SELECT+INSERT+UPDATE — one-time Google
-migration links, §18a). The user-data tables stay strictly SELECT-only,
-verified live by `create-admin-db-user.sh` (the UPDATE-on-users probe must
-be DENIED) and re-converged by every `rotate-db-users.sh` run (REVOKE
-before the per-table grants).
+**Note (by design): the admin DB user is read-only on user data.** No
+DDL/global grants; the write surfaces are the two link tables
+(`auth_db.migration_tokens`, `auth_db.pro_grant_tokens` — SELECT+INSERT+UPDATE,
+§18a) and the mail inbox (`mail_db.*` SELECT+INSERT+UPDATE, DELETE on
+`mail_db.email_templates` only, §19). The user-data tables stay strictly
+SELECT-only, verified live by `create-admin-db-user.sh` (the
+UPDATE-on-users probe must be DENIED) and re-converged by every
+REVOKE-first script run onto the lib's set (§19a).
 
 ### 18a. One-time Google migration links (google-only-auth release)
 
@@ -2352,11 +2390,12 @@ Artifacts:
   init.sql): `emails` (incl. the template-send columns `user_id` /
   `template_id` / `template_name`) + `email_templates` with the seeded
   "Google login switch" template (INSERT IGNORE + fixed id — see Templates
-  below) + `pagepocket_admin` grant convergence (SELECT,INSERT,UPDATE on
-  `mail_db.*` + DELETE on `email_templates` ONLY — the backend hard-deletes
+  below) + `pagepocket_admin` grant convergence onto the canonical
+  9-grant set from `lib-admin-grants.sh` (§19a) — incl. SELECT,INSERT,UPDATE
+  on `mail_db.*` + DELETE on `email_templates` ONLY (the backend hard-deletes
   template definitions, sent rows keep their denormalized `template_name`,
-  so the `emails` history is never deletable — + re-granted §18/§18a set;
-  REVOKE-first, probes, dry-run default)
+  so the `emails` history is never deletable); REVOKE-first, probes,
+  dry-run default
 - `scripts/prod/setup-mail-inbox.sh` — generates-if-missing
   `MAIL_INGEST_TOKEN` into `pagepocket/.env` (0600, `.bak-<ts>`,
   reuse-on-rerun, never rotated; values never printed) and WARNS loudly if
@@ -2453,7 +2492,10 @@ admin-service`).
    review) → `--yes`: `mail_db.emails` + `mail_db.email_templates` (incl.
    the INSERT IGNORE "Google login switch" seed) + grant convergence (incl.
    the rolled-back INSERT/UPDATE/SELECT probe, the rolled-back templates
-   INSERT+DELETE probe and the DELETE-denied probe).
+   INSERT+DELETE probe and the DELETE-denied probe). **Then
+   `bash scripts/prod/verify-admin-grants.sh` (expect zero drift) +
+   `bash scripts/prod/smoke-admin.sh` (expect all checks 200, exit 0)** —
+   the grant step is not done until both pass (§19a rule 1).
 2. **siim, no sudo** — `bash scripts/prod/setup-mail-inbox.sh` (dry-run) →
    `--yes`: writes the ingest token into `pagepocket/.env` (0600, backed
    up); heed its loud WARNING if `SMTP_PASSWORD` is still missing.
@@ -2555,5 +2597,79 @@ curl -sI https://admin.pagepocket.app/api/admin/overview   # EXPECT: 401
 4. `mail_db` is untouched by all of the above; `DROP DATABASE mail_db;`
    only if decommissioning the feature entirely (data loss), and
    `REVOKE SELECT, INSERT, UPDATE ON mail_db.*; REVOKE DELETE ON
-   mail_db.email_templates FROM 'pagepocket_admin'@'%';` then re-run
-   `create-admin-db-user.sh --yes` to restore the §18 set.
+   mail_db.email_templates FROM 'pagepocket_admin'@'%';` — but note the
+   lib's canonical set still contains the mail grants, so decommissioning
+   also means removing them from `lib-admin-grants.sh` + the CI pinned set
+   in the same change (§19a rule 2); then `create-admin-db-user.sh --yes`
+   + `verify-admin-grants.sh`.
+
+## 19a. Admin DB grant convergence (harden-admin-grants)
+
+The admin dashboard DB user `pagepocket_admin`@`'%'` has ONE canonical
+privilege set, defined in `scripts/prod/lib-admin-grants.sh` and sourced by
+the three scripts that provision it. Production holds exactly these 9 grants:
+
+| Object                          | Privileges           | Used for                                        |
+| ------------------------------- | -------------------- | ----------------------------------------------- |
+| `mail_db.*` (schema-level)      | SELECT,INSERT,UPDATE | mail inbox read/ingest/send, mark-read, templates |
+| `auth_db.users`                 | SELECT               | user list/detail                                |
+| `auth_db.refresh_tokens`        | SELECT               | user detail                                     |
+| `archive_db.pages`              | SELECT               | pages, stored bytes                             |
+| `archive_db.user_quotas`        | SELECT               | quota fields                                    |
+| `archive_db.quota_reservations` | SELECT               | pending-reservation fields (§8b)                |
+| `auth_db.migration_tokens`      | SELECT,INSERT,UPDATE | one-time Google migration links (§18a)          |
+| `auth_db.pro_grant_tokens`      | SELECT,INSERT,UPDATE | free-Pro-month gift links                       |
+| `mail_db.email_templates`       | DELETE               | template deletion (the ONLY table-level mail grant — the schema grant already covers SELECT/INSERT/UPDATE) |
+
+**Rules.** (1) Any REVOKE-first grant script — `create-admin-db-user.sh`,
+`rotate-db-users.sh`, `create-mail-db.sh` — is a **privilege-destructuring
+operation**: it REVOKEs ALL and re-grants only the lib's set, so it strips
+every privilege the set lacks. Every run therefore goes: dry-run (review
+the printed grant summary) → `--yes` → `bash scripts/prod/verify-admin-grants.sh`
+(expect zero drift) → `bash scripts/prod/smoke-admin.sh` (expect all checks
+200, exit 0); the run is not done until both pass (each script prints this
+as its `NEXT:` line). (2) Any new DB table the admin user needs ships **in
+the same change as the grant-list update** — one line in
+`scripts/prod/lib-admin-grants.sh` plus the pinned set in
+`pagepocket/tests/test_admin_grant_scripts.py` (CI fails until both agree);
+per-script grant lists must never be re-introduced, and a route rename in
+admin-service must update `smoke-admin.sh` in the same change.
+Rationale — the **2026-12-21 incident**: a `create-admin-db-user.sh --yes`
+re-run whose own list predated the mail feature stripped every `mail_db`
+grant; every admin mail endpoint returned a bare 500 while the
+`/api/admin/users` probe passed, so nobody noticed.
+
+Layers that now catch it:
+
+- **CI** (`make test` → `pagepocket/tests/test_admin_grant_scripts.py`): runs
+  each script's side-effect-free `--print-grants` and fails if any emitted
+  set differs from the lib, the lib differs from the pinned set, a script
+  keeps a private list, or any other `scripts/prod/` script re-grants the
+  admin user.
+- **Host, read-only** (`verify-admin-grants.sh`): live `SHOW GRANTS` vs the
+  lib, lists MISSING/EXTRA, exit non-zero on drift / missing user /
+  unparseable output. Run after every grant-script run and every backend
+  deploy (§4, `docs/RELEASE_CHECKLIST.md`).
+- **Host, GET-only** (`smoke-admin.sh`): every admin read surface + quota
+  fields; zero users/templates → SKIP + WARNING + exit 2 (`INCOMPLETE`),
+  never a silent pass.
+- **Runtime**: admin-service answers a MySQL permission denial (errno
+  1142/1143/1044) with a JSON 500 `{"error":"admin_grant_missing","table",
+  "privilege","hint"}` and logs one ERROR line starting with
+  `admin_grant_missing` (`docker compose logs admin-service | grep
+  admin_grant_missing`); the dashboard shows the hint — "admin DB user
+  missing grants — run scripts/prod/create-admin-db-user.sh --yes on the
+  host" — instead of `Internal Server Error`.
+
+Fix for drift or an `admin_grant_missing` error:
+`bash scripts/prod/create-admin-db-user.sh` (dry-run) → `--yes` →
+`verify-admin-grants.sh` → `smoke-admin.sh`. Note: until the first
+converging run after this change, a host where `create-mail-db.sh` ran last
+shows the redundant table-level `SELECT,INSERT,UPDATE` on
+`mail_db.email_templates` as EXTRA — effective privileges are unchanged;
+converging removes it.
+
+`pagepocket/init-users.sh` (fresh-datadir bootstrap) intentionally grants a
+different, schema-wide read-only set (table-level grants fail before the
+tables exist) and is outside this rule; run `create-admin-db-user.sh` after
+any fresh bootstrap to converge.

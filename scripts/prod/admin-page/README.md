@@ -114,14 +114,23 @@ detail panel shows a "Generate migration link" action (small modal: readonly
 URL, Copy, expiry, ops explainer). Accounts that already have Google — or
 have no password — never show the action.
 
-DB access behind this UI: `pagepocket_admin` is SELECT-only on
-`auth_db.users`, `auth_db.refresh_tokens`, `archive_db.pages`,
-`archive_db.user_quotas`, plus SELECT+INSERT+UPDATE on
-`auth_db.migration_tokens` and `auth_db.pro_grant_tokens` (the migration-
-and free-Pro-gift-link rows — the service's only write surfaces).
-Provisioned by `scripts/prod/create-admin-db-user.sh`;
-re-run it with `--yes` after deploying this feature BEFORE generating
-links (the older grant set cannot INSERT).
+DB access behind this UI: `pagepocket_admin` holds the canonical grant set
+defined once in `scripts/prod/lib-admin-grants.sh` — read-only on user
+data, plus SELECT+INSERT+UPDATE on `auth_db.migration_tokens` and
+`auth_db.pro_grant_tokens` (the migration- and free-Pro-gift-link rows) and
+the mail inbox grants (`scripts/prod/README.md` §19a). Provisioned by
+`scripts/prod/create-admin-db-user.sh`; after any run, check with
+`verify-admin-grants.sh` + `smoke-admin.sh`.
+
+**Missing-grant errors.** When admin-service hits a MySQL permission denial
+it answers a JSON 500 `{"error":"admin_grant_missing","table",...,"hint"}`;
+`errorMessageFromBody` in `app.js` turns that into the panel's error text
+("admin DB user missing grants — run scripts/prod/create-admin-db-user.sh
+--yes on the host (table: …)") instead of `Internal Server Error`. Focused
+test (no dependencies, not deployed):
+`node scripts/prod/admin-page/error-message.test.mjs`. Manual check with
+the harness mock server: make a mail route answer 500 with that JSON body
+and confirm the users and mail panels show the fix command.
 
 ## Mail templates + send-from-user
 
