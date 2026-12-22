@@ -20,7 +20,7 @@ Release-time obligations outside the automated pipeline (spec: `openspec/changes
 
 - [ ] Release notes for this version exist in `docs/release-notes-<manifest.version>.md`.
 - [ ] Manifest `permissions` / `optional_permissions` / `host_permissions` are identical to the live package (diff against the live CRX), unless a new install-time permission warning is intended. `identity` stays in `optional_permissions`.
-- [ ] 5.1.0.3 (Google-only sign-in): the PagePocket privacy policy (`pagepocket/frontend/src/app/(marketing)/privacy/page.tsx`, served at https://pagepocket.app/privacy) still says account data is "your email address and a password" — update it for Google-only sign-in before or with this upload (monolith/frontend release, not part of the extension zip).
+- [x] 5.1.0.3 (Google-only sign-in): the PagePocket privacy policy (`pagepocket/frontend/src/app/(marketing)/privacy/page.tsx`, served at https://pagepocket.app/privacy) said account data is "your email address and a password" — updated for Google-only sign-in (fcc455c, live on https://pagepocket.app/privacy since the 2026-12-22 deploy of 6527bb2; frontend release, not part of the extension zip).
 - [ ] 5.1.0.3: in the Chrome Web Store dashboard, review the store description and the Privacy practices tab (permission justification for the optional `identity` permission; data-use disclosures) for any email/password sign-in wording. The repo copies in `description/*.md` do not mention sign-in.
 
 ## 2. Clean-tree checks (before tagging)
@@ -54,3 +54,10 @@ Record per release (append below):
 - Clean-tree checks (§2): PASS/FAIL
 - Admin grants verify + smoke: PASS/FAIL
 ```
+
+## 2026-12-22 — backend/frontend deploy 6527bb2 (harden-admin-grants; extension v5.1.0.3 not yet uploaded, live store: v5.1.0.2)
+
+- Deploy SHA: 6527bb2 (CI 51029542331 green, Deploy 51029542529 green)
+- Monolith released (if server/** changed): n/a — no server/** change
+- Clean-tree checks (§2): n/a (no extension upload in this entry)
+- Admin grants verify + smoke: PASS — pre-converge zero drift + 9/9 PASS; after `create-admin-db-user.sh --yes`: zero drift + 9/9 PASS (runbook §19a deploy record)

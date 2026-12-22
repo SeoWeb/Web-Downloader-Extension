@@ -1,4 +1,10 @@
-## ADDED Requirements
+# admin-grant-convergence Specification
+
+## Purpose
+
+The admin dashboard DB user `pagepocket_admin` has one canonical privilege set, defined once in `scripts/prod/lib-admin-grants.sh`; every grant script converges onto it, CI fails on divergence, and a read-only live verifier plus a GET-only admin smoke prove production matches it after every deploy and grant-script run.
+
+## Requirements
 
 ### Requirement: Canonical Admin Grant Set Single Source of Truth
 
@@ -18,7 +24,7 @@ The canonical form of the `mail_db.email_templates` grant SHALL be table-level `
 
 The lib SHALL represent the set as schema-level entries (`schema:PRIVS`) and table-level entries (`schema.table:PRIVS`). It SHALL also provide the one function that emits the corresponding `GRANT` statements:
 
-- Schema-level grants are emitted as `` ON `<schema>`.* ``, with the wildcard NEVER backtick-quoted.
+- Schema-level grants are emitted as ``ON `<schema>`.*``, with the wildcard NEVER backtick-quoted.
 - Table-level grants are emitted as `` ON `<schema>`.`<table>` ``.
 
 The lib SHALL be sourceable under `set -u` with no side effects: assignments and function definitions only, and no grant executed at source time. Its header SHALL document two things: a privilege for a new DB feature table is added here, in the same change as the feature; and the REVOKE-first provisioning scripts converge to this set.
@@ -70,7 +76,7 @@ Script behavior outside the `pagepocket_admin` set SHALL be unchanged: rotate's 
 #### Scenario: No quoted wildcard is ever emitted
 
 - **WHEN** any of the three scripts emits its `mail_db` schema-level grant
-- **THEN** the statement MUST be `` GRANT SELECT,INSERT,UPDATE ON `mail_db`.* ... `` and never a backtick-quoted `` `mail_db`.`*` `` (a literal table named `*`)
+- **THEN** the statement MUST be ``GRANT SELECT,INSERT,UPDATE ON `mail_db`.* ...`` and never a backtick-quoted `` `mail_db`.`*` `` (a literal table named `*`)
 
 #### Scenario: Print mode is side-effect free
 

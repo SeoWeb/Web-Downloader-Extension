@@ -6,7 +6,7 @@
   - `ADMIN_GRANT_USER="pagepocket_admin"` and `ADMIN_GRANT_HOST="%"`.
   - `ADMIN_SCHEMA_GRANTS=("mail_db:SELECT,INSERT,UPDATE")`.
   - `ADMIN_TABLE_GRANTS` with the 8 `"schema.table:PRIVS"` pairs from design D1, with `mail_db.email_templates:DELETE` as the only `email_templates` entry.
-  - `admin_grant_lines()`: emits one `GRANT ... TO '<user>'@'<host>';` per entry. Schema entries become `` ON `schema`.* `` with an unquoted wildcard; table entries become `` ON `schema`.`table` ``.
+  - `admin_grant_lines()`: emits one `GRANT ... TO '<user>'@'<host>';` per entry. Schema entries become ``ON `schema`.*`` with an unquoted wildcard; table entries become `` ON `schema`.`table` ``.
   - `admin_grants_summary()`: a one-line summary for plan output.
   - No side effects at source time, and `set -u`-safe.
   - Header documents the one-place rule: add a feature-table privilege HERE and in the CI test's pinned set, in the same change as the feature; the REVOKE-first scripts converge to it.
@@ -119,8 +119,8 @@
   - `bash -n` on all six shell files;
   - `--print-grants` and dry-runs of the three grant scripts (tasks 1.5, 2.3, 4.4, 5.4);
   - `verify-admin-grants.sh` against a local/dev compose mysql where feasible.
-- [ ] 7.2 **⚠ PROD — explicit user approval required.** Deploy via the `deploy-to-production` skill (a push to `pagepocket` triggers the CI-gated deploy). A deploy is required because admin-service and the dashboard JS are code.
-- [ ] 7.3 **⚠ PROD — explicit user approval required; read-only first.** On the host:
+- [x] 7.2 **⚠ PROD — explicit user approval required.** Deploy via the `deploy-to-production` skill (a push to `pagepocket` triggers the CI-gated deploy). A deploy is required because admin-service and the dashboard JS are code.
+- [x] 7.3 **⚠ PROD — explicit user approval required; read-only first.** On the host:
   - Run `verify-admin-grants.sh` and `smoke-admin.sh` against the CURRENT state. If `create-mail-db.sh` ran last, the redundant table-level `SELECT,INSERT,UPDATE` on `mail_db.email_templates` shows as extra; record it.
   - Then run the end-to-end convergence proof: `create-admin-db-user.sh` dry-run, then `--yes` (the operation that caused the 2026-12-21 incident), then `verify-admin-grants.sh` (zero drift) and `smoke-admin.sh` (exit 0).
   - Record the outputs in the runbook deploy log and the `docs/RELEASE_CHECKLIST.md` release log.

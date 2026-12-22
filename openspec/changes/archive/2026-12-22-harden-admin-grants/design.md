@@ -2,7 +2,7 @@
 
 The admin dashboard's DB user `pagepocket_admin`@`'%'` (production MySQL) is provisioned and converged by three ops scripts. Each holds its own copy of the grant list, and each converges with `REVOKE ALL PRIVILEGES, GRANT OPTION` followed by re-granting from that copy:
 
-- `scripts/prod/create-admin-db-user.sh` (§18): `GRANT_TABLES` holds `"schema.table:PRIVS"` pairs for the 7 table grants, plus a **separate `MAIL_*` block** (`MAIL_DB`, `MAIL_SCHEMA_GRANT="SELECT,INSERT,UPDATE"`, `MAIL_TABLE_GRANTS=(mail_db.email_templates:DELETE)`). The mail block is split out because a backtick-quoted `` `mail_db`.`*` `` names a literal table called `*`, not the schema wildcard; the schema-level grant must be emitted unquoted as `` ON `mail_db`.* ``. The script also runs a live probe AS the new user (SELECT ok / UPDATE denied). Modes: `[--dry-run|--yes]`, dry-run by default.
+- `scripts/prod/create-admin-db-user.sh` (§18): `GRANT_TABLES` holds `"schema.table:PRIVS"` pairs for the 7 table grants, plus a **separate `MAIL_*` block** (`MAIL_DB`, `MAIL_SCHEMA_GRANT="SELECT,INSERT,UPDATE"`, `MAIL_TABLE_GRANTS=(mail_db.email_templates:DELETE)`). The mail block is split out because a backtick-quoted `` `mail_db`.`*` `` names a literal table called `*`, not the schema wildcard; the schema-level grant must be emitted unquoted as ``ON `mail_db`.*``. The script also runs a live probe AS the new user (SELECT ok / UPDATE denied). Modes: `[--dry-run|--yes]`, dry-run by default.
 - `scripts/prod/rotate-db-users.sh` (§2b admin block, ~lines 225–233): the same 9 grants as **inline SQL** in a different order (`quota_reservations` last), sent in the same `sql_exec` as `CREATE USER`/`ALTER USER ... IDENTIFIED BY`. The same file also holds the five service users' grants and the cutover and health steps, which must not be touched.
 - `scripts/prod/create-mail-db.sh` (§19): `GRANT_TABLES` (the same 7 pairs) plus `MAIL_TABLE_GRANTS=(mail_db.email_templates:SELECT,INSERT,UPDATE,DELETE)`. This is a third parameterization, and it is **not byte-identical**: its `email_templates` entry repeats privileges that the schema-level grant already covers.
 
@@ -13,7 +13,7 @@ A fourth grant site, intentionally different, lives outside `scripts/prod/`: `pa
 1. **The invariant was distributed and memory-based.** Three hardcoded copies, three REVOKE-first convergences, and no mechanism forcing a feature's grant into all three. Any "converge to my list" script is a loaded gun pointed at whatever its list forgot.
 2. **Nothing verified the outcome.** No static comparison of the scripts' sets, no live-DB check against the intended set, and no smoke test over all admin endpoints. The failure itself was a bare 500 that named neither cause nor fix.
 
-The three lists now converge to the same *effective* 9-grant privilege set. This was verified 2026-12-22 by programmatic extraction, but only because two of them were hand-synced after the incident (commits `dff7568`, `5da1bf2`). `SHOW GRANTS` still differs depending on which script ran last, because of the `email_templates` form.
+The three lists now converge to the same _effective_ 9-grant privilege set. This was verified 2026-12-22 by programmatic extraction, but only because two of them were hand-synced after the incident (commits `dff7568`, `5da1bf2`). `SHOW GRANTS` still differs depending on which script ran last, because of the `email_templates` form.
 
 Verification environment facts:
 
@@ -48,9 +48,9 @@ Verification environment facts:
 The lib defines the canonical set in a form that maps 1:1 onto SQL grant syntax without the quoted-star hazard:
 
 - `ADMIN_GRANT_USER="pagepocket_admin"`, `ADMIN_GRANT_HOST="%"`.
-- `ADMIN_SCHEMA_GRANTS=("mail_db:SELECT,INSERT,UPDATE")`: schema-level grants, emitted as `` GRANT <privs> ON `<schema>`.* `` (the `*` is never backtick-quoted).
+- `ADMIN_SCHEMA_GRANTS=("mail_db:SELECT,INSERT,UPDATE")`: schema-level grants, emitted as ``GRANT <privs> ON `<schema>`.*`` (the `*` is never backtick-quoted).
 - `ADMIN_TABLE_GRANTS=(...)`: the 8 table-level grants as `"schema.table:PRIVS"` pairs: `auth_db.users:SELECT`, `auth_db.refresh_tokens:SELECT`, `archive_db.pages:SELECT`, `archive_db.user_quotas:SELECT`, `archive_db.quota_reservations:SELECT`, `auth_db.migration_tokens:SELECT,INSERT,UPDATE`, `auth_db.pro_grant_tokens:SELECT,INSERT,UPDATE`, `mail_db.email_templates:DELETE`.
-- `admin_grant_lines()`: the ONE implementation of the quoting rule. It prints one `GRANT ... TO '<user>'@'<host>';` statement per entry. Schema entries become `` ON `schema`.* `` and table entries become `` ON `schema`.`table` ``.
+- `admin_grant_lines()`: the ONE implementation of the quoting rule. It prints one `GRANT ... TO '<user>'@'<host>';` statement per entry. Schema entries become ``ON `schema`.*`` and table entries become `` ON `schema`.`table` ``.
 - `admin_grants_summary()`: a one-line human summary for plan and summary output.
 
 **Canonical `mail_db.email_templates` form: table-level `DELETE` only.** The decision rests on the privileges admin-service actually uses on that table (`pagepocket/services/admin-service/queries.py`):
@@ -67,6 +67,7 @@ The schema-level `SELECT,INSERT,UPDATE ON mail_db.*` grant already covers the fi
 Lib constraints: MUST be sourceable with `set -u` under bash 4+, and MUST have no side effects (assignments and function definitions only). Its header documents the workflow: "add a privilege for a new DB table HERE, in the same change as the feature; the REVOKE-first scripts converge to it on their next run".
 
 Alternatives considered:
+
 - (a) One array with a `"mail_db.*:..."` entry: every consumer needs a special case, which means three chances to re-introduce the quoted-star bug.
 - (b) Raw SQL strings: cannot be parsed reliably and drift in formatting.
 - (c) A JSON/Python source parsed by bash: adds a runtime dependency for no gain.
@@ -74,7 +75,7 @@ Alternatives considered:
 
 **D2 — CI drift alarm: `pagepocket/tests/test_admin_grant_scripts.py`, comparing the sets the three scripts actually emit.**
 
-To compare what each script *emits*, not just whether it sources the lib, each script gains a `--print-grants` mode. The mode is parsed together with `--dry-run|--yes`. It sources the lib, builds the admin grant statements with the same function and variable the grant step uses, prints ONLY those `GRANT` statements (no CREATE/ALTER/password text) to stdout, and exits 0. It does this before any `.env` read, `docker`/`mysql` call or file write. Because of D1's rule that the grant step's admin SQL comes only from `admin_grant_lines`, the printed set is the emitted set.
+To compare what each script _emits_, not just whether it sources the lib, each script gains a `--print-grants` mode. The mode is parsed together with `--dry-run|--yes`. It sources the lib, builds the admin grant statements with the same function and variable the grant step uses, prints ONLY those `GRANT` statements (no CREATE/ALTER/password text) to stdout, and exits 0. It does this before any `.env` read, `docker`/`mysql` call or file write. Because of D1's rule that the grant step's admin SQL comes only from `admin_grant_lines`, the printed set is the emitted set.
 
 The test is added to the explicit pytest line of `make test` (`pytest tests/test_compose_contract.py tests/test_admin_grant_scripts.py -q`). It asserts:
 
@@ -86,6 +87,7 @@ The test is added to the explicit pytest line of `make test` (`pytest tests/test
 6. **Syntax gate.** `bash -n` on the three scripts, the lib, `verify-admin-grants.sh` and `smoke-admin.sh`.
 
 Alternatives considered:
+
 - Comparing list text with grep or regex: brittle against formatting and blind to the emit rule.
 - Running `--yes` against stubbed docker: rotate-db-users.sh rewrites `.env` and recreates containers, which is far too much machinery for a unit test.
 - A separate CI job: `make test` is already the CI and local gate.
@@ -95,6 +97,7 @@ Alternatives considered:
 It uses the same access pattern as `create-admin-db-user.sh`'s evidence step: root password from `pagepocket/.env` (`MYSQL_ROOT_PASSWORD`), `docker exec` into the running mysql container (`PP_MYSQL_CONTAINER` override), and credentials in a short-lived 0600 defaults file, never on argv. It runs `SHOW GRANTS FOR 'pagepocket_admin'@'%'` once and normalizes the output into per-privilege-per-object pairs. MySQL prints `SELECT, INSERT, UPDATE` with spaces and in its own order, so the diff against the sourced lib set is order-insensitive.
 
 Parsing rules:
+
 - The `GRANT USAGE ON *.* TO ...` line MySQL always emits is the no-privilege baseline. It is ignored, counted neither as extra nor as unparseable.
 - Any other global (`*.*`) privilege counts as extra.
 - Any `IDENTIFIED BY` output is masked, so a password hash is never printed.
@@ -103,6 +106,7 @@ Parsing rules:
 Output: a missing/extra table followed by a one-line verdict. The script exits 0 only on zero drift, and non-zero on drift, on unparseable output, or when the user does not exist (with a clear "user missing" message). It performs only SHOW statements.
 
 Where it runs:
+
 - (a) Every grant-script run: the three scripts end their `--yes` summary with `NEXT: bash scripts/prod/verify-admin-grants.sh && bash scripts/prod/smoke-admin.sh`, and the runbook makes that step mandatory (D6).
 - (b) Every deploy: `scripts/prod/README.md` §4 "Regular deploy flow" gains a post-deploy step (verify, then smoke), and `docs/RELEASE_CHECKLIST.md` gains an "Admin DB grants" section with the same two commands and the expected results (zero drift, all checks 200).
 - (c) The §18 and §19 deploy checklists, after their grant-script steps.
@@ -113,27 +117,29 @@ Configuration: it reads `ADMIN_API_TOKEN` from the host `pagepocket/.env` and se
 
 Checks, matching the real routes in `main.py`:
 
-| # | Check | Route | Assertion |
-|---|-------|-------|-----------|
-| 1 | users | `GET /api/admin/users` | 200; body has a `users` array |
-| 2 | quota fields (list) | same response | every user row carries `total_bytes`, `stored_bytes`, `pending_reservations`, `pending_reservation_bytes` |
-| 3 | detail | `GET /api/admin/users/{id}` | 200 |
-| 4 | quota fields (detail) | same response | `stats` carries `pages_this_month`, `quota_reset_at`, `total_bytes`, `stored_bytes`, `pending_reservations`, `pending_reservation_bytes` |
-| 5 | pages | `GET /api/admin/users/{id}/pages` | 200 |
-| 6 | emails | `GET /api/admin/users/{id}/emails` | 200 |
-| 7 | mail | `GET /api/admin/mail?limit=1` | 200 |
-| 8 | templates | `GET /api/admin/mail/templates` | 200 |
-| 9 | template detail | `GET /api/admin/mail/templates/{id}` (first id from 8) | 200 |
+| #   | Check                 | Route                                                  | Assertion                                                                                                                                |
+| --- | --------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | users                 | `GET /api/admin/users`                                 | 200; body has a `users` array                                                                                                            |
+| 2   | quota fields (list)   | same response                                          | every user row carries `total_bytes`, `stored_bytes`, `pending_reservations`, `pending_reservation_bytes`                                |
+| 3   | detail                | `GET /api/admin/users/{id}`                            | 200                                                                                                                                      |
+| 4   | quota fields (detail) | same response                                          | `stats` carries `pages_this_month`, `quota_reset_at`, `total_bytes`, `stored_bytes`, `pending_reservations`, `pending_reservation_bytes` |
+| 5   | pages                 | `GET /api/admin/users/{id}/pages`                      | 200                                                                                                                                      |
+| 6   | emails                | `GET /api/admin/users/{id}/emails`                     | 200                                                                                                                                      |
+| 7   | mail                  | `GET /api/admin/mail?limit=1`                          | 200                                                                                                                                      |
+| 8   | templates             | `GET /api/admin/mail/templates`                        | 200                                                                                                                                      |
+| 9   | template detail       | `GET /api/admin/mail/templates/{id}` (first id from 8) | 200                                                                                                                                      |
 
 The `{id}` for checks 3–6 is the first user id from check 1.
 
 Excluded on purpose:
+
 - `GET /api/admin/mail/{email_id}`: it has a documented side effect, since it marks unread inbound mail read. The mail list already exercises `mail_db.emails` SELECT.
 - All POST/PUT/DELETE routes.
 
 **Zero-data rule:** when check 1 returns zero users, checks 2–6 are reported as `SKIP` with a visible `WARNING: no users — user detail/pages/emails/quota checks NOT run` line. The same applies to check 9 when there are zero templates. Skipped checks are never counted as passed.
 
 Exit codes:
+
 - 0: every check passed and none were skipped.
 - 1: any check failed (non-200, missing field, transport error).
 - 2: no failure but at least one check skipped, so the verdict reads `INCOMPLETE`.
@@ -142,6 +148,7 @@ Exit codes:
 Output: a pass/fail/skip table (check, URL, status) with a verdict line, and a `--json` option (rows plus verdict). This closes the gap that hid the incident.
 
 Alternatives considered:
+
 - Probing through the public vhost by default: basic auth is interactive and host-specific.
 - A Python smoke script: ops scripts here are bash + curl.
 - Treating zero users as a pass: rejected, because a smoke run that checked nothing must not look green.
@@ -159,6 +166,7 @@ pymysql maps all three to `pymysql.err.OperationalError`, which SQLAlchemy wraps
 **Why 1141 is excluded, even though the incident analysis names it:** 1141 is `ER_NONEXISTING_GRANT` ("There is no such grant defined for user ..."). MySQL raises it only for GRANT/REVOKE/SHOW GRANTS statements, never for a denied SELECT/INSERT/UPDATE/DELETE. admin-service issues no such statements, so 1141 can never reach the handler, and matching it would only widen the net without catching any real failure. 1045 (login access denied) is also excluded: that is a credentials failure, not a missing grant, and the fix command would be wrong for it.
 
 On a match:
+
 - **Log (loud):** one `logger.error` line beginning with the stable marker `admin_grant_missing`. It includes the errno, the denied privilege, the table (`schema.table`, parsed from the error text; `unknown` if the parse fails), the request method and path, and the fix command. Example: `admin_grant_missing errno=1142 privilege=SELECT table=mail_db.email_templates route=GET /api/admin/mail/templates fix="run scripts/prod/create-admin-db-user.sh --yes on the host"`. The marker is greppable in `docker compose logs admin-service`.
 - **Response:** HTTP 500 with the JSON body `{"error":"admin_grant_missing","table":"<schema.table>","privilege":"<PRIV>","hint":"admin DB user missing grants — run scripts/prod/create-admin-db-user.sh --yes on the host"}`. `create-admin-db-user.sh` really accepts `--yes` (`usage: $0 [--dry-run|--yes]`).
 - **Everything else:** any other exception keeps the previous behavior exactly (bare plain-text 500 `Internal Server Error`), so the handler cannot silently reclassify unrelated bugs.
@@ -166,6 +174,7 @@ On a match:
 Dashboard: `parseJsonResponse` in `app.js` delegates message building to a small exported helper. When the body's `error == "admin_grant_missing"`, the message is the body's `hint`, or, if `hint` is absent, the constant fallback `admin DB user missing grants — run scripts/prod/create-admin-db-user.sh --yes on the host`. A `table` value is appended when present. Other bodies keep the existing behavior (`detail`, else raw text). `errorContent` renders that message in place of `Internal Server Error`.
 
 Alternatives considered:
+
 - Per-route try/except: N routes of boilerplate, and one missed route re-creates the blind spot.
 - HTTP 503: the service is healthy, and the failure is authorization-shaped and stays until grants converge.
 - Middleware: Starlette's `exception_handler(Exception)` is the supported seam, and tests drive it through the app exactly as production does.
