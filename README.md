@@ -21,7 +21,7 @@ Chrome extension for downloading complete websites with all assets, supporting l
 - Uploads pages directly to your PagePocket account
 - No local file saved — cloud-only storage
 - Requires a PagePocket backend and user account (JWT auth)
-- Sign-in options: email + password, or **Continue with Google** (button appears only when the build sets `VITE_GOOGLE_CLIENT_ID`; signing in with Google using the email of an existing password account links the two into one account)
+- Sign-in: Google-only — **Continue with Google** (since 5.1.0.3; the build must set `VITE_GOOGLE_CLIENT_ID`, and a production build fails without it)
 - Optional **Keep me signed in on this device** (pre-checked): keeps you logged in across browser restarts via a refresh token stored locally on the device — it rotates automatically and is revoked on sign-out; untick on shared computers to require login after every browser restart
 - Enabled at build time via `VITE_PAGEPOCKET_URL` env var
 - Users toggle cloud storage ON/OFF per session via the extension UI

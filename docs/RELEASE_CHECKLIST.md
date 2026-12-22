@@ -11,10 +11,12 @@ Release-time obligations outside the automated pipeline (spec: `openspec/changes
 
 ### 1.2 Build, package, upload
 
+- [ ] Build prerequisite: the gitignored `.env` sets `VITE_SERVER_URL` (`https://server.pagepocket.app`) and `VITE_GOOGLE_CLIENT_ID` — the public OAuth client for store ID `aeojmgngnebhbjpncamiplkimkbnmpmk` (`860809069482-oi0q8fd1v1t5soa1e411asuvmnc6g4u6.apps.googleusercontent.com`; see `.env.example`). `vite.config.ts` refuses a production build when either is missing (or the client ID does not end with `.apps.googleusercontent.com`): without the client ID the "Continue with Google" button is hidden and, with Google-only sign-in since 5.1.0.3, nobody can sign in.
 - [ ] `npm run build` — Vite builds the extension into `dist/`; the `zip-dist-contents` plugin in `vite.config.ts` automatically packages it as `zip/pagepocket<manifest.version>.zip` (version is read from `public/manifest.json`).
 - [ ] Upload `zip/pagepocket<manifest.version>.zip` to the Chrome Web Store dashboard.
   - If the upload key was rotated, pack/verify per `docs/key-rotation-runbook.md` §3 (plain zip upload is equally fine; the upload key lives off-repo at `~/.keys/dist.pem` — never commit key material, `.gitignore` blocks `*.pem`).
 - [ ] Do NOT commit the built archive: `*.zip` is gitignored everywhere, and test builds land in the gitignored `zip_test/` (see §2). `npm run build:test` also produces `zip_test/pagepocket<version>.zip` for local installs only.
+- [ ] Post-build check: load the `npm run build:test` build (unpacked `dist/` or `zip_test/pagepocket<version>.zip`) in Chrome, open the side panel signed out, and confirm the **Continue with Google** button is shown.
 
 ### 1.3 Store listing & privacy — when sign-in or permissions change
 

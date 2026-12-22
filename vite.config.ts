@@ -102,6 +102,26 @@ export default defineConfig(({ mode }) => {
         "point at the PagePocket server (set it in .env or the environment).",
     );
   }
+  // Since 5.1.0.3 sign-in is Google-only: without a client ID the
+  // "Continue with Google" button is hidden and nobody can sign in.
+  const googleClientId = (
+    env.VITE_GOOGLE_CLIENT_ID ??
+    process.env.VITE_GOOGLE_CLIENT_ID ??
+    ""
+  ).trim();
+  if (
+    mode === "production" &&
+    !googleClientId.endsWith(".apps.googleusercontent.com")
+  ) {
+    throw new Error(
+      "[pagepocket] VITE_GOOGLE_CLIENT_ID is " +
+        (googleClientId ? "not a Google OAuth client ID" : "empty") +
+        " — a production build needs the public OAuth client ID " +
+        "(<id>.apps.googleusercontent.com) or Google sign-in, the only " +
+        "sign-in method, is hidden (set it in .env or the environment; " +
+        "see .env.example).",
+    );
+  }
 
   return {
     plugins: [react(), tailwindcss(), copyLocaleFiles(), zipDistContents()],
