@@ -11,24 +11,19 @@
 #   pagepocket_search  -> search_db      (password: DB_PASSWORD_SEARCH)
 #   pagepocket_share   -> share_db       (password: DB_PASSWORD_SHARE)
 #
-# and provisions the read-only admin dashboard user (§18, admin-dashboard;
-# same env pattern, SELECT-only on four tables + the write-scoped mail inbox
-# grants (§19) + link tables — see scripts/prod/create-admin-db-user.sh /
-# create-mail-db.sh for the standalone one-time scripts):
+# and provisions the admin dashboard user (§18, admin-dashboard; same env
+# pattern) with the canonical 9-grant set defined ONCE in
+# scripts/prod/lib-admin-grants.sh (harden-admin-grants D1) — read-only on
+# user data, plus the link-table and mail inbox writes. This script keeps NO
+# admin grant list of its own; see create-admin-db-user.sh /
+# create-mail-db.sh for the standalone one-time scripts:
 #
-#   pagepocket_admin   -> SELECT on auth_db.users, auth_db.refresh_tokens,
-#                         archive_db.pages, archive_db.user_quotas,
-#                         archive_db.quota_reservations
-#                         + SELECT,INSERT,UPDATE on auth_db.migration_tokens
-#                         and auth_db.pro_grant_tokens (one-time migration/
-#                         gift links — REVOKE-first convergence must re-grant
-#                         these or a rotation strips them and link issuance
-#                         breaks)
-#                         + SELECT,INSERT,UPDATE on mail_db.* and DELETE on
-#                         mail_db.email_templates (§19 mail inbox — REVOKE-
-#                         first convergence must re-grant these or a rotation
-#                         strips them and the mail system breaks)
+#   pagepocket_admin   -> admin_grants_summary (lib-admin-grants.sh)
 #                         (password: DB_PASSWORD_ADMIN)
+#
+# Modes: [--dry-run|--yes|--print-grants]. --print-grants prints ONLY the
+# admin GRANT statements of step 2b (no CREATE/ALTER/password) and exits
+# before reading .env or touching docker/mysql (CI drift test, D2).
 #
 # After the grants, the services can be cut over from root: the prod
 # overlay (docker-compose.prod.yml) REQUIRES DB_PASSWORD_* in
@@ -80,11 +75,24 @@ user_for()   { printf 'pagepocket_%s' "$1"; }
 schema_for() { printf '%s_db' "$1"; }
 key_for()    { printf 'DB_PASSWORD_%s' "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"; }
 
+# Admin dashboard user: the canonical grant set comes ONLY from the lib (D1).
+# shellcheck source=lib-admin-grants.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-admin-grants.sh"
+ADMIN_USER="$ADMIN_GRANT_USER"
+ADMIN_GRANT_SQL="$(admin_grant_lines)"
+
 MODE="dry-run"
-[ "${1:-}" = "--yes" ] && MODE="yes"
-[ "${1:-}" = "--dry-run" ] && MODE="dry-run"
-if [ "${1:-}" != "" ] && [ "$MODE" = "dry-run" ] && [ "${1:-}" != "--dry-run" ]; then
-  echo "usage: $0 [--dry-run|--yes]" >&2; exit 64
+case "${1:-}" in
+  "" | --dry-run) MODE="dry-run" ;;
+  --yes) MODE="yes" ;;
+  --print-grants) MODE="print-grants" ;;
+  *) echo "usage: $0 [--dry-run|--yes|--print-grants]" >&2; exit 64 ;;
+esac
+
+# --print-grants: side-effect free — before any .env read, docker or mysql.
+if [ "$MODE" = "print-grants" ]; then
+  printf '%s\n' "$ADMIN_GRANT_SQL"
+  exit 0
 fi
 
 log() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
@@ -148,7 +156,7 @@ for svc in "${USERS[@]}"; do
   fi
 done
 log "  grants   : ALL PRIVILEGES on the user's OWN schema only; no global grants"
-log "  admin    : pagepocket_admin SELECT-only on auth_db.{users,refresh_tokens}, archive_db.{pages,user_quotas,quota_reservations} + mail inbox grants (§18/§19)"
+log "  admin    : ${ADMIN_USER}@'%' (REVOKE-first, lib-admin-grants.sh): $(admin_grants_summary)"
 log "  recreate : the 5 service containers + admin-service (--no-deps) + gateway restart"
 log "  verify   : gateway GET /api/v1/health + no unhealthy containers"
 
@@ -196,41 +204,23 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
-# --- 2b. read-only admin dashboard user (§18; SELECT-only + link/mail writes) -
+# --- 2b. admin dashboard user (§18; read-only + link/mail writes) ------------
 # Same env pattern as the service users; standalone one-time equivalents:
 # scripts/prod/create-admin-db-user.sh (§18/§18a) + create-mail-db.sh (§19).
-# REVOKE first so a re-run converges to exactly the grant set below (strips
-# any stray grant); fresh users: no-op. The link-table writes are part of
-# the converged set (exactly what create-admin-db-user.sh applies:
-# SELECT,INSERT,UPDATE on auth_db.migration_tokens + auth_db.pro_grant_
-# tokens — one-time migration/gift links) as are the mail_db grants
-# (exactly what create-mail-db.sh applies: schema-level
-# SELECT,INSERT,UPDATE on mail_db.* for read/ingest/mark-read + the ONE
-# table-level extra, DELETE on email_templates for hard-deleting template
-# definitions) — without them a rotation strips those grants and the admin
-# mail/link issuance 500s until the provisioning script is re-run. The
-# archive_db.quota_reservations SELECT (fix-quota-meter-drift D3) is part of
-# the same converged set: without it the admin pending-reservation columns
-# 500 until create-admin-db-user.sh is re-run.
-ADMIN_USER="pagepocket_admin"
+# REVOKE first so a re-run converges to EXACTLY the canonical set of
+# lib-admin-grants.sh (strips any stray grant); fresh users: no-op. Every
+# admin privilege must live in the lib — anything missing there is stripped
+# here (the 2026-12-21 incident: a REVOKE-first re-run wiped mail_db).
 if [ -z "$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)" ]; then
   set_env_var "$PP_ENV" DB_PASSWORD_ADMIN "$(openssl rand -hex 24)"
   log "generated DB_PASSWORD_ADMIN -> $PP_ENV"
 fi
 ADMIN_PW="$(env_var "$PP_ENV" DB_PASSWORD_ADMIN)"
-log "provisioning ${ADMIN_USER} (SELECT-only + link/mail writes) -> auth_db.users, auth_db.refresh_tokens, archive_db.pages, archive_db.user_quotas, archive_db.quota_reservations, auth_db.{migration_tokens,pro_grant_tokens}, mail_db ..."
+log "provisioning ${ADMIN_USER} -> $(admin_grants_summary) ..."
 if ! sql_exec "CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
-GRANT SELECT ON \`auth_db\`.\`users\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT ON \`auth_db\`.\`refresh_tokens\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT ON \`archive_db\`.\`pages\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT ON \`archive_db\`.\`user_quotas\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT,INSERT,UPDATE ON \`auth_db\`.\`migration_tokens\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT,INSERT,UPDATE ON \`auth_db\`.\`pro_grant_tokens\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT,INSERT,UPDATE ON \`mail_db\`.* TO '${ADMIN_USER}'@'%';
-GRANT DELETE ON \`mail_db\`.\`email_templates\` TO '${ADMIN_USER}'@'%';
-GRANT SELECT ON \`archive_db\`.\`quota_reservations\` TO '${ADMIN_USER}'@'%';
+${ADMIN_GRANT_SQL}
 FLUSH PRIVILEGES;"; then
   log "ERROR: grant pass FAILED for ${ADMIN_USER} — see mysql output above"
   log "  rollback: cp ${PP_ENV}.bak-${TS} $PP_ENV; fix the mysql error; re-run."
@@ -271,7 +261,7 @@ fi
 
 # --- 5. summary (no secrets) --------------------------------------------------
 log "==================== db-user rotation summary ===================="
-log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (SELECT-only + link/mail write grants, §18/§19)"
+log "  users   : pagepocket_{auth,archive,library,search,share} scoped to their own schema + pagepocket_admin (canonical lib-admin-grants.sh set, §18/§19)"
 log "  env     : $PP_ENV (DB_PASSWORD_*; backups: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
 log "  evidence: SHOW GRANTS output above (each user: usage + own-schema ALL only)"
@@ -283,3 +273,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 log "RESULT  : OK"
 log "next    : services now run as their scoped users (prod overlay DB_URLs); root is no longer used by services — keep it for administration only."
+log "$(admin_grants_next_step)"

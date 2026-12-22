@@ -700,3 +700,151 @@ class TestGetAdminEngine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# -- Self-diagnosing grant failures (harden-admin-grants D5) -----------------
+
+
+def _pymysql_error(errno, message):
+    import pymysql
+
+    return pymysql.err.OperationalError(errno, message)
+
+
+def _wrapped(errno, message, statement="SELECT t.id FROM mail_db.email_templates t"):
+    """The same pymysql error the way SQLAlchemy surfaces it in prod."""
+    import sqlalchemy.exc
+
+    return sqlalchemy.exc.OperationalError(statement, {}, _pymysql_error(errno, message))
+
+
+_MSG_1142 = (
+    "SELECT command denied to user 'pagepocket_admin'@'172.18.0.5' "
+    "for table 'email_templates'"
+)
+_MSG_1143 = (
+    "SELECT command denied to user 'pagepocket_admin'@'172.18.0.5' "
+    "for column 'password_hash' in table 'users'"
+)
+_MSG_1044 = "Access denied for user 'pagepocket_admin'@'%' to database 'mail_db'"
+_HINT = (
+    "admin DB user missing grants — run scripts/prod/create-admin-db-user.sh "
+    "--yes on the host"
+)
+
+
+class TestGrantFailureDiagnosis(unittest.TestCase):
+    """MySQL 1142/1143/1044 -> JSON admin_grant_missing 500 + marker log line;
+    1141 and every other exception keep the bare plain-text 500."""
+
+    def setUp(self):
+        app = _main_mod.create_app(engine=make_admin_engine(), expected_token=_TOKEN)
+        # raise_server_exceptions=False: assert the response the CLIENT sees
+        # (ServerErrorMiddleware re-raises after the handler answered).
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def _get_templates_raising(self, exc):
+        with unittest.mock.patch.object(_main_mod, "list_templates", side_effect=exc):
+            return self.client.get(
+                "/api/admin/mail/templates", headers={"X-Admin-Token": _TOKEN}
+            )
+
+    def _assert_diagnosed(self, exc, table, privilege):
+        with self.assertLogs(_main_mod.logger, level="ERROR") as logs:
+            resp = self._get_templates_raising(exc)
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(
+            resp.json(),
+            {
+                "error": "admin_grant_missing",
+                "table": table,
+                "privilege": privilege,
+                "hint": _HINT,
+            },
+        )
+        self.assertIn("create-admin-db-user.sh --yes", resp.json()["hint"])
+        marker = [m for m in logs.records if m.getMessage().startswith("admin_grant_missing")]
+        self.assertEqual(len(marker), 1, [r.getMessage() for r in logs.records])
+        line = marker[0].getMessage()
+        self.assertEqual(marker[0].levelname, "ERROR")
+        self.assertIn(f"table={table}", line)
+        self.assertIn("route=GET /api/admin/mail/templates", line)
+        self.assertIn('fix="run scripts/prod/create-admin-db-user.sh --yes on the host"', line)
+        return line
+
+    def _assert_bare(self, exc):
+        with self.assertNoLogs(_main_mod.logger, level="ERROR"):
+            resp = self._get_templates_raising(exc)
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(resp.text, "Internal Server Error")
+        self.assertNotIn("admin_grant_missing", resp.text)
+
+    # (a) 1142, raw and SQLAlchemy-wrapped
+    def test_1142_raw(self):
+        line = self._assert_diagnosed(_pymysql_error(1142, _MSG_1142), "email_templates", "SELECT")
+        self.assertIn("errno=1142", line)
+        self.assertIn("privilege=SELECT", line)
+
+    def test_1142_wrapped_resolves_schema_from_statement(self):
+        self._assert_diagnosed(_wrapped(1142, _MSG_1142), "mail_db.email_templates", "SELECT")
+
+    def test_1142_chained_via_cause(self):
+        try:
+            try:
+                raise _pymysql_error(1142, _MSG_1142)
+            except Exception as inner:
+                raise RuntimeError("query helper failed") from inner
+        except RuntimeError as outer:
+            exc = outer
+        self._assert_diagnosed(exc, "email_templates", "SELECT")
+
+    # (b) 1143 and 1044 — same diagnosis
+    def test_1143_raw_and_wrapped(self):
+        self._assert_diagnosed(_pymysql_error(1143, _MSG_1143), "users", "SELECT")
+        self._assert_diagnosed(
+            _wrapped(1143, _MSG_1143, "SELECT u.password_hash FROM auth_db.users u"),
+            "auth_db.users",
+            "SELECT",
+        )
+
+    def test_1044_raw_and_wrapped(self):
+        self._assert_diagnosed(_pymysql_error(1044, _MSG_1044), "mail_db.*", "unknown")
+        self._assert_diagnosed(_wrapped(1044, _MSG_1044), "mail_db.*", "unknown")
+
+    # (c) 1141, 1045 and unrelated errors keep the bare 500
+    def test_1141_is_not_a_grant_failure(self):
+        msg = "There is no such grant defined for user 'pagepocket_admin' on host '%'"
+        self._assert_bare(_pymysql_error(1141, msg))
+        self._assert_bare(_wrapped(1141, msg))
+
+    def test_1045_login_failure_is_not_a_grant_failure(self):
+        self._assert_bare(
+            _wrapped(1045, "Access denied for user 'pagepocket_admin'@'x' (using password: YES)")
+        )
+
+    def test_unrelated_operational_error_is_bare(self):
+        self._assert_bare(_wrapped(2013, "Lost connection to MySQL server during query"))
+
+    def test_non_db_exception_is_bare(self):
+        self._assert_bare(ValueError("boom"))
+
+    # (d) extraction from the incident's exact error text
+    def test_parse_incident_message(self):
+        self.assertEqual(
+            _main_mod.parse_grant_error(1142, _MSG_1142),
+            ("SELECT", "email_templates"),
+        )
+        self.assertEqual(
+            _main_mod.parse_grant_error(
+                1142, _MSG_1142, "SELECT t.id FROM mail_db.email_templates t"
+            ),
+            ("SELECT", "mail_db.email_templates"),
+        )
+        self.assertEqual(
+            _main_mod.parse_grant_error(
+                1142,
+                "DELETE command denied to user 'a'@'b' for table 'mail_db.email_templates'",
+            ),
+            ("DELETE", "mail_db.email_templates"),
+        )
+        self.assertEqual(_main_mod.parse_grant_error(1142, "garbled"), ("unknown", "unknown"))

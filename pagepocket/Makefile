@@ -31,7 +31,8 @@ help:
 	@echo "  make down               Stop the dev stack"
 	@echo "  make migrate            Run Alembic migrations for all DB-backed services"
 	@echo "  make test               Run pytest across all services + the"
-	@echo "                          compose-contract render test"
+	@echo "                          compose-contract render test + the"
+	@echo "                          admin-grant drift test"
 	@echo "  make test-integration   Boot an ISOLATED compose stack (project"
 	@echo "                          pagepocket-it) and run the gateway +"
 	@echo "                          search MySQL integration suites (:8090)"
@@ -83,8 +84,8 @@ test:
 		echo "==> Testing $$svc..."; \
 		( cd services/$$svc && PYTHONPATH=../../shared:../../shared/proto_generated python3 -m pytest tests/ ) || status=1; \
 	done; \
-	echo "==> Compose-contract render test (pagepocket/tests)"; \
-	( python3 -m pytest tests/test_compose_contract.py -q ) || status=1; \
+	echo "==> Compose-contract render + admin-grant drift tests (pagepocket/tests)"; \
+	( python3 -m pytest tests/test_compose_contract.py tests/test_admin_grant_scripts.py -q ) || status=1; \
 	if [ $$status -ne 0 ]; then echo "==> make test: FAILURES detected" >&2; else echo "==> make test: all service suites passed"; fi; \
 	exit $$status
 

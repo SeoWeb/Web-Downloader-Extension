@@ -27,13 +27,15 @@
 #     PLUS DELETE on the template DEFINITION table ONLY (mail_db.email_
 #     templates): DELETE /api/admin/mail/templates/{id} hard-deletes the
 #     definition while sent rows survive on their denormalized
-#     template_name, so the mail history never needs a DELETE (see
-#     MAIL_TABLE_GRANTS below).
+#     template_name, so the mail history never needs a DELETE. The
+#     schema-level grant already supplies SELECT,INSERT,UPDATE on
+#     email_templates, so DELETE is its ONLY table-level grant.
 #     This is the SAME user §18 provisioned (DB_PASSWORD_ADMIN); it keeps
 #     its §18/§18a grants on auth_db/archive_db — this script REVOKEs ALL
-#     first and re-grants the COMPLETE set (see MAIL_TABLE_GRANTS +
-#     GRANT_TABLES below), exactly like create-admin-db-user.sh /
-#     rotate-db-users.sh converge it. NO DELETE on mail history (emails),
+#     first and re-grants the COMPLETE canonical set defined ONCE in
+#     scripts/prod/lib-admin-grants.sh (harden-admin-grants D1), exactly
+#     like create-admin-db-user.sh / rotate-db-users.sh converge it. This
+#     script keeps NO admin grant list of its own. NO DELETE on mail history (emails),
 #     NO DDL/global grants: admin-service may read mail, insert rows
 #     (inbound ingest / outbound send) and UPDATE them (mark read, set
 #     status/provider id — the dedupe path is INSERT..ON DUPLICATE KEY
@@ -60,7 +62,8 @@
 #      owner-edit-safe), then
 #      CREATE USER IF NOT EXISTS + ALTER USER (rotate) + REVOKE ALL
 #      PRIVILEGES, GRANT OPTION (converge: strip strays at every level)
-#      + the FULL grant set + FLUSH PRIVILEGES, inside the running mysql
+#      + the FULL canonical set (admin_grant_lines, lib-admin-grants.sh)
+#      + FLUSH PRIVILEGES, inside the running mysql
 #      container (credentials via a short-lived 0600 defaults file — never
 #      in argv, never in the host process list)
 #   3. evidence: SHOW GRANTS + a live probe AS pagepocket_admin (SELECT ok
@@ -89,9 +92,11 @@
 # NEVER run against prod without the coordinator's explicit go-ahead
 # (no service restarts here, but it writes DDL + grants in the live DB).
 #
-# SYNC WARNING: the §18 grant list below must stay identical to
-# create-admin-db-user.sh / rotate-db-users.sh (they converge the SAME
-# user; whoever runs last defines the final state).
+# Modes: [--dry-run|--yes|--print-grants]. --print-grants prints ONLY the
+# admin GRANT statements of the grant step (no CREATE/ALTER/password) and
+# exits before reading .env or touching docker/mysql (CI drift test, D2).
+# All three REVOKE-first scripts emit the SAME set from lib-admin-grants.sh,
+# so whichever runs last converges the user to the canonical state.
 
 set -euo pipefail
 
@@ -102,49 +107,14 @@ PP_ENV="$REPO_ROOT/pagepocket/.env"
 PP_CONTAINER="${PP_MYSQL_CONTAINER:-pagepocket-mysql-1}"
 TS="$(date +%Y%m%d_%H%M%S)"
 
-ADMIN_USER="pagepocket_admin"
+# The admin grant set comes ONLY from the lib (canonical set, D1); the
+# --print-grants path and the grant step both use ADMIN_GRANT_SQL.
+# shellcheck source=lib-admin-grants.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-admin-grants.sh"
+ADMIN_USER="$ADMIN_GRANT_USER"
 ADMIN_KEY="DB_PASSWORD_ADMIN"
 MAIL_DB="mail_db"
-
-# schema-level grant on the mail inbox (read + ingest/send INSERT + mark-
-# read/status UPDATE; NO DROP/ALTER — rationale in the header).
-# "SELECT,INSERT,UPDATE ON mail_db.*"
-MAIL_SCHEMA_GRANT="SELECT,INSERT,UPDATE"
-
-# mail_db per-table grants BEYOND the schema-level set — the same
-# "schema.table:PRIVS" parameterization as GRANT_TABLES below. DELETE
-# exists ONLY on email_templates: the backend hard-deletes template
-# DEFINITIONS (DELETE /api/admin/mail/templates/{id}) while sent rows keep
-# their denormalized template_name — mail history (emails) is never
-# deletable via the service, retention stays with root.
-MAIL_TABLE_GRANTS=(
-  "mail_db.email_templates:SELECT,INSERT,UPDATE,DELETE"
-)
-
-# §18/§18a table grants RE-ESTABLISHED on every run (this script regrants
-# the complete pagepocket_admin set after the REVOKE — kept in one place,
-# identical to create-admin-db-user.sh). The archive_db.quota_reservations
-# SELECT (fix-quota-meter-drift) is part of the same converged set: without
-# it a re-run of this script strips the admin pending-reservation columns.
-GRANT_TABLES=(
-  "auth_db.users:SELECT"
-  "auth_db.refresh_tokens:SELECT"
-  "archive_db.pages:SELECT"
-  "archive_db.user_quotas:SELECT"
-  "archive_db.quota_reservations:SELECT"
-  "auth_db.migration_tokens:SELECT,INSERT,UPDATE"
-  "auth_db.pro_grant_tokens:SELECT,INSERT,UPDATE"
-)
-# human-readable grant summary for the plan/summary output
-grants_summary() {
-  local out="SELECT,INSERT,UPDATE on ${MAIL_DB}.*"
-  local e t p
-  for e in "${MAIL_TABLE_GRANTS[@]}" "${GRANT_TABLES[@]}"; do
-    t="${e%%:*}"; p="${e#*:}"
-    out+="${out:+; }${p} on ${t}"
-  done
-  printf '%s' "$out"
-}
+ADMIN_GRANT_SQL="$(admin_grant_lines)"
 
 # coordinator-fixed schema (§19) — do not change here and in admin-service
 # independently:
@@ -184,10 +154,17 @@ TEMPLATES_DDL="CREATE TABLE IF NOT EXISTS \`mail_db\`.\`email_templates\` (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 
 MODE="dry-run"
-[ "${1:-}" = "--yes" ] && MODE="yes"
-[ "${1:-}" = "--dry-run" ] && MODE="dry-run"
-if [ "${1:-}" != "" ] && [ "$MODE" = "dry-run" ] && [ "${1:-}" != "--dry-run" ]; then
-  echo "usage: $0 [--dry-run|--yes]" >&2; exit 64
+case "${1:-}" in
+  "" | --dry-run) MODE="dry-run" ;;
+  --yes) MODE="yes" ;;
+  --print-grants) MODE="print-grants" ;;
+  *) echo "usage: $0 [--dry-run|--yes|--print-grants]" >&2; exit 64 ;;
+esac
+
+# --print-grants: side-effect free — before any .env read, docker or mysql.
+if [ "$MODE" = "print-grants" ]; then
+  printf '%s\n' "$ADMIN_GRANT_SQL"
+  exit 0
 fi
 
 log() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
@@ -327,9 +304,9 @@ log "             body_template with {{placeholder}} variables)"
 log "             seed: INSERT IGNORE 'Google login switch' + 'Free Pro"
 log "             month gift' (fixed ids — idempotent: re-runs NEVER"
 log "             overwrite owner edits)"
-log "  grants   : ${ADMIN_USER}@'%': $(grants_summary)"
+log "  grants   : ${ADMIN_USER}@'%' (lib-admin-grants.sh): $(admin_grants_summary)"
 log "  converge : REVOKE ALL PRIVILEGES, GRANT OPTION, then re-grant the"
-log "             COMPLETE set above (mail_db.* + the §18/§18a tables)"
+log "             COMPLETE canonical set above (mail_db.* + the §18/§18a tables)"
 log "  evidence : SHOW GRANTS + SELECT-ok on ${MAIL_DB}.emails +"
 log "             ${MAIL_DB}.email_templates (seed present),"
 log "             INSERT+UPDATE+SELECT-ok inside a ROLLED-BACK transaction"
@@ -375,21 +352,17 @@ log "provisioning ${ADMIN_USER} grants (mail schema writes + template DELETE + �
 # below; on a fresh user it is a no-op. REVOKE ALL PRIVILEGES, GRANT OPTION
 # strips every level (global/schema/table) in one statement — which is why
 # the mail table grants + §18/§18a table grants are re-issued right after
-# (SYNC WARNING above).
-# Quote schema and table separately (fff61e6: never the whole dotted name).
-grant_lines="GRANT ${MAIL_SCHEMA_GRANT} ON \`${MAIL_DB}\`.* TO '${ADMIN_USER}'@'%';"$'\n'
-for entry in "${MAIL_TABLE_GRANTS[@]}" "${GRANT_TABLES[@]}"; do
-  tbl="${entry%%:*}"; privs="${entry#*:}"
-  grant_lines+="GRANT ${privs} ON \`${tbl%%.*}\`.\`${tbl#*.}\` TO '${ADMIN_USER}'@'%';"$'\n'
-done
+# (canonical set, lib-admin-grants.sh).
+# The GRANT statements come ONLY from admin_grant_lines (lib-admin-grants.sh).
 grants_sql="CREATE USER IF NOT EXISTS '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 ALTER USER '${ADMIN_USER}'@'%' IDENTIFIED BY $(sql_quote "$ADMIN_PW");
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${ADMIN_USER}'@'%';
-${grant_lines}FLUSH PRIVILEGES;"
+${ADMIN_GRANT_SQL}
+FLUSH PRIVILEGES;"
 if ! sql_exec "$grants_sql"; then
   log "ERROR: grant pass FAILED for ${ADMIN_USER} — see mysql output above"
   log "  rollback: cp ${PP_ENV}.bak-${TS} $PP_ENV; re-run create-admin-db-user.sh"
-  log "            (restores the §18 set), then fix the mysql error; re-run."
+  log "            (restores the canonical set), then fix the mysql error; re-run."
   exit 1
 fi
 
@@ -493,7 +466,8 @@ if [ "${fail:-0}" -ne 0 ]; then
   log "RESULT  : FAILED (see ERROR lines)"
   log "  rollback: REVOKE SELECT, INSERT, UPDATE ON ${MAIL_DB}.* FROM '${ADMIN_USER}'@'%';"
   log "            REVOKE DELETE ON ${MAIL_DB}.email_templates FROM '${ADMIN_USER}'@'%';"
-  log "            then re-run create-admin-db-user.sh --yes (restores the §18 set)."
+  log "            then re-run create-admin-db-user.sh --yes (restores the canonical set)"
+  log "            and confirm with: bash scripts/prod/verify-admin-grants.sh"
   exit 1
 fi
 
@@ -503,7 +477,7 @@ log "  schema  : $MAIL_DB.emails + $MAIL_DB.email_templates"
 log "            (utf8mb4/utf8mb4_unicode_ci, §19 schemas; 'Google login"
 log "            switch' + 'Free Pro month gift' seeds via INSERT IGNORE —"
 log "            owner-edit-safe)"
-log "  grants  : $(grants_summary)"
+log "  grants  : $(admin_grants_summary)"
 log "  env     : $PP_ENV ($ADMIN_KEY; backup: ${PP_ENV}.bak-${TS}, 0600)"
 log "  secrets : NOT printed — read the env file if you must (0600)"
 log "  evidence: SHOW GRANTS + SELECT-ok / INSERT+UPDATE+SELECT-ok rolled"
@@ -514,3 +488,4 @@ log "RESULT  : OK"
 log "next    : bash scripts/prod/setup-mail-inbox.sh --yes (mail tokens),"
 log "          then the Cloudflare worker deploy per"
 log "          scripts/prod/cloudflare/email-worker/README.md (§19)."
+log "$(admin_grants_next_step)"

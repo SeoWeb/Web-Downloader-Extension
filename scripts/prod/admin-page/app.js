@@ -384,6 +384,33 @@ export async function apiDelete(path) {
   return parseJsonResponse(res);
 }
 
+/** Fallback fix message for an admin_grant_missing body without a hint
+ *  (harden-admin-grants D5 — mirrors admin-service's GRANT_MISSING_HINT). */
+export const ADMIN_GRANT_MISSING_HINT =
+  "admin DB user missing grants — run scripts/prod/create-admin-db-user.sh --yes on the host";
+
+/** Operator-visible message for an error response (exported for unit tests).
+ *  `raw` is the response text, `body` its parsed JSON (or null).
+ *  - admin-service's self-diagnosed grant failure
+ *    ({"error":"admin_grant_missing","table","privilege","hint"}) shows the
+ *    hint (or the constant fallback) naming the fix command, plus the table,
+ *    instead of a bare "Internal Server Error";
+ *  - other bodies: the `detail` string, else the raw text (≤300 chars);
+ *  - null when there is nothing to show (caller falls back to the status). */
+export function errorMessageFromBody(raw, body) {
+  if (body && typeof body === "object" && body.error === "admin_grant_missing") {
+    const hint =
+      typeof body.hint === "string" && body.hint.trim()
+        ? body.hint.trim()
+        : ADMIN_GRANT_MISSING_HINT;
+    const table =
+      typeof body.table === "string" && body.table.trim() ? body.table.trim() : "";
+    return table ? `${hint} (table: ${table})` : hint;
+  }
+  if (body && typeof body.detail === "string" && body.detail) return body.detail;
+  return raw ? raw.trim().slice(0, 300) || null : null;
+}
+
 /** Shared response handling: JSON body if present, ApiError(detail) on !ok.
  *  Non-JSON error bodies (e.g. the 503 plain-text "mail sending not
  *  configured") surface their raw text as the error message. */
@@ -403,12 +430,7 @@ async function parseJsonResponse(res) {
     }
   }
   if (!res.ok) {
-    const detail =
-      body && typeof body.detail === "string" && body.detail
-        ? body.detail
-        : raw
-          ? raw.trim().slice(0, 300)
-          : null;
+    const detail = errorMessageFromBody(raw, body);
     throw new ApiError(
       detail || `Request failed (HTTP ${res.status}).`,
       res.status,

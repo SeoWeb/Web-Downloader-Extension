@@ -27,6 +27,15 @@ Release-time obligations outside the automated pipeline (spec: `openspec/changes
 - [ ] Follow the **Monolith release** checklist in `scripts/prod/README.md` (§Monolith release) — it covers PREV_SHA, pre-migration backup, the one-time `chown -R 10001:10001 server/storage`, `docker compose build app`, `alembic upgrade head` (irreversible `009_client_api_key_hash_only`, dedup `010_html_chunks_page_scroll_unique`), container recreation, health + round-trip, and the deploy-log entry. Do not duplicate it here.
 - [ ] Reminder: CI does not deploy `server/**` — a monolith change is never released implicitly (the deploy workflow warns when `server/**` changed).
 
+## 3a. Admin DB grants (after every backend deploy and every grant-script run)
+
+The admin dashboard DB user `pagepocket_admin` has one canonical grant set (`scripts/prod/lib-admin-grants.sh`). The 2026-12-21 incident shipped with every admin mail endpoint returning 500 because a REVOKE-first grant script stripped `mail_db` and the post-deploy probe only hit `/api/admin/users`. On the host (`/var/www/Web-Downloader-Extension`, as siim, no sudo), after the deploy's health gate passed:
+
+- [ ] `bash scripts/prod/verify-admin-grants.sh` — expect `VERDICT: OK — zero drift`, exit 0. Drift → `bash scripts/prod/create-admin-db-user.sh` (dry-run) → `--yes`, then re-run this check.
+- [ ] `bash scripts/prod/smoke-admin.sh` — expect every check PASS (all 200, quota fields present), `VERDICT: PASS`, exit 0. Exit 2 (`INCOMPLETE`, e.g. zero users) is NOT a pass: record the WARNING.
+- [ ] The same two commands after ANY run of `create-admin-db-user.sh`, `rotate-db-users.sh` or `create-mail-db.sh` (runbook `scripts/prod/README.md` §19a).
+- [ ] Record both verdicts in the release log (§4).
+
 ## 4. Release log
 
 Record per release (append below):
@@ -36,4 +45,5 @@ Record per release (append below):
 - Deploy SHA: <sha>
 - Monolith released (if server/** changed): see scripts/prod/README.md deploy-log entry
 - Clean-tree checks (§2): PASS/FAIL
+- Admin grants verify + smoke: PASS/FAIL
 ```
